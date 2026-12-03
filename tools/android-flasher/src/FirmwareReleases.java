@@ -20,6 +20,10 @@ final class FirmwareReleases {
     static final Pattern FILENAME=Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,254}");
     static final Pattern RELEASE_TAG=Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?");
 
+    static boolean usesInPlaceDelta(int board, long build) {
+        return board == 7 || board == 9 || board == 10 || board == 5 && build >= 142;
+    }
+
     static final class Target {
         final String board, model;
         final int role, capacity;
@@ -36,8 +40,7 @@ final class FirmwareReleases {
             String board=board(device.board);
             Ota.need(device.role==REPEATER||device.role==COMPANION,"Плата не сообщила роль прошивки.");
             long build=device.build&0xffffffffL;
-            // T114 and T096 use in-place updates. Pro Micro switched to them in r142.
-            boolean deltaOnly=device.board==7||device.board==9||(device.board==5&&build>=142);
+            boolean deltaOnly=usesInPlaceDelta(device.board,build);
             boolean hasBaseImage=false;
             if(device.runningSize>0&&device.hash!=null){
                 for(byte value:device.hash){

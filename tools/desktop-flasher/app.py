@@ -189,7 +189,7 @@ class LogStream(io.TextIOBase):
 class Flasher:
     def __init__(self, root):
         self.root = root
-        root.title("ota-app 1.3.2 · MeshCore")
+        root.title("ota-app 1.3.3 · MeshCore")
         self.events = queue.Queue()
         self.busy = False
         self.labels = {}
@@ -197,6 +197,8 @@ class Flasher:
         self.dfu = {}
         self.disk = None
         self.checked = None
+        self.auto_checked = None
+        self.pending_update = None
         self.pending_catalog = None
         self.pending_library = None
         self.journal_open = False
@@ -298,12 +300,15 @@ class Flasher:
         self.github.grid(row=0, column=1, sticky="ew", padx=px(4))
         self.offline = ttk.Button(files, text="Офлайн", style="Secondary.TButton", command=self.open_library)
         self.offline.grid(row=0, column=2, sticky="ew", padx=(px(4), 0))
+        self.file_hint = ttk.Label(firmware, style="Surface.TLabel", foreground="#B3261E", justify="left")
+        self.file_hint.grid(row=4, column=0, sticky="ew", pady=(0, px(6)))
+        self.file_hint.grid_remove()
         self.buttons = {}
         for row, (name, label) in enumerate((("update", "Обновить прошивку"), ("usb", "Прошить через USB"),
                             ("new", "Новая нода со сбросом…"), ("export", "Сохранить DFU ZIP"))):
             button = ttk.Button(firmware, text=label, style="Primary.TButton" if name == "update" else "Link.TButton",
                                 command=lambda op=name: self.start(op))
-            button.grid(row=row + 4, column=0, sticky="ew", pady=(px(3), 0))
+            button.grid(row=row + 5, column=0, sticky="ew", pady=(px(3), 0))
             self.buttons[name] = button
 
         self.status = tk.StringVar(value="Готово к работе")
@@ -355,7 +360,8 @@ class Flasher:
 
         self.method.bind("<<ComboboxSelected>>", self.changed)
         self.address.bind("<<ComboboxSelected>>", self.target_changed)
-        self.address_text.trace_add("write", self.update_summary)
+        self.address.bind("<Return>", self.target_changed)
+        self.address_text.trace_add("write", lambda *_: self.controls())
         self.file.trace_add("write", self.file_changed)
         self.changed()
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -369,7 +375,7 @@ class Flasher:
             self.body_width = event.width
             self.body_view.itemconfigure(self.panel_window, width=event.width)
             card_width = (event.width - px(54)) // 2 if wide else event.width - px(40)
-            self.wrap_labels(card_width - px(32), self.hint_label, self.format_label)
+            self.wrap_labels(card_width - px(32), self.hint_label, self.format_label, self.file_hint)
             self.wrap_labels(card_width - px(54), self.details_label)
             self.wrap_labels(event.width - px(40), self.preview)
             self.wrap_labels(event.width - px(96), self.status_label)
@@ -476,6 +482,7 @@ class Flasher:
             selected = next(iter(self.labels))
         if selected != self.address.get():
             self.address.set(selected)
+            self.queue_device_check()
 
     def target(self):
         transport, value = self.method.get(), self.address.get().strip()
@@ -492,6 +499,7 @@ class Flasher:
     def changed(self, event=None):
         self.disk = None
         self.checked = None
+        self.auto_checked = None
         self.address.set("")
         self.address.configure(values=())
         transport = self.method.get()
@@ -511,8 +519,39 @@ class Flasher:
         detected = self.nrf_detected_board()
         if detected:
             self.board.set(next((title for title, slug in BOARD_NAMES.items() if slug == detected), ""))
-        self.update_summary()
         self.controls()
+        self.queue_device_check()
+
+    def queue_device_check(self):
+        transport, target = self.method.get(), self.target()
+        key = transport, target
+        if not target:
+            self.auto_checked = None
+            return
+        if self.disk or transport == DFU or key == self.auto_checked:
+            return
+
+        def check():
+            if not self.busy and not self.disk and key == (self.method.get(), self.target()) and key != self.auto_checked:
+                self.auto_checked = key
+                self.start("info")
+
+        self.root.after_idle(check)
+
+    def selected_device(self):
+        if self.checked and self.checked[:2] == (self.method.get(), self.target()):
+            return self.checked[2]
+        return None
+
+    def firmware_fit(self):
+        device = self.selected_device()
+        path = self.file.get()
+        if self.method.get() not in (BLE, TCP) or not path or device is None:
+            return "", ""
+        try:
+            return firmware_catalog.ota_file_fit(path, device)
+        except (OSError, ValueError) as exc:
+            return str(exc), ""
 
     def nrf_detected_board(self):
         if self.disk:
@@ -525,8 +564,8 @@ class Flasher:
         if self.disk:
             info = self.disk[1]
             self.details.set(" · ".join(info[k] for k in ("model", "version", "softdevice") if info.get(k)))
-        elif self.checked and self.checked[:2] == (self.method.get(), self.target()):
-            self.details.set(self.checked[2]["summary"])
+        elif self.selected_device() is not None:
+            self.details.set(self.selected_device()["summary"])
         else:
             self.details.set("")
         if self.details.get():
@@ -536,6 +575,7 @@ class Flasher:
 
     def controls(self):
         transport = self.method.get()
+        self.update_summary()
         is_uf2 = pathlib.Path(self.file.get()).suffix.lower() == ".uf2"
         nrf = transport == DFU or self.disk is not None
         self.hint.set(HINTS[transport])
@@ -571,7 +611,13 @@ class Flasher:
         self.board.configure(state="disabled" if self.busy or self.nrf_detected_board() else "readonly")
         self.role.configure(state="disabled" if self.busy else "readonly")
         caption = "Начать" if transport == DFU else "Прошить UF2 по USB" if self.disk or is_uf2 else "Обновить прошивку"
-        self.buttons["update"].configure(text=caption, state="disabled" if self.busy else "normal")
+        issue, warning = self.firmware_fit()
+        self.file_hint.configure(text=issue or warning, foreground="#B3261E" if issue else MUTED)
+        if issue or warning:
+            self.file_hint.grid()
+        else:
+            self.file_hint.grid_remove()
+        self.buttons["update"].configure(text=caption, state="disabled" if self.busy or issue else "normal")
         for name in ("usb", "new"):
             visible = transport == USB and not (self.disk or is_uf2)
             enabled = not self.busy and visible
@@ -683,11 +729,23 @@ class Flasher:
             self.notice("Укажите адрес и порт, например 192.168.1.50:5000.")
             return
         if op in ("update", "usb", "new"):
+            warning = ""
+            if op == "update" and transport in (BLE, TCP):
+                if self.selected_device() is None:
+                    self.pending_update = transport, target, path
+                    self.launch("info", transport, target, "")
+                    return
+                issue, warning = self.firmware_fit()
+                if issue:
+                    self.notice(issue)
+                    return
             if nrf and not board:
                 self.notice("Укажите точную модель платы перед прошивкой UF2.")
                 return
             label = self.board.get() if nrf else self.address.get()
             message = f"Установить {pathlib.Path(path).name} на {label}?"
+            if warning:
+                message += "\n\n" + warning
             if op == "new" and pathlib.Path(path).suffix.lower() == ".mcfw":
                 try:
                     with pathlib.Path(path).open("rb") as stream:
@@ -710,9 +768,14 @@ class Flasher:
         self.launch(op, transport, target, path, board)
 
     def launch(self, op, transport, target, path, board=None):
+        if op == "scan":
+            self.auto_checked = None
+        elif op == "info":
+            self.auto_checked = transport, target
+            self.checked = None
         self.busy = True
         self.controls()
-        self.status.set("Выполняется операция…")
+        self.status.set("Проверка устройства…" if op == "info" else "Выполняется операция…")
         self.percent.set("")
         self.progress.configure(value=0)
         self.progress.grid()
@@ -726,7 +789,7 @@ class Flasher:
 
     def library_context(self):
         transport = self.method.get()
-        device = self.checked[2] if self.checked and self.checked[:2] == (transport, self.target()) else None
+        device = self.selected_device()
         slug = BOARD_NAMES.get(self.board.get()) or self.nrf_detected_board()
         if self.disk or transport == DFU:
             device = None
@@ -863,6 +926,10 @@ class Flasher:
                 self.status.set("Операция завершена." if success else "Ошибка. Подробности в журнале.")
                 self.save_operation_log(operation, self.status.get(), self.log.get("1.0", "end-1c"))
                 self.controls()
+                if operation == "info":
+                    pending, self.pending_update = self.pending_update, None
+                    if success and pending == (self.method.get(), self.target(), self.file.get()):
+                        self.start("update")
                 if self.pending_catalog is not None:
                     catalog, self.pending_catalog = self.pending_catalog, None
                     self.show_catalog(catalog)

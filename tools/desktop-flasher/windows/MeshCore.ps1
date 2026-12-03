@@ -8,7 +8,7 @@ $appDirectory = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'ommesh.ico'
 $exe = Join-Path $appDirectory 'engine\python.exe'
 $form = New-Object Windows.Forms.Form
 $form.Icon = [Drawing.Icon]::new((Join-Path $appDirectory 'ommesh.ico'))
-$form.Text = 'ota-app 1.3.2 · MeshCore'
+$form.Text = 'ota-app 1.3.3 · MeshCore'
 $form.AutoScaleDimensions = [Drawing.SizeF]::new(96, 96)
 $form.AutoScaleMode = 'Dpi'
 $form.ClientSize = [Drawing.Size]::new(820, 690)
@@ -231,6 +231,9 @@ $catalog.Dock = 'Fill'
 $offline = Add-Control Button 'Офлайн' 0 0 240 35 $sources
 $offline.Margin = [Windows.Forms.Padding]::new(4, 0, 0, 0)
 $offline.Dock = 'Fill'
+$fileFit = Add-Control Label '' 16 121 756 38 $firmwareCard
+$fileFit.Anchor = 'Top, Left, Right'
+$fileFit.Visible = $false
 $update = Add-Control Button 'Обновить прошивку' 16 124 756 42 $firmwareCard 'Primary'
 $update.Anchor = 'Top, Left, Right'
 $usbFlash = Add-Control Button 'Прошить через USB' 16 173 171 33 $firmwareCard 'Quiet'
@@ -291,6 +294,7 @@ $ports = @{ Values = @() }
 $state = @{
     Process = $null; Output = $null; Errors = $null; Mode = ''; Text = ''
     Drive = $null; PendingRoot = ''; DfuDevices = @{}; DeviceKey = ''; Device = $null
+    AutoCheckKey = ''; QueuedDeviceKey = ''; PendingUpdate = $null
     JournalOpen = $false; JournalHeight = 320; JournalDrag = $null
     ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''
 }
@@ -360,6 +364,59 @@ function Get-Target {
 
 function Get-ContextKey { return "$($method.SelectedIndex)|$(Get-Target)" }
 
+function Get-FirmwareFit {
+    if ($method.SelectedIndex -notin @(1,2) -or !$firmware.Text -or !$state.Device -or $state.DeviceKey -ne (Get-ContextKey)) { return }
+    try {
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($firmware.Text))
+        try {
+            $size = $reader.BaseStream.Length
+            $prefix = $reader.ReadBytes(853)
+        } finally { $reader.Dispose() }
+        $extension = Get-FirmwareExtension
+        $delta = $extension -eq '.mcfd'
+        $payload = 0
+        if ($prefix.Length -ge 4 -and [Text.Encoding]::ASCII.GetString($prefix,0,4) -ceq 'MCFW') {
+            if ($prefix.Length -lt 54 -or $prefix[4] -ne 1 -or $prefix[52] -gt 31) { throw 'Повреждён заголовок выпуска.' }
+            $count = 53 + $prefix[52]
+            if ($count -ge $prefix.Length -or $prefix[$count] -gt 8) { throw 'Повреждён конверт выпуска.' }
+            $offset = $count + 1 + 96 * $prefix[$count]
+            $payload = $size - $offset - $(if ($delta) { 36 } else { 0 })
+            $size = [BitConverter]::ToUInt32($prefix,12)
+            if (!$size -or $(if ($delta) { $payload -lt 2 } else { $payload -ne $size })) { throw 'Неполный файл прошивки.' }
+        } elseif ($extension -in @('.mcfw','.mcfd') -or !$size) {
+            throw 'Файл не содержит образ прошивки.'
+        }
+        $device = $state.Device
+        $capacity = $device.capacity
+        if (!$capacity) { throw 'На плате нет слота обновления.' }
+        $inPlace = $device.board -in @(7,9,10) -or ($device.board -eq 5 -and $device.build -ge 142)
+        if ($inPlace) {
+            if (!$delta) { throw 'Для обновления этой платы нужна дельта .mcfd для установленной сборки.' }
+            if ($payload -gt $capacity) {
+                return @{ Text = "Данные дельты занимают $payload Б, рабочая область — $capacity Б. Размер плана записи проверит плата."; Blocked = $false }
+            }
+        } elseif ($size -gt $capacity) {
+            throw "Образ больше слота обновления. Образ — $size Б, слот — $capacity Б."
+        }
+    } catch { return @{ Text = $_.Exception.Message; Blocked = $true } }
+}
+
+$deviceTimer = New-Object Windows.Forms.Timer
+$deviceTimer.Interval = 200
+$deviceTimer.Add_Tick({
+    $deviceTimer.Stop()
+    if (!$state.Process -and $state.QueuedDeviceKey -eq (Get-ContextKey)) { Start-Ota 'Info' }
+})
+
+function Queue-DeviceCheck {
+    $deviceTimer.Stop()
+    $key = Get-ContextKey
+    if (!(Get-Target)) { $state.AutoCheckKey = ''; return }
+    if ($method.SelectedIndex -eq 3 -or (Uses-Uf2Drive) -or $key -eq $state.AutoCheckKey) { return }
+    $state.QueuedDeviceKey = $key
+    $deviceTimer.Start()
+}
+
 function Get-Board {
     if ($method.SelectedIndex -eq 3) {
         $detected = $state.DfuDevices[(Get-Target)]
@@ -401,6 +458,14 @@ function Set-Controls {
     $exportDfu.Visible = $dfu
     $exportDfu.Enabled = -not $busy -and (Get-FirmwareExtension) -eq '.uf2'
     $update.Text = if ($dfu) { 'Начать' } elseif ($drive) { 'Прошить UF2 по USB' } else { 'Обновить прошивку' }
+    $fit = Get-FirmwareFit
+    $fileFit.Text = $fit.Text
+    $fileFit.ForeColor = if ($fit.Blocked) { $palette.Error } else { $palette.Muted }
+    $fileFit.Visible = [bool]$fit
+    $update.Enabled = -not $busy -and -not $fit.Blocked
+    $gap = [int][Math]::Round(8 * $firmwareCard.DeviceDpi / 96)
+    $update.Top = if ($fit) { $fileFit.Bottom + $gap } else { $sources.Bottom + $gap }
+    foreach ($button in @($usbFlash,$newNode,$exportDfu)) { $button.Top = $update.Bottom + $gap }
     $actionsBottom = if ($showUsbTools -or $dfu) { $usbFlash.Bottom } else { $update.Bottom }
     $firmwareCard.Height = $actionsBottom + $update.Left
     $page.Height = $firmwareCard.Bottom + $connection.Top
@@ -416,6 +481,7 @@ function Set-Controls {
     }
     $tips.SetToolTip($deviceDetails, $deviceDetails.Text)
     $tips.SetToolTip($firmware, $firmware.Text)
+    $tips.SetToolTip($fileFit, $fileFit.Text)
     $formats = @(Get-Formats)
     $tips.SetToolTip($browse,'Поддерживаемые файлы — ' + ($formats -join ', ') + '.')
 }
@@ -622,6 +688,7 @@ function Refresh-Ports([switch]$Force) {
         $address.Text = ''
         if ($previous -in $current) { $address.SelectedIndex = [array]::IndexOf($current,$previous) }
         elseif ($current.Count -eq 1) { $address.SelectedIndex = 0 }
+        if ((Get-Target) -ne $previous) { Queue-DeviceCheck }
     }
     $addressLabel.Text = if ($current.Count) { 'Выберите COM-порт устройства' } else { 'Подключите плату по USB или выберите диск UF2.' }
 }
@@ -644,6 +711,7 @@ $method.Add_SelectedIndexChanged({
     Set-OperationProgress ''
     $state.Drive = $null
     $state.Device = $null
+    $state.AutoCheckKey = ''
     $state.DfuDevices = @{}
     $model.SelectedIndex = 0
     $address.Items.Clear()
@@ -656,6 +724,14 @@ $method.Add_SelectedIndexChanged({
     Refresh-Ports
 })
 $address.Add_TextChanged({ if ($method.SelectedIndex -ge 0) { Set-Controls } })
+$address.Add_SelectionChangeCommitted({ Queue-DeviceCheck })
+$address.Add_KeyDown({
+    param($sender,$eventArgs)
+    if ($eventArgs.KeyCode -eq 'Enter' -and $method.SelectedIndex -in @(1,2)) {
+        $eventArgs.SuppressKeyPress = $true
+        Queue-DeviceCheck
+    }
+})
 $method.SelectedIndex = 0
 
 $browse.Add_Click({
@@ -736,7 +812,7 @@ function Show-Catalog($data) {
         $dialog.MaximizeBox = $false
         $summary = if ($data.device.summary) { $data.device.summary } else { "Загрузчик UF2 · $($model.Text)" }
         $heading = Add-Control Label 'Прошивки из GitHub' 18 12 644 34 $dialog
-        $heading.Font = $sectionFont
+        $heading.Font = [Drawing.Font]::new($dialog.Font.FontFamily, 15)
         $heading.ForeColor = $palette.Ink
         $summaryLabel = Add-Control Label $summary 18 51 644 41 $dialog
         $summaryLabel.ForeColor = $palette.Muted
@@ -749,7 +825,7 @@ function Show-Catalog($data) {
         Set-Rounded $card 10
         $card.BackColor = $palette.Field
         $cardTitle = Add-Control Label '' 14 9 615 25 $card
-        $cardTitle.Font = $buttonFont
+        $cardTitle.Font = $dialog.Font
         $cardTitle.ForeColor = $palette.Accent
         $cardDetail = Add-Control Label '' 14 37 615 40 $card
         $cardDetail.ForeColor = $palette.Ink
@@ -773,6 +849,7 @@ function Show-Catalog($data) {
         $primary.Enabled = $null -ne $recommended
         $primary.DialogResult = 'OK'
         $close = Add-Control Button 'Закрыть' 542 229 120 32 $dialog 'Quiet'
+        foreach ($button in @($more,$primary,$close)) { $button.Font = $dialog.Font }
         $close.Anchor = 'Bottom, Right'
         $close.DialogResult = 'Cancel'
         $dialog.CancelButton = $close
@@ -887,7 +964,7 @@ function Save-OperationJournal([string]$operation, [string]$result, [string]$tra
         $now = [DateTime]::Now
         $name = 'ota-app-' + $now.ToString('yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,6) + '.txt'
         $destination = Join-Path $directory $name
-        $heading = @('ota-app 1.3.2', $now.ToString('yyyy-MM-dd HH:mm:ss'), "$operation · $($method.Text)", $result, '')
+        $heading = @('ota-app 1.3.3', $now.ToString('yyyy-MM-dd HH:mm:ss'), "$operation · $($method.Text)", $result, '')
         [IO.File]::WriteAllText($destination, ($heading -join $newline) + $newline + $transcript.TrimEnd() + $newline, [Text.UTF8Encoding]::new($false))
         if (!$Quiet) { $log.AppendText("Журнал сохранён в Загрузки · $name$newline") }
     } catch {
@@ -1080,7 +1157,11 @@ function Start-Ota([string]$mode) {
                 $status.Text = "Найдено COM-портов: $($ports.Values.Count)."
                 Save-OperationJournal 'Поиск USB-устройств' $status.Text $log.Text
             }
-            1 { Start-Engine 'List' 'ota_app.py' @('--scan-ble') }
+            1 {
+                $state.AutoCheckKey = ''
+                $state.Device = $null
+                Start-Engine 'List' 'ota_app.py' @('--scan-ble')
+            }
             3 { Start-Engine 'DfuList' 'nrf_flash.py' @('scan') }
         }
         return
@@ -1182,10 +1263,24 @@ function Start-Ota([string]$mode) {
         $arguments += @('--pin',$pin.Text)
     }
     switch ($mode) {
-        'Info' { Start-Engine 'Info' 'ota_app.py' ($arguments + '--device-json') }
+        'Info' {
+            $state.AutoCheckKey = Get-ContextKey
+            $state.Device = $null
+            Start-Engine 'Info' 'ota_app.py' ($arguments + '--device-json')
+        }
         'Catalog' { Start-Catalog $arguments }
         'Update' {
-            if (Confirm-Flash ("Обновить устройство $target файлом $fileName?" + $newline + $newline + 'Оставьте плату подключённой до окончания записи.')) {
+            if ($transport -in @(1,2) -and (!$state.Device -or $state.DeviceKey -ne (Get-ContextKey))) {
+                $state.PendingUpdate = @{ Key = Get-ContextKey; File = $firmware.Text }
+                Start-Ota 'Info'
+                if (!$state.Process) { $state.PendingUpdate = $null }
+                return
+            }
+            $fit = Get-FirmwareFit
+            if ($fit.Blocked) { Show-Notice $fit.Text; return }
+            $message = "Обновить устройство $target файлом $fileName?" + $newline + $newline + 'Оставьте плату подключённой до окончания записи.'
+            if ($fit) { $message += $newline + $newline + $fit.Text }
+            if (Confirm-Flash $message) {
                 Start-Engine 'Update' 'ota_app.py' ($arguments + $firmware.Text)
             }
         }
@@ -1284,7 +1379,7 @@ function Finish-Engine([int]$exitCode) {
             foreach ($item in [regex]::Matches($state.Text,'(?im)^\s*((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\s+(.+?)\s+RSSI\s+[-0-9]+\s*$')) {
                 $null = $address.Items.Add("$($item.Groups[2].Value) ($($item.Groups[1].Value))")
             }
-            if ($address.Items.Count -eq 1) { $address.SelectedIndex = 0 }
+            if ($address.Items.Count -eq 1) { $address.SelectedIndex = 0; Queue-DeviceCheck }
             $status.Text = "Найдено устройств Bluetooth: $($address.Items.Count)."
         }
         'Export' { $status.Text = 'DFU-пакет сохранён.' }
@@ -1371,6 +1466,13 @@ function Receive-EngineOutput {
     if (!$state.Process) { $transcript = $log.Text }
     Save-OperationJournal $operationTitles[$mode] $result $transcript -Quiet:($null -ne $state.Process)
     Set-Controls
+    if ($mode -eq 'Info' -and $state.PendingUpdate) {
+        $pending = $state.PendingUpdate
+        $state.PendingUpdate = $null
+        if ($exitCode -eq 0 -and $state.Device -and $pending.Key -eq (Get-ContextKey) -and $pending.File -eq $firmware.Text) {
+            Start-Ota 'Update'
+        }
+    }
 }
 $timer.Add_Tick({ Receive-EngineOutput })
 

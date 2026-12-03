@@ -94,6 +94,54 @@ final class Ota {
         }
     }
     static int aligned(int n){return (n+4095)&~4095;}
+
+    static final class Image {
+        final int size, envelope, payload;
+        final boolean delta;
+
+        private Image(int size, int envelope, int payload, boolean delta) {
+            this.size = size;
+            this.envelope = envelope;
+            this.payload = payload;
+            this.delta = delta;
+        }
+
+        static Image inspect(byte[] file, boolean delta) throws IOException {
+            need(file.length > 0, "Пустой файл.");
+            boolean signed = file.length >= 4 && file[0]=='M' && file[1]=='C' && file[2]=='F' && file[3]=='W';
+            need(!delta || signed, "Повреждён заголовок MCFD.");
+            if (!signed) return new Image(file.length, 0, file.length, false);
+            need(file.length >= 54 && file[4] == 1 && (file[52]&255) <= 31, "Повреждён заголовок выпуска.");
+            int count = 53 + (file[52]&255);
+            need(count < file.length && (file[count]&255) <= 8, "Повреждён конверт выпуска.");
+            int end = count + 1 + 96 * (file[count]&255);
+            int size = i32(file, 12);
+            int payload = file.length - end - (delta ? 36 : 0);
+            need(size > 0 && (delta ? payload >= 2 : payload == size), "Неполный файл прошивки.");
+            return new Image(size, end, payload, delta);
+        }
+
+        String sizeIssue(Device device) {
+            if (device.capacity <= 0) return "На плате нет слота обновления.";
+            if (FirmwareReleases.usesInPlaceDelta(device.board, device.build & 0xffffffffL)) {
+                return delta ? "" : "Для обновления этой платы нужна дельта .mcfd для установленной сборки.";
+            }
+            return size > device.capacity ? tooLarge(device.capacity) : "";
+        }
+
+        String sizeWarning(Device device) {
+            if (delta && payload > device.capacity && FirmwareReleases.usesInPlaceDelta(device.board, device.build & 0xffffffffL)) {
+                return "Данные дельты занимают " + payload + " Б, рабочая область — " + device.capacity
+                    + " Б. Размер плана записи проверит плата.";
+            }
+            return "";
+        }
+
+        String tooLarge(int capacity) {
+            return "Образ больше слота обновления. Образ — " + size + " Б, слот — " + capacity + " Б.";
+        }
+    }
+
     void update(byte[] file) throws Exception {
         update(file,false);
     }
@@ -101,23 +149,24 @@ final class Ota {
         update(file,delta,Progress.NONE);
     }
     void update(byte[] file,boolean delta,Progress progress) throws Exception {
+        update(file, delta, progress, false);
+    }
+    void update(byte[] file,boolean delta,Progress progress,boolean wireless) throws Exception {
         Device device=info();
-        need(file.length>0,"Пустой файл.");
-        boolean signed=file.length>=4&&file[0]=='M'&&file[1]=='C'&&file[2]=='F'&&file[3]=='W';
-        need(!delta||signed,"Повреждён заголовок MCFD.");
-        int env=0, imageSize=file.length;
+        Image firmware = Image.inspect(file, delta);
+        if (wireless) {
+            String issue = firmware.sizeIssue(device);
+            need(issue.isEmpty(), issue);
+            String warning = firmware.sizeWarning(device);
+            if (!warning.isEmpty()) log.show(warning);
+        }
+        int env = firmware.envelope, imageSize = firmware.size;
+        boolean signed = env != 0;
         byte[] image=file, hash;
         if(signed){
-            need(file.length>=54&&file[4]==1&&(file[52]&255)<=31,"Повреждён заголовок выпуска.");
-            int n=53+(file[52]&255);
-            need(n<file.length&&(file[n]&255)<=8,"Повреждён конверт выпуска.");
-            env=n+1+96*(file[n]&255);
-            imageSize=i32(file,12);
-            need(env<file.length&&imageSize>0&&(delta||imageSize<=device.capacity),"Размер выпуска не подходит для слота.");
             hash=Arrays.copyOfRange(file,16,48);
             if(device.board>=0)need((file[5]&255)==device.board&&(file[6]&255)==device.role,"Выпуск предназначен для другой платы или роли.");
             if(!delta){
-                need(file.length-env==imageSize,"Неполный файл MCFW.");
                 image=Arrays.copyOfRange(file,env,file.length);
                 need(Arrays.equals(hash,digest(image)),"Неверная SHA-256 образа.");
             }
@@ -126,7 +175,7 @@ final class Ota {
             need(device.roots==0,"Плата принимает только подписанные выпуски.");
             hash=digest(image);
         }
-        need(delta||imageSize<=device.capacity,"Образ больше слота обновления.");
+        need(delta||imageSize<=device.capacity,firmware.tooLarge(device.capacity));
         need(!Arrays.equals(Arrays.copyOf(hash,8),device.hash),"Этот образ уже установлен.");
         byte[] payload, begin;
         if(delta){

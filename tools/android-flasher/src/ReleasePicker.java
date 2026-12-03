@@ -1,8 +1,10 @@
 package ru.ommesh.otg;
 
 import android.app.AlertDialog;
+import android.graphics.Typeface;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.RadioGroup;
@@ -12,6 +14,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class ReleasePicker {
+    private static final Typeface CATALOG_FONT = Typeface.create("sans-serif", Typeface.NORMAL);
+
     interface Download {
         void select(FirmwareReleases.Asset asset);
     }
@@ -59,7 +63,16 @@ final class ReleasePicker {
 
     AlertDialog show() {
         dialog.show();
+        useCatalogFont(dialog.getWindow().getDecorView());
         return dialog;
+    }
+
+    private static void useCatalogFont(View view) {
+        if (view instanceof TextView) ((TextView) view).setTypeface(CATALOG_FONT);
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) useCatalogFont(group.getChildAt(i));
+        }
     }
 
     private void render(int role) {
@@ -129,6 +142,7 @@ final class ReleasePicker {
         heading.setTextAppearance(resource("FieldLabel","style"));
         heading.setText(title);
         heading.setPadding(0,activity.dp(12),0,activity.dp(6));
+        useCatalogFont(heading);
         parent.addView(heading);
         for(FirmwareReleases.Asset asset:list){
             View row=inflater.inflate(resource("release_row","layout"),parent,false);
@@ -143,6 +157,7 @@ final class ReleasePicker {
                 note.setVisibility(View.VISIBLE);
             }
             row.setOnClickListener(v->choose(asset));
+            useCatalogFont(row);
             parent.addView(row);
         }
     }

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -92,6 +93,52 @@ def build_number(pattern, text):
     return number if number <= 0xFFFFFFFF else 0
 
 
+def uses_in_place_delta(board, build):
+    return board in (7, 9, 10) or (board == 5 and build >= 142)
+
+
+def ota_size_check(device, image_size, delta=False, payload_size=0):
+    """Return a blocking issue and a warning for the reported OTA layout."""
+    capacity = device["capacity"]
+    if not capacity:
+        return "На плате нет слота обновления.", ""
+    if uses_in_place_delta(device["board"], device["build"]):
+        if not delta:
+            return "Для обновления этой платы нужна дельта .mcfd для установленной сборки.", ""
+        if payload_size > capacity:
+            return "", (f"Данные дельты занимают {payload_size} Б, рабочая область — {capacity} Б. "
+                        "Размер плана записи проверит плата.")
+        return "", ""
+    if image_size > capacity:
+        return f"Образ больше слота обновления. Образ — {image_size} Б, слот — {capacity} Б.", ""
+    return "", ""
+
+
+def ota_file_fit(path, device):
+    path = Path(path)
+    with path.open("rb") as stream:
+        prefix = stream.read(MAX_ENVELOPE)
+        total = os.fstat(stream.fileno()).st_size
+    delta = path.suffix.casefold() == ".mcfd"
+    payload_size = 0
+    if prefix.startswith(b"MCFW"):
+        if len(prefix) < 54 or prefix[4] != 1 or prefix[52] > 31:
+            raise ValueError("Повреждён заголовок выпуска.")
+        count = 53 + prefix[52]
+        if count >= len(prefix) or prefix[count] > 8:
+            raise ValueError("Повреждён конверт выпуска.")
+        offset = count + 1 + 96 * prefix[count]
+        image_size = int.from_bytes(prefix[12:16], "little")
+        payload_size = total - offset - (36 if delta else 0)
+        if image_size <= 0 or payload_size < (2 if delta else 1) or not delta and payload_size != image_size:
+            raise ValueError("Неполный файл прошивки.")
+    elif path.suffix.casefold() in (".mcfw", ".mcfd") or not total:
+        raise ValueError("Файл не содержит образ прошивки.")
+    else:
+        image_size = total
+    return ota_size_check(device, image_size, delta, payload_size)
+
+
 def update_issue(device, asset):
     if device.get("uf2"):
         return ""
@@ -109,7 +156,7 @@ def update_issue(device, asset):
     if asset["format"] == ".mcfd":
         if not device["running_size"] or device["base_hash"] in ("", "0000000000000000"):
             return "Плата не сообщила данные исходной прошивки"
-    elif board in (7, 9) or (board == 5 and current >= 142):
+    elif uses_in_place_delta(board, current):
         return "Для обновления этой платы нужна дельта .mcfd"
     elif asset["size"] - MAX_ENVELOPE > device["capacity"]:
         return "Образ больше слота обновления"

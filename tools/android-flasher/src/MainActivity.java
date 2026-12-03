@@ -15,6 +15,7 @@ import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.*;
+import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import com.hoho.android.usbserial.driver.*;
 import java.io.*;
@@ -39,6 +40,11 @@ public class MainActivity extends Activity {
     int usbDiskGeneration;
     String checkedEndpoint;
     Ota.Device checkedDevice;
+    private String autoCheckedEndpoint;
+    private Uri pendingWirelessUpdate;
+    private Uri inspectedFile;
+    private Ota.Image inspectedImage;
+    private String inspectionError = "";
     String lastMessage="";
     private String reportFile = "";
     Uri file;
@@ -58,6 +64,13 @@ public class MainActivity extends Activity {
     BluetoothLeScanner scanner;
     ScanCallback callback;
     final Handler handler=new Handler(Looper.getMainLooper());
+    private final Runnable autoCheck = () -> {
+        if (busy || scanning || isFinishing() || mode() == 3 || usesUf2Drive()) return;
+        String target = endpoint();
+        if (target == null || target.equals("tcp:") || target.equals(autoCheckedEndpoint)) return;
+        autoCheckedEndpoint = target;
+        ask("info");
+    };
     final ArrayList<BleTarget> found=new ArrayList<>();
     final DfuBoard[] dfuBoards=DfuBoard.values();
     String dfuAddress;
@@ -98,6 +111,8 @@ public class MainActivity extends Activity {
                 &&Objects.equals(checkedEndpoint,"usb:"+changed.getDeviceName())){
                 checkedDevice=null;
             }
+            if (changed != null && UsbManager.ACTION_USB_DEVICE_DETACHED.equals(event.getAction())
+                && Objects.equals(autoCheckedEndpoint, "usb:" + changed.getDeviceName())) autoCheckedEndpoint = null;
             if(!busy&&mode()==0)refresh();
             else if(pending!=null&&!usb.getDeviceList().containsKey(pending.getDeviceName())){
                 pending=null;line("Устройство отключено.");failProgress();idle();
@@ -130,6 +145,8 @@ public class MainActivity extends Activity {
                     activeMode=p;
                     stopScan();
                     found.clear();
+                    autoCheckedEndpoint = null;
+                    checkedDevice = null;
                     clearIncompatibleFile();
                     resetStatus();
                 }
@@ -155,9 +172,17 @@ public class MainActivity extends Activity {
 
     AdapterView.OnItemSelectedListener selectionListener(){
         return new AdapterView.OnItemSelectedListener(){
-            public void onItemSelected(AdapterView<?> v,View item,int position,long id){controls();}
+            public void onItemSelected(AdapterView<?> v,View item,int position,long id){
+                controls();
+                if (v == devices && mode() != 1 && !scanning) queueDeviceCheck();
+            }
             public void onNothingSelected(AdapterView<?> v){controls();}
         };
+    }
+
+    void queueDeviceCheck() {
+        handler.removeCallbacks(autoCheck);
+        handler.postDelayed(autoCheck, 200);
     }
 
     void bindScreen(){
@@ -183,8 +208,15 @@ public class MainActivity extends Activity {
         host.setText(getPreferences(0).getString("host",""));
         host.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
-            public void onTextChanged(CharSequence s,int start,int before,int count){showDeviceDetails();}
+            public void onTextChanged(CharSequence s,int start,int before,int count){controls();}
             public void afterTextChanged(Editable text){}
+        });
+        host.setOnEditorActionListener((field, action, event) -> {
+            if (action == EditorInfo.IME_ACTION_DONE || event != null
+                && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN) {
+                queueDeviceCheck();
+            }
+            return false;
         });
         scan=view("scan");
         scan.setOnClickListener(v->{
@@ -295,13 +327,25 @@ public class MainActivity extends Activity {
         offline.setEnabled(!busy);
         String mismatch=dfu?dfuFirmwareIssue(board):
             usbUf2&&uf2Drive!=null?dfuFirmwareIssue(uf2Drive.info.board):"";
-        fileHint.setText(mismatch);
-        fileHint.setVisibility(mismatch.isEmpty()?View.GONE:View.VISIBLE);
+        boolean wireless = m == 1 || m == 2;
+        Ota.Device detected = checkedDeviceForSelection();
+        String warning = "";
+        if (wireless && file != null) {
+            mismatch = inspectionError;
+            if (inspectedImage != null && detected != null) {
+                mismatch = inspectedImage.sizeIssue(detected);
+                warning = inspectedImage.sizeWarning(detected);
+            } else if (inspectedImage == null && mismatch.isEmpty()) warning = "Проверка размера файла…";
+        }
+        fileHint.setText(mismatch.isEmpty() ? warning : mismatch);
+        fileHint.setTextColor(getColor(getResources().getIdentifier(mismatch.isEmpty()?"muted":"danger","color",getPackageName())));
+        fileHint.setVisibility(mismatch.isEmpty() && warning.isEmpty() ? View.GONE : View.VISIBLE);
         boolean ready=!busy&&connected&&file!=null&&FirmwareFormat.allowed(displayName,m);
         exportDfu.setEnabled(!busy&&uf2);
         info.setEnabled(!busy&&(connected||checkDrive));
         update.setText(dfu?"Начать":usbUf2?"Прошить UF2 по USB":"Обновить прошивку");
-        update.setEnabled(usbUf2?!busy&&mismatch.isEmpty():ready&&(!dfu||board!=null&&mismatch.isEmpty()));
+        update.setEnabled(usbUf2 ? !busy && mismatch.isEmpty() : ready && mismatch.isEmpty()
+            && (!dfu || board != null) && (!wireless || inspectedImage != null));
         flashUsb.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
         resetNode.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
         flashUsb.setEnabled(ready&&!uf2);resetNode.setEnabled(ready&&!uf2);
@@ -336,11 +380,15 @@ public class MainActivity extends Activity {
         return ble!=null?"ble:"+ble.device.getAddress():null;
     }
 
+    private Ota.Device checkedDeviceForSelection() {
+        return mode() != 3 && Objects.equals(checkedEndpoint, endpoint()) ? checkedDevice : null;
+    }
+
     void showDeviceDetails(){
         String details="";
+        Ota.Device detected = checkedDeviceForSelection();
         if(usesUf2Drive()&&uf2Drive!=null)details=uf2Drive.info.summary();
-        else if(mode()!=3&&checkedDevice!=null&&Objects.equals(checkedEndpoint,endpoint()))
-            details=checkedDevice.summary();
+        else if(detected!=null)details=detected.summary();
         deviceDetails.setText(details);
         deviceDetails.setVisibility(details.isEmpty()?View.GONE:View.VISIBLE);
     }
@@ -386,6 +434,34 @@ public class MainActivity extends Activity {
         displayName=file==null?"":nameOf(file);
         if(file!=null)fileName.setText(displayName);
         else fileName.setText("Выберите файл "+FirmwareFormat.extensions(mode()));
+        inspectWirelessFile();
+    }
+
+    private void inspectWirelessFile() {
+        Uri selected = mode() == 1 || mode() == 2 ? file : null;
+        if (Objects.equals(inspectedFile, selected)) return;
+        inspectedFile = selected;
+        inspectedImage = null;
+        inspectionError = "";
+        if (selected == null) return;
+        FirmwareFormat format = FirmwareFormat.fromName(displayName);
+        new Thread(() -> {
+            Ota.Image image = null;
+            String error = "";
+            try {
+                image = Ota.Image.inspect(readOtaFirmware(selected, format), format == FirmwareFormat.MCFD);
+            } catch (IOException | RuntimeException e) {
+                error = e.getMessage() == null ? "Не удалось прочитать прошивку." : e.getMessage();
+            }
+            Ota.Image result = image;
+            String message = error;
+            runOnUiThread(() -> {
+                if (isDestroyed() || inspectedFile != selected) return;
+                inspectedImage = result;
+                inspectionError = message;
+                controls();
+            });
+        }, "Firmware-size").start();
     }
     boolean isUf2(){return FirmwareFormat.fromName(displayName)==FirmwareFormat.UF2;}
     void prepareExport(){
@@ -447,6 +523,7 @@ public class MainActivity extends Activity {
                 line("Выберите прошивку с расширением "+FirmwareFormat.extensions(mode())+".");
                 return;
             }
+            inspectedFile = null;
             file=selected;
             showFile();
             clearProgress();
@@ -596,7 +673,12 @@ public class MainActivity extends Activity {
                 return;
             }
             scanner=adapter.getBluetoothLeScanner();if(scanner==null){line("Сканирование Bluetooth недоступно.");saveJournal();return;}
-            found.clear();showBle();
+            found.clear();
+            if (mode() == 2) {
+                autoCheckedEndpoint = null;
+                checkedDevice = null;
+            }
+            showBle();
             callback=new ScanCallback(){
                 public void onScanResult(int type,ScanResult r){
                     if(!scanning||callback!=this||mode()<2||busy)return;
@@ -627,7 +709,8 @@ public class MainActivity extends Activity {
             final ScanCallback started=callback;
             handler.postDelayed(()->{if(scanning&&callback==started){stopScan();line("Устройств BLE найдено: "+found.size());
                 if(bootloader&&found.isEmpty())line("Откройте BLE OTA на плате и нажмите «Найти загрузчик» ещё раз.");
-                saveJournal();}},seconds*1000L);
+                saveJournal();
+                if (!bootloader) queueDeviceCheck();}},seconds*1000L);
         }catch(RuntimeException e){stopScan();line("Bluetooth: "+e.getMessage());saveJournal();}
     }
     void recordBleTarget(BluetoothDevice device,String name){
@@ -694,8 +777,24 @@ public class MainActivity extends Activity {
             if(mode()==1&&addr.isEmpty()){host.setError("Укажите адрес платы");return;}
             if(mode()==2&&ble==null)return;
             Runnable start=()->wireless(ble,addr,op);
-            if(flashing)new AlertDialog.Builder(this).setTitle("Обновить прошивку?").setMessage(displayName+"\n"+(ble==null?addr:ble.getAddress()))
-                .setPositiveButton("Начать",(d,w)->start.run()).setNegativeButton("Отмена",null).show();else start.run();
+            if (!flashing) {
+                start.run();
+                return;
+            }
+            if (inspectedImage == null) return;
+            Ota.Device detected = checkedDeviceForSelection();
+            if (detected == null) {
+                pendingWirelessUpdate = file;
+                wireless(ble, addr, "info");
+                return;
+            }
+            String issue = inspectedImage.sizeIssue(detected);
+            if (!issue.isEmpty()) { line(issue); return; }
+            String warning = inspectedImage.sizeWarning(detected);
+            String message = displayName+"\n"+(ble==null?addr:ble.getAddress());
+            if (!warning.isEmpty()) message += "\n\n" + warning;
+            new AlertDialog.Builder(this).setTitle("Обновить прошивку?").setMessage(message)
+                .setPositiveButton("Начать",(d,w)->start.run()).setNegativeButton("Отмена",null).show();
             return;
         }
         UsbDevice target=selectedUsbDevice();
@@ -876,13 +975,18 @@ public class MainActivity extends Activity {
         },"nRF52-DFU").start();
     }
     void wireless(BluetoothDevice dev,String address,String op){
+        if (busy) return;
         boolean flashing=op.equals("update");
-        stopScan();busy=true;controls();startReport("Подключение к плате…");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        final String targetEndpoint=dev==null?"tcp:"+address:"ble:"+dev.getAddress();
+        if (op.equals("info")) {
+            autoCheckedEndpoint = targetEndpoint;
+            checkedDevice = null;
+        }
+        stopScan();busy=true;controls();startReport(flashing?"Подключение к плате…":"Проверка устройства…");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(flashing)beginProgress("Подключение к плате");
         if(dev==null)getPreferences(0).edit().putString("host",address).apply();
         final Uri selected=file;
         final FirmwareFormat format=FirmwareFormat.fromName(displayName);
-        final String targetEndpoint=dev==null?"tcp:"+address:"ble:"+dev.getAddress();
         new Thread(()->{
             Ota.Device detected=null;
             boolean installed=false;
@@ -892,7 +996,7 @@ public class MainActivity extends Activity {
                 try(Closeable session=(Closeable)transport){
                     Ota ota=new Ota(transport,this::line);
                     if(flashing){
-                        ota.update(image,format==FirmwareFormat.MCFD,reportProgress());
+                        ota.update(image,format==FirmwareFormat.MCFD,reportProgress(),true);
                         installed=true;
                     }else detected=ota.info();
                 }
@@ -981,6 +1085,12 @@ public class MainActivity extends Activity {
             if(installedFile!=null)finishProgress("Запись завершена");
             else failProgress();
             idle();
+            Uri pendingUpdate = pendingWirelessUpdate;
+            pendingWirelessUpdate = null;
+            if (pendingUpdate != null && detected != null && pendingUpdate.equals(file)
+                && Objects.equals(targetEndpoint, endpoint())) {
+                ask("update");
+            }
             if(catalog && detected!=null){
                 if(!Objects.equals(targetEndpoint,endpoint())){
                     line("Устройство сменилось. Снова нажмите «Из GitHub».");return;

@@ -514,6 +514,13 @@ async def main(argv=None, *, progress=None):
         else:
             image, envelope = load_firmware(args.image)
             sha = hashlib.sha256(image).digest()
+        if args.ble or args.tcp:
+            image_size = struct.unpack_from("<I", envelope, 12)[0] if is_delta else len(image)
+            issue, warning = firmware_catalog.ota_size_check(device, image_size, is_delta, len(payload) if is_delta else 0)
+            if issue:
+                sys.exit(issue)
+            if warning:
+                log(warning)
         if len(running) >= 12 and running[4:12] == sha[:8]:
             sys.exit("the device already runs this image")
         if args.tcp and not envelope:

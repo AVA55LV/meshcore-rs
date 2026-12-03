@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 env:
-  OTA_APP_VERSION: "1.3.2"
+  OTA_APP_VERSION: "1.3.3"
 defaults:
   run:
     working-directory: tools/desktop-flasher
