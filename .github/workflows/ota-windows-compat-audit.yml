@@ -39,6 +39,12 @@ jobs:
           $suite = (Resolve-Path 'tools/desktop-flasher').Path
           $extra = (Resolve-Path 'tools/desktop-flasher/windows-audit').Path
           $env:PYTHONPATH = "$shipped;$suite;$extra"
+          # Use a canonical long path (preinstalled Windows TEMP can use an 8.3 alias).
+          New-Item -ItemType Directory -Path 'canonical-test-temp' | Out-Null
+          $tempPath = (Resolve-Path 'canonical-test-temp').Path
+          $env:TMPDIR = $tempPath
+          $env:TEMP = $tempPath
+          $env:TMP = $tempPath
           python -c "import pathlib,ota_app,nrf_flash,usb_flash,bleak,serial; r=pathlib.Path('audited/engine').resolve(); assert all(pathlib.Path(m.__file__).resolve().is_relative_to(r) for m in [ota_app,nrf_flash,usb_flash,bleak,serial])"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest -v check_transports test_bluetooth_link test_desktop_parity test_dfu_reset test_firmware_library test_flash_confirmation test_omcasm_catalog test_ota_size

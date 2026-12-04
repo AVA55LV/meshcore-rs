@@ -44,7 +44,7 @@ class LoopbackTest(unittest.IsolatedAsyncioTestCase):
 class UsbUf2FileTest(unittest.TestCase):
     def test_uf2_accepted_for_matching_fake_drive_and_exported(self):
         with tempfile.TemporaryDirectory() as location:
-            root=pathlib.Path(location)
+            root=pathlib.Path(location).resolve()
             target=root/'drive'; target.mkdir()
             (target/'INFO_UF2.TXT').write_text('UF2 Bootloader 2.6.1\nModel: Heltec T096\nSoftDevice: S140 6.1.1\n')
             raw=struct.pack('<II',0x20040000,nrf_flash.APP_START+9)+b'\x00\xbf\x00\xbf'
