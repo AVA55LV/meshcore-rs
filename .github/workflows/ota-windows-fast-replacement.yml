@@ -1,0 +1,75 @@
+name: Verify and replace Windows OTA asset
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: [.github/workflows/ota-windows-fast-replacement.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ota-app-v1.4.0-windows-replacement
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build exact single-exe package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = 'tools/desktop-flasher/windows-fast-release'
+          $work = 'win-fast-output'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $asset = "$work/original.exe"
+          Invoke-WebRequest 'https://github.com/AVA55LV/meshcore-rs/releases/download/ota-app-v1.4.0/ota-app-1.4.0-Windows-x86-x64.exe' -OutFile $asset
+          if ((Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant() -ne '226754a6a11ce47430da4be6173154f6674ae5c79c081a7d5c9eedcd604bba1e') { throw 'Released engine source hash changed.' }
+          python -m pip install dnfile==0.18.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c "import dnfile,pathlib; p=dnfile.dnPE('win-fast-output/original.exe'); z=[r.data for r in p.net.resources if str(r.name)=='engine.zip']; assert len(z)==1; pathlib.Path('win-fast-output/engine.zip').write_bytes(z[0])"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python "$src/make_bundle.py" "$work/engine.zip" "tools/desktop-flasher" "$work"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe="$work/ota-app-1.4.0-Windows-x86-x64.exe"
+          & "$env:WINDIR/Microsoft.NET/Framework/v4.0.30319/csc.exe" /nologo /target:winexe /platform:x86 /optimize+ /win32icon:tools/desktop-flasher/ommesh.ico "/reference:System.Windows.Forms.dll,System.Drawing.dll,System.IO.Compression.dll" "/out:$exe" "/resource:$src/MeshCore.ps1,MeshCore.ps1" "/resource:$work/bundle.zip,bundle.zip" "$src/PortableLauncher.cs" "$src/CachedEngine.cs" "$work/BundleIdentity.cs"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "$src/Test-Windows.ps1" (Resolve-Path $exe).Path
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -Encoding ascii "$work/verified.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-windows-exe
+          retention-days: 7
+          path: |
+            win-fast-output/ota-app-1.4.0-Windows-x86-x64.exe
+            win-fast-output/verified.sha256
+          if-no-files-found: error
+  publish:
+    needs: verify
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-windows-exe
+          path: verified-windows-exe
+      - name: Confirm exact tested artifact and replace one asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exe=verified-windows-exe/ota-app-1.4.0-Windows-x86-x64.exe
+          test "$(sha256sum "$exe" | cut -d' ' -f1)" = "$(tr -d '\r\n' < verified-windows-exe/verified.sha256)"
+          bash tools/desktop-flasher/windows-fast-release/publish.sh "$exe"
