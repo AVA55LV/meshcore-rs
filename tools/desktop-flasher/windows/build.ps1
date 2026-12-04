@@ -5,7 +5,7 @@ Invoke-WebRequest https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-w
 Expand-Archive python.zip engine
 python -m pip install --no-compile --target engine -r requirements.txt
 if($LASTEXITCODE){exit $LASTEXITCODE}
-Copy-Item usb_flash.py,ota_app.py,meshcore_ota.py,firmware_catalog.py,firmware_library.py,nrf_flash.py,ble_scan.py,desktop_connections.py,*.csv engine
+Copy-Item usb_flash.py,ota_app.py,meshcore_ota.py,firmware_catalog.py,firmware_library.py,nrf_flash.py,ble_scan.py,desktop_connections.py,wifi_ota_page.py,*.csv engine
 Copy-Item -LiteralPath '../android-flasher/assets/fonts' -Destination engine -Recurse
 Copy-Item -LiteralPath '../android-flasher/assets/esp-factory' -Destination engine -Recurse
 & .\engine\python.exe -X utf8 .\engine\ota_app.py --help

@@ -9,10 +9,10 @@ $workAbs=(Resolve-Path $work).Path
 $srcAbs=(Resolve-Path $src).Path
 $asset=Join-Path $workAbs 'published.exe'
 Invoke-WebRequest 'https://github.com/AVA55LV/meshcore-rs/releases/download/ota-app-v1.4.0/ota-app-1.4.0-Windows-x86-x64.exe' -OutFile $asset
-if ((Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'b3710884743996605d58e2b12697df2eed5c9bbd0fdc45bbc4f36f089aa3bbc6') { throw 'Wrong modern asset source.' }
-python -m pip install dnfile==0.18.0
+if ((Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant() -ne '658be3b5eb0dd8f341728af34564f2e1d0ed5eabd1d6399669abcb3cb8431cc2') { throw 'Wrong modern asset source.' }
+python -m pip install pefile==2024.8.26
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-python -c "import dnfile,pathlib; p=dnfile.dnPE('unified-out/published.exe'); a=[r.data for r in p.net.resources if str(r.name)=='bundle.zip']; assert len(a)==1; pathlib.Path('unified-out/modern.zip').write_bytes(a[0])"
+python "$src/extract_runtime.py" $asset "$work/modern.zip"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $embed="$work/python38-win32.zip"
 Invoke-WebRequest 'https://www.python.org/ftp/python/3.8.10/python-3.8.10-embed-win32.zip' -OutFile $embed
@@ -28,6 +28,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Copy-Item -LiteralPath "$work/packed/bundle.zip" -Destination "$work/legacy.zip"
 python "$src/make_unified_host.py" $fast "$work/legacy" "$work/modern.zip" "$work/legacy.zip" "$work/managed"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+Copy-Item -LiteralPath "$work/managed/modern-with-wifi.zip" -Destination "$work/modern.zip" -Force
 $g=(Resolve-Path "$work/managed").Path
 $ui=Join-Path $g 'MeshCore.ps1'
 $uiLegacy=Join-Path $g 'MeshCore.Legacy.ps1'

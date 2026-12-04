@@ -277,12 +277,14 @@ def saved(context, directory=DEFAULT_DIR):
     if device and (device["board"] not in BOARDS or device["role"] not in ROLES):
         device = None
     board = device["board"] if device else context.get("board", 0)
+    role = context.get("role", 0)
     all_files, selected = set(), {}
     source = context.get("source", MESHCORE_RS)
     for asset in records(directory, source):
         key = asset["name"], asset["digest"], asset["build"]
         all_files.add(key)
         if (asset["format"] not in formats or (board and asset["board"] != board) or
+                (role and asset["role"] != role) or
                 (device and asset["format"] != ".uf2" and asset["role"] != device["role"])):
             continue
         if key in selected:

@@ -159,6 +159,11 @@ final class FirmwareLibrary {
 
     static Saved saved(File directory,int mode,boolean uf2Only,int board,Ota.Device device,
                        FirmwareReleases.Source source)throws Exception{
+        return saved(directory,mode,uf2Only,board,device,source,false);
+    }
+
+    static Saved saved(File directory,int mode,boolean uf2Only,int board,Ota.Device device,
+                       FirmwareReleases.Source source,boolean web)throws Exception{
         FirmwareReleases.Target target=device!=null&&device.board>0&&device.board<FirmwareReleases.BOARDS.length&&
             (device.role==FirmwareReleases.REPEATER||device.role==FirmwareReleases.COMPANION)?
             FirmwareReleases.Target.ota(device):null;
@@ -168,6 +173,7 @@ final class FirmwareLibrary {
         for(Entry item:entries(directory,source)){
             String key=item.key();
             all.add(key);
+            if(web&&(item.format!=FirmwareFormat.MCFW||item.board!=1||item.role!=1))continue;
             if(source==FirmwareReleases.Source.OMCASM&&(item.format==FirmwareFormat.BIN||
                 item.format==FirmwareFormat.UF2&&!canUseOmcasmUf2(item,mode,board))){
                 item.exportOnly=true;

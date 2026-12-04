@@ -302,7 +302,7 @@ $state = @{
     JournalOpen = $false; JournalHeight = 320; JournalDrag = $null
     ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; DfuResetOutcome = ''; DfuResetError = ''; LibrarySource = 'cm4ker/meshcore-rs'
 }
-$transferModes = @('Download','LibrarySync','Update','USBFlash','NewNode','DfuWrite','Uf2Write')
+$transferModes = @('Download','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
 $structuredModes = @('Info','Catalog','Download','Uf2Info','BleScan','Library','LibraryIndex','LibrarySync','LibraryCheck')
 $operationTitles = @{
     Download = 'Загрузка прошивки из GitHub'
@@ -311,6 +311,7 @@ $operationTitles = @{
     LibrarySync = 'Загрузка офлайн-набора'
     LibraryCheck = 'Проверка сохранённого файла'
     Update = 'Обновление прошивки'
+    WifiWeb = 'Обновление репитера по Wi-Fi'
     USBFlash = 'Запись прошивки через USB'
     NewNode = 'Запись прошивки со сбросом'
     DfuWrite = 'Запись прошивки через загрузчик nRF52'
@@ -336,6 +337,7 @@ $tips.SetToolTip($grip, 'Потяните вверх, чтобы увеличи�
 $tips.SetToolTip($handle, 'Потяните вверх, чтобы увеличить журнал.')
 
 function Get-Formats {
+    if (Test-WifiWeb) { return '.mcfw' }
     switch ($method.SelectedIndex) {
         0 { '.mcfw'; '.mcfd'; '.bin'; '.uf2' }
         1 { '.mcfw'; '.mcfd'; '.bin' }
@@ -350,6 +352,19 @@ function Get-FirmwareExtension {
 
 function Uses-Uf2Drive {
     return $method.SelectedIndex -eq 0 -and ($null -ne $state.Drive -or (Get-FirmwareExtension) -eq '.uf2')
+}
+
+function Test-WifiWeb {
+    return $method.SelectedIndex -eq 2 -and $address.Text -match '[/\\?#@]'
+}
+
+function Get-WifiOtaPage([string]$text) {
+    $value = $text.Trim()
+    if ($value -cnotmatch '^http://((?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2}))/update\z') { return }
+    $parts = @($Matches[1].Split('.') | ForEach-Object { [int]$_ })
+    if ($parts | Where-Object { $_ -gt 255 }) { return }
+    if ($parts[0] -eq 10 -or ($parts[0] -eq 172 -and $parts[1] -ge 16 -and $parts[1] -le 31) -or
+        ($parts[0] -eq 192 -and $parts[1] -eq 168)) { return $value }
 }
 
 function Get-Target {
@@ -415,6 +430,7 @@ $deviceTimer.Add_Tick({
 
 function Queue-DeviceCheck {
     $deviceTimer.Stop()
+    if (Test-WifiWeb) { return }
     $key = Get-ContextKey
     if (!(Get-Target)) { $state.AutoCheckKey = ''; return }
     if ($method.SelectedIndex -eq 3 -or (Uses-Uf2Drive) -or $key -eq $state.AutoCheckKey) { return }
@@ -482,19 +498,21 @@ function Set-Controls {
     $showUsbTools = $usb -and -not $drive
     $usbFlash.Visible = $showUsbTools
     $usbFlash.Enabled = -not $busy -and (Get-FirmwareExtension) -ne '.mcfd'
-    $info.Visible = -not $dfu
+    $web = Test-WifiWeb
+    $info.Visible = -not $dfu -and -not $web
     $exportDfu.Visible = $dfu -or $drive
     $exportDfu.Enabled = -not $busy -and (Get-FirmwareExtension) -eq '.uf2'
     $resetDfu.Visible = $dfu
     $resetDfu.Enabled = [bool](Get-SelectedDfuResetTarget)
-    $update.Text = if ($dfu) { 'Установить UF2 по Bluetooth' } elseif ($drive) { 'Прошить UF2 по USB' } else { 'Обновить прошивку' }
+    $update.Text = if ($web) { 'Прошить репитер по Wi-Fi' } elseif ($dfu) { 'Установить UF2 по Bluetooth' } elseif ($drive) { 'Прошить UF2 по USB' } else { 'Обновить прошивку' }
     $fit = Get-FirmwareFit
     $fileFit.Text = $fit.Text
     $fileFit.ForeColor = if ($fit.Blocked) { $palette.Error } else { $palette.Muted }
     $fileFit.Visible = [bool]$fit
     $invalidSelection = $seen.kind -eq 'ambiguous' -or ($dfu -and $seen.kind -ne 'dfu') -or
         ($ble -and $seen.kind -eq 'dfu')
-    $update.Enabled = -not $busy -and -not $fit.Blocked -and -not $invalidSelection
+    $update.Enabled = -not $busy -and ($web -or (-not $fit.Blocked -and -not $invalidSelection))
+    if ($web) { $catalog.Enabled = $false }
     if ($invalidSelection) {
         $catalog.Enabled = $false
         $info.Enabled = $false
@@ -561,7 +579,7 @@ $help.Add_Click({
     $modeIntro = switch ($method.SelectedIndex) {
         0 { 'Подключите плату кабелем с передачей данных. Выберите COM-порт. Если порт один, программа подставит его сама.', '', 'Для первой установки или восстановления ESP выберите полный образ и откройте «Установка с нуля / восстановление…». Стирание удаляет ключ, настройки, каналы, контакты и сопряжения.', '', 'Для UF2 переведите nRF52 в USB-загрузчик. Нажмите «USB-диск UF2…», выберите его диск и файл для точной модели и роли.' }
         1 { 'Включите Bluetooth и откройте окно обновления на плате. Для репитера MeshCore-RS его можно открыть командой fw ble в консоли.', '', 'Нажмите «Найти Bluetooth-устройства» и выберите MeshCore для обычного обновления или загрузчик nRF52 для UF2. Проверка MeshCore начнётся при выборе. Если устройство показывает PIN, введите его.' }
-        2 { 'Подключите компьютер и плату к одной сети. Введите адрес устройства. Если порт отличается от 5000, добавьте его через двоеточие.', '', 'Для Wi-Fi / TCP нужен подписанный .mcfw или .mcfd; плата должна доверять ключу выпуска.' }
+        2 { 'Для Heltec V4 (репитер) вставьте локальную ссылку /update из fw wifi, выберите полный подписанный .mcfw из «Офлайн» или с диска и введите свежий код в окне подтверждения.', '', 'Подключите компьютер и плату к одной сети. Введите адрес устройства. Если порт отличается от 5000, добавьте его через двоеточие.', '', 'Для Wi-Fi / TCP нужен подписанный .mcfw или .mcfd; плата должна доверять ключу выпуска.' }
         3 { 'Переведите плату в BLE OTA, нажмите «Найти Bluetooth-устройства» и выберите загрузчик nRF52. Если модель не распозналась, укажите её вручную.', '', 'Нажмите «Из GitHub» и выберите роль или откройте локальный .uf2. Нажмите «Установить UF2 по Bluetooth» и подтвердите запись. Кнопка «Сохранить DFU ZIP» сохраняет пакет для отдельного прошивальщика и не записывает плату.', '', '«Перезагрузить плату…» отправляет команду выбранному загрузчику без записи и без файла.' }
     }
     $steps = @('Все действия по прошивке вы выполняете на свой страх и риск. Сохраните нужные данные и не отключайте питание во время записи.', '') + @($modeIntro)
@@ -873,7 +891,7 @@ $method.Add_SelectedIndexChanged({
         $pin.Clear()
     }
     $addressLabel.Text = @('Выберите COM-порт или USB-диск UF2',
-        'Выберите устройство или введите адрес Bluetooth','Адрес платы, например 192.168.1.50:5000',
+        'Выберите устройство или введите адрес Bluetooth','Адрес платы или ссылка /update из команды fw wifi',
         'Выбран загрузчик Bluetooth. Проверьте модель платы.')[$method.SelectedIndex]
     $extension = Get-FirmwareExtension
     if ($extension -and $extension -notin @(Get-Formats)) { $firmware.Clear() }
@@ -898,7 +916,8 @@ $address.Add_KeyDown({
     param($sender,$eventArgs)
     if ($eventArgs.KeyCode -eq 'Enter' -and $method.SelectedIndex -in @(1,2,3)) {
         $eventArgs.SuppressKeyPress = $true
-        if ($method.SelectedIndex -eq 2) { Queue-DeviceCheck }
+        if (Test-WifiWeb) { Start-Ota 'Info' }
+        elseif ($method.SelectedIndex -eq 2) { Queue-DeviceCheck }
         else { Select-BleTarget -Manual }
     }
 })
@@ -1107,7 +1126,7 @@ function Select-Uf2Disk {
     } finally { $dialog.Dispose() }
 }
 
-function Start-Engine([string]$mode,[string]$scriptName,[string[]]$arguments) {
+function Start-Engine([string]$mode,[string]$scriptName,[string[]]$arguments,[string]$uploadCode) {
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = $exe
     $start.WorkingDirectory = $appDirectory
@@ -1121,10 +1140,11 @@ function Start-Engine([string]$mode,[string]$scriptName,[string[]]$arguments) {
     $start.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
     $start.EnvironmentVariables['PYTHONUNBUFFERED'] = '1'
     $start.EnvironmentVariables['OTA_APP_REPORT_PROGRESS'] = '1'
-    Start-EngineProcess $mode $start
+    if ($uploadCode) { $start.RedirectStandardInput = $true }
+    Start-EngineProcess $mode $start $uploadCode
 }
 
-function Start-EngineProcess([string]$mode, [Diagnostics.ProcessStartInfo]$start) {
+function Start-EngineProcess([string]$mode, [Diagnostics.ProcessStartInfo]$start, [string]$uploadCode) {
     $log.Clear()
     $state.BluetoothErrorText = ''
     $state.Verification = ''
@@ -1140,6 +1160,11 @@ function Start-EngineProcess([string]$mode, [Diagnostics.ProcessStartInfo]$start
         Save-OperationJournal $operationTitles[$mode] $status.Text $log.Text
         Show-Notice ($status.Text + ' ' + $_.Exception.Message)
         return
+    }
+    if ($uploadCode) {
+        try { $state.Process.StandardInput.WriteLine($uploadCode) }
+        catch { $log.AppendText('Не удалось передать код утилите.' + $newline) }
+        finally { $state.Process.StandardInput.Close() }
     }
     $state.Mode = $mode
     $state.Text = ''
@@ -1195,6 +1220,11 @@ $offline.Add_Click({
     $boardId = if ($slug) { [int]$nrfIds[$slug] } else { 0 }
     $formats = if ($state.Drive) { @('.uf2') } else { @(Get-Formats) }
     $context = @{ device=$device; board=$boardId; formats=@($formats); usb=$method.SelectedIndex -eq 0 -and !$state.Drive }
+    if (Test-WifiWeb) {
+        $context.device = $null
+        $context.board = 1
+        $context.role = 1
+    }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $context -Depth 6 -Compress)))
     Start-Library 'Library' @('list',$encoded)
 })
@@ -1417,8 +1447,54 @@ function Clear-DfuResetSelection {
     } finally { $state.UpdatingBleRows = $false }
 }
 
+function Read-WifiOtaCode([string]$uri,[string]$path) {
+    $dialog = New-LibraryDialog 'Обновление Heltec V4 по Wi-Fi' 520 295
+    try {
+        $warning = "Heltec V4 · репитер$($newline)$uri$($newline)$([IO.Path]::GetFileName($path))$($newline)$($newline)Сверьте адрес своего репитера. Используйте доверенную локальную сеть. Все действия выполняются на свой страх и риск. Не отключайте питание."
+        $details = Add-Control Label $warning 18 52 484 112 $dialog
+        $details.AutoEllipsis = $true
+        $null = Add-Control Label 'Свежий шестизначный код из fw wifi:' 18 178 484 23 $dialog
+        $field = Add-Control TextBox '' 18 208 210 30 $dialog
+        $field.UseSystemPasswordChar = $true
+        $field.MaxLength = 6
+        $ok = Add-Control Button 'Прошить' 274 248 110 30 $dialog
+        $cancel = Add-Control Button 'Отмена' 391 248 110 30 $dialog
+        $ok.DialogResult = [Windows.Forms.DialogResult]::OK
+        $ok.Enabled = $false
+        $cancel.DialogResult = [Windows.Forms.DialogResult]::Cancel
+        $dialog.AcceptButton = $ok
+        $dialog.CancelButton = $cancel
+        $field.Add_TextChanged({ $ok.Enabled = $field.Text -cmatch '\A[1-9][0-9]{5}\z' }.GetNewClosure())
+        if ($dialog.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK -and $field.Text -cmatch '\A[1-9][0-9]{5}\z') {
+            return [string]$field.Text
+        }
+    } finally { $dialog.Dispose() }
+}
+
 function Start-Ota([string]$mode) {
     if ($state.Process) { return }
+    if (Test-WifiWeb) {
+        if ($mode -in @('Info','Update')) {
+            $uri = Get-WifiOtaPage $address.Text
+            if (!$uri) {
+                Show-Notice 'Вставьте локальный адрес http://…/update из команды fw wifi, без кода.'
+                return
+            }
+            $chosen = $firmware.Text
+            if (!$chosen -or (Get-FirmwareExtension) -ne '.mcfw') {
+                Show-Notice 'Выберите полный подписанный .mcfw для Heltec V4 (репитер) из «Офлайн» или с диска.'
+                return
+            }
+            $code = Read-WifiOtaCode $uri $chosen
+            if (!$code) { return }
+            if ($state.Process -or !(Test-WifiWeb) -or (Get-WifiOtaPage $address.Text) -cne $uri -or $firmware.Text -cne $chosen) {
+                Show-Notice 'Устройство или файл изменились. Подтвердите прошивку заново.'
+                return
+            }
+            Start-Engine 'WifiWeb' 'wifi_ota_page.py' @($uri,$chosen) $code
+        }
+        return
+    }
     $transport = $method.SelectedIndex
     if ($mode -eq 'List') {
         switch ($transport) {
@@ -1688,6 +1764,7 @@ function Finish-Engine([int]$exitCode) {
             $state.ScanStoppedForSelection = $false
         }
         'Export' { $status.Text = 'DFU-пакет сохранён.' }
+        'WifiWeb' { $status.Text = 'Плата приняла образ. Запуск новой сборки ещё не подтверждён.' }
         'DfuReset' {
             if ($state.DfuResetOutcome -eq 'disconnected') {
                 Clear-DfuResetSelection

@@ -9,13 +9,14 @@ import threading
 import time
 import tkinter as tk
 from argparse import Namespace
-from tkinter import filedialog, font, messagebox, ttk
+from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
 from serial.tools import list_ports
 
 import firmware_catalog
 import firmware_library
 import operation_log
+import wifi_ota_page
 from desktop_fonts import register_noto
 from meshcore_ota import is_direct_esp_file, is_merged_esp_file
 
@@ -36,7 +37,7 @@ ROLE_NAMES = {"Компаньон": "companion", "Репитер": "repeater"}
 HINTS = {
     USB: "Подключите плату кабелем с передачей данных.",
     BLE: "Найдите работающую плату или её загрузчик nRF52 в одном списке.",
-    TCP: "Введите адрес платы в вашей Wi-Fi-сети. Порт по умолчанию 5000.",
+    TCP: "Адрес платы (TCP 5000) или ссылка /update из команды fw wifi.",
     DFU: "Откройте BLE OTA на плате. Если модель не определилась, выберите её вручную.",
 }
 HELP = {
@@ -481,7 +482,7 @@ class Flasher:
             menu.grab_release()
 
     def choose(self):
-        formats = file_formats(self.method.get(), self.disk is not None)
+        formats = (".mcfw",) if self.is_wifi_web() else file_formats(self.method.get(), self.disk is not None)
         patterns = tuple(pattern for ext in formats for pattern in ("*" + ext, "*" + ext.upper()))
         path = filedialog.askopenfilename(parent=self.root, filetypes=[("Прошивка", patterns)])
         if path and pathlib.Path(path).suffix.lower() in formats:
@@ -625,6 +626,9 @@ class Flasher:
         if path and pathlib.Path(path).suffix.lower() not in file_formats(self.method.get(), self.disk is not None):
             self.file.set("")
         self.controls()
+        if event is not None and getattr(event, "keysym", None) == "Return" and self.is_wifi_web():
+            self.start("info")
+            return "break"
         self.queue_device_check()
 
     def start_bluetooth_scan(self, resume=False):
@@ -697,7 +701,12 @@ class Flasher:
         elif self.method.get() == DFU and selected and record["address"] == current:
             self.target_changed()
 
+    def is_wifi_web(self):
+        return self.method.get() == TCP and wifi_ota_page.looks_like_web(self.address.get())
+
     def queue_device_check(self):
+        if self.is_wifi_web():
+            return
         transport, target = self.method.get(), self.target()
         key = transport, target
         if not target:
@@ -796,9 +805,10 @@ class Flasher:
             self.scan.grid_remove()
         else:
             self.scan.grid()
+        web = self.is_wifi_web()
         self.info.configure(state="disabled" if self.busy or transport == DFU else "normal")
         loader = self.selected_dfu_loader()
-        if transport == DFU:
+        if transport == DFU or web:
             self.info.grid_remove()
         else:
             self.info.grid()
@@ -814,7 +824,7 @@ class Flasher:
         else:
             self.disk_button.grid_remove()
         self.browse.configure(state="disabled" if self.busy else "normal")
-        self.github.configure(state="disabled" if self.busy else "normal")
+        self.github.configure(state="disabled" if self.busy or web else "normal")
         self.offline.configure(state="disabled" if self.busy else "normal")
         self.clear.configure(state="disabled" if self.busy or not self.file.get() else "normal")
         if nrf:
@@ -832,7 +842,8 @@ class Flasher:
             self.file_hint.grid()
         else:
             self.file_hint.grid_remove()
-        self.buttons["update"].configure(text=caption, state="disabled" if self.busy or issue else "normal")
+        self.buttons["update"].configure(text="Прошить репитер по Wi-Fi" if web else caption,
+                                         state="disabled" if self.busy or (issue and not web) else "normal")
         if transport == USB and not (self.disk or is_uf2):
             self.buttons["recovery"].grid()
             self.buttons["recovery"].configure(state="disabled" if self.busy else "normal")
@@ -901,6 +912,34 @@ class Flasher:
         if self.busy:
             return
         transport = self.method.get()
+        if transport == TCP and wifi_ota_page.looks_like_web(self.address.get()):
+            if op in ("info", "update"):
+                url = wifi_ota_page.validated(self.address.get())
+                if not url:
+                    self.notice("Вставьте локальный адрес http://…/update из команды fw wifi, без кода.")
+                    return
+                path = self.file.get() or self.choose()
+                if not path:
+                    return
+                if pathlib.Path(path).suffix.lower() != ".mcfw":
+                    self.notice("Выберите полный подписанный .mcfw для Heltec V4 (репитер).")
+                    return
+                prompt = (f"{url}\nHeltec V4 · репитер · {pathlib.Path(path).name}\n\n"
+                          "Сверьте адрес с ответом именно своего репитера. Используйте доверенную локальную сеть. "
+                          "Все действия выполняются на свой страх и риск. Не отключайте питание.\n\n"
+                          "Чтобы подтвердить прошивку, введите свежий шестизначный код из fw wifi.")
+                code = simpledialog.askstring("Подтвердите прошивку репитера", prompt, parent=self.root, show="*")
+                if code is None:
+                    return
+                if not wifi_ota_page.code_valid(code):
+                    self.notice("Нужен шестизначный код из fw wifi.")
+                    return
+                if (self.busy or self.method.get() != TCP or wifi_ota_page.validated(self.address.get()) != url
+                        or self.file.get() != path):
+                    self.notice("Устройство или файл изменились. Подтвердите прошивку заново.")
+                    return
+                self.launch("wifi-web", TCP, (url, code), path)
+            return
         path = self.file.get()
         if op == "scan" and transport == USB:
             if self.disk:
@@ -1045,6 +1084,8 @@ class Flasher:
 
     def library_context(self):
         transport = self.method.get()
+        if self.is_wifi_web():
+            return dict(formats=(".mcfw",), device=None, usb=False, board=1, role=1)
         device = self.selected_device()
         slug = BOARD_NAMES.get(self.board.get()) or self.nrf_detected_board()
         if self.disk or transport == DFU:
@@ -1089,6 +1130,9 @@ class Flasher:
                     result = firmware_library.sync(*target, source=path["source"], progress=progress)
                     print(f"Скачано: {result['downloaded']}. Уже в библиотеке: {result['existing']}.")
                     self.events.put(("library", ("saved", firmware_library.saved(path))))
+                elif op == "wifi-web":
+                    url, code = target
+                    print(wifi_ota_page.upload(url, code, path, progress))
                 elif op == "library-check":
                     self.events.put(("file", str(firmware_library.verify(target["path"], target["digest"]))))
                 elif op == "export":
@@ -1232,7 +1276,9 @@ class Flasher:
                         self.ports()
                     self.file.set("")
                     self.update_summary()
-                if success and operation == "dfu-reset":
+                if success and operation == "wifi-web":
+                    self.status.set(wifi_ota_page.ACCEPTED)
+                elif success and operation == "dfu-reset":
                     self.status.set("Команда отправлена. Проверьте запуск платы и повторите поиск Bluetooth.")
                 else:
                     self.status.set("Операция завершена." if success else "Ошибка. Подробности в журнале.")

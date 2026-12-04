@@ -1,0 +1,21 @@
+package ru.ommesh.otg;
+
+public class WifiOtaPageTest {
+    public static void main(String[] args) {
+        for(String url:new String[]{"http://192.168.1.37/update", "http://192.168.4.1/update",
+            "http://10.2.3.4/update", "http://172.31.255.8/update"}) {
+            if(!url.equals(WifiOtaPage.validated(" "+url+" ")) || !WifiOtaPage.looksLikeWeb(url))
+                throw new AssertionError(url);
+        }
+        for(String url:new String[]{"http://8.8.8.8/update", "http://172.32.0.1/update", "http://10.0.0.256/update",
+            "http://192.168.01.37/update", "http://192.168.1.37:5000/update", "https://192.168.1.37/update",
+            "http://192.168.1.37/update?code=123456", "http://192.168.1.37/update#frag",
+            "http://192.168.1.37@elsewhere.test/update", "javascript:alert(1)/update"}) {
+            if(WifiOtaPage.validated(url)!=null || !WifiOtaPage.looksLikeWeb(url))throw new AssertionError(url);
+        }
+        for(String tcp:new String[]{"192.168.1.37", "192.168.1.37:5000", "[fd00::1]:5000", "mesh.local"}) {
+            if(WifiOtaPage.validated(tcp)!=null || WifiOtaPage.looksLikeWeb(tcp))throw new AssertionError(tcp);
+        }
+        System.out.println("Wi-Fi web URL checks passed");
+    }
+}

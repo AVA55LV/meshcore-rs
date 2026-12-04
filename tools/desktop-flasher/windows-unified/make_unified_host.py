@@ -1,8 +1,22 @@
 """Generate mode-aware managed host only; native bootstrap is independent."""
 from pathlib import Path
 import hashlib,sys
+from zipfile import ZipFile, ZIP_DEFLATED
 fast,legacy,modernzip,legacyzip,out=map(Path,sys.argv[1:])
 out.mkdir(parents=True,exist_ok=True)
+# The pinned modern runtime is reused, but the app's Python sources must match
+# the newly packaged GUI. Rebuild only those two entries before hashing.
+modern_source = modernzip
+modernzip = out / 'modern-with-wifi.zip'
+desktop = fast.parent
+changes = {f'engine/{name}': (desktop/name).read_bytes()
+           for name in ('wifi_ota_page.py','firmware_library.py')}
+with ZipFile(modern_source) as original, ZipFile(modernzip, 'w', compression=ZIP_DEFLATED) as updated:
+    for member in original.infolist():
+        if member.filename not in changes:
+            updated.writestr(member, original.read(member.filename))
+    for member, content in changes.items():
+        updated.writestr(member, content)
 def require_replace(src,a,b,n=1):
     assert src.count(a)==n,(a,src.count(a))
     return src.replace(a,b)
