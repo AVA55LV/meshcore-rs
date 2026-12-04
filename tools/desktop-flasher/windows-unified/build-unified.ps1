@@ -58,7 +58,7 @@ rc /nologo /fo Engine.res Engine.rc
 if errorlevel 1 exit /b 1
 cl /nologo /O1 /Oi- /GS- /Zl /utf-8 /c "$srcNative"
 if errorlevel 1 exit /b 1
-link /nologo /MACHINE:X86 /ENTRY:_BootstrapEntry@0 /SUBSYSTEM:WINDOWS,6.01 /NODEFAULTLIB /OUT:ota-app-1.4.0-Windows-x86-x64.exe Bootstrap.obj Engine.res kernel32.lib user32.lib advapi32.lib
+link /nologo /MACHINE:X86 /ENTRY:BootstrapEntry@0 /SUBSYSTEM:WINDOWS,6.01 /NODEFAULTLIB /OUT:ota-app-1.4.0-Windows-x86-x64.exe Bootstrap.obj Engine.res kernel32.lib user32.lib advapi32.lib
 exit /b %errorlevel%
 "@ | Set-Content -Encoding ascii "$work/build-native.cmd"
 Push-Location $workAbs

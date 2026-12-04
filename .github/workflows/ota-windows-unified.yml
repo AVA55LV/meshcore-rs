@@ -1,5 +1,5 @@
 name: Verify and replace with the unified Windows EXE
-# Runtime probe uses the C#-safe version switch for both packaged interpreters.
+# MSVC applies the leading underscore when resolving the x86 stdcall entry point.
 on:
   push:
     branches: [ota-app-android-draft-140]
