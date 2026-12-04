@@ -9,7 +9,7 @@ permissions:
 jobs:
   verify_exact_archive:
     if: github.repository == 'AVA55LV/meshcore-rs'
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 12
     steps:
       - name: Fetch and verify the exact candidate archive
