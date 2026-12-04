@@ -81,7 +81,7 @@ public class MainActivity extends Activity {
     ScanCallback callback;
     final Handler handler=new Handler(Looper.getMainLooper());
     private final Runnable autoCheck = () -> {
-        if (busy || isFinishing() || mode() == 3 || usesUf2Drive()) return;
+        if (busy || isFinishing() || mode() == 3 || usesUf2Drive() || isWifiWeb()) return;
         String target = endpoint();
         if (target == null || target.equals("tcp:") || target.equals(autoCheckedEndpoint)) return;
         autoCheckedEndpoint = target;
@@ -260,6 +260,7 @@ public class MainActivity extends Activity {
         host.setOnEditorActionListener((field, action, event) -> {
             if (action == EditorInfo.IME_ACTION_DONE || event != null
                 && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN) {
+                if(isWifiWeb()){ask("info");return true;}
                 queueDeviceCheck();
             }
             return false;
@@ -332,7 +333,7 @@ public class MainActivity extends Activity {
         BleTarget ble=selectedBleTarget();
         guide.setText(m==3?"Откройте BLE OTA на плате. Если модель не определилась, выберите её вручную.":
             m==0?"Подключите плату по USB. Для UF2 переведите её в режим USB-загрузчика.":
-            m==1?"Введите адрес платы в вашей Wi-Fi-сети. Порт по умолчанию 5000.":
+            m==1?"Адрес платы (TCP 5000) или ссылка /update из команды fw wifi.":
             ble!=null&&ble.kind==BleDiscovery.Kind.AMBIGUOUS
                 ?"Не удалось различить MeshCore и загрузчик. Выберите другой пункт или повторите поиск."
                 :"Включите подключение MeshCore или BLE OTA на плате и запустите поиск.");
@@ -368,6 +369,7 @@ public class MainActivity extends Activity {
     }
     void controls(){
         int m=mode();
+        boolean web=isWifiWeb();
         boolean dfu=m==3;
         boolean uf2=isUf2();
         boolean usbUf2=m==0&&uf2;
@@ -392,14 +394,15 @@ public class MainActivity extends Activity {
         scan.setEnabled(!busy);selectFile.setEnabled(!busy&&(m<2||connected));
         clearFile.setEnabled(!busy);
         clearFile.setVisibility(file==null?View.GONE:View.VISIBLE);
-        releases.setEnabled(!busy&&(dfu?board!=null:(connected||checkDrive)));
+        releases.setEnabled(!busy&&!web&&(dfu?board!=null:(connected||checkDrive)));
         offline.setEnabled(!busy);
-        String mismatch=dfu?dfuFirmwareIssue(board):
+        String mismatch=web&&file!=null&&FirmwareFormat.fromName(displayName)!=FirmwareFormat.MCFW
+            ?"Для Wi-Fi OTA Heltec V4 нужен полный .mcfw.":dfu?dfuFirmwareIssue(board):
             usbUf2&&uf2Drive!=null?dfuFirmwareIssue(uf2Drive.info.board):"";
         boolean wireless = m == 1 || m == 2;
         Ota.Device detected = checkedDeviceForSelection();
         String warning = "";
-        if (wireless && file != null) {
+        if (wireless && !web && file != null) {
             mismatch = inspectionError;
             if (inspectedImage != null && detected != null) {
                 mismatch = inspectedImage.sizeIssue(detected);
@@ -414,11 +417,12 @@ public class MainActivity extends Activity {
         fileHint.setVisibility(mismatch.isEmpty() && warning.isEmpty() ? View.GONE : View.VISIBLE);
         boolean ready=!busy&&connected&&file!=null&&FirmwareFormat.allowed(displayName,m);
         boolean retryVerification=canRetryVerification();
+        info.setVisibility(web||dfu?View.GONE:View.VISIBLE);
         info.setText(retryVerification?"Проверить снова":"Проверить устройство");
         info.setEnabled(!busy&&(retryVerification||connected||checkDrive));
-        update.setText(dfu?"Установить UF2 по Bluetooth":usbUf2?"Установить UF2 по USB":
+        update.setText(web?"Прошить репитер по Wi-Fi":dfu?"Установить UF2 по Bluetooth":usbUf2?"Установить UF2 по USB":
             m==0?"Обновить и сохранить настройки":"Обновить прошивку");
-        update.setEnabled(usbUf2 ? !busy && mismatch.isEmpty() : ready && mismatch.isEmpty()
+        update.setEnabled(web ? !busy : usbUf2 ? !busy && mismatch.isEmpty() : ready && mismatch.isEmpty()
             && !loaderImage && (!dfu || board != null) && (!wireless || inspectedImage != null));
         usbRecovery.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
         usbRecovery.setEnabled(!busy);
@@ -926,10 +930,91 @@ public class MainActivity extends Activity {
         }
         if(req==42&&mode()>=2){for(String p:blePermissions())if(checkSelfPermission(p)!=PackageManager.PERMISSION_GRANTED){line("Для поиска требуется разрешение Bluetooth (на старых Android — местоположение).");return;}scanBle();}
     }
+    private boolean isWifiWeb(){
+        return host!=null && mode()==1 && WifiOtaPage.looksLikeWeb(host.getText().toString());
+    }
+
+    private void askWifiOtaUpload(){
+        final String address=WifiOtaPage.validated(host.getText().toString());
+        if(address==null){
+            host.setError("Вставьте локальный адрес http://…/update из команды fw wifi, без кода.");
+            return;
+        }
+        final Uri selected=file;
+        if(selected==null||FirmwareFormat.fromName(displayName)!=FirmwareFormat.MCFW){
+            noticeFirmware("Выберите полный подписанный .mcfw для Heltec V4 (репитер) из «Офлайн» или с устройства.");
+            return;
+        }
+        final EditText codeBox=new EditText(this);
+        codeBox.setSingleLine(true);
+        codeBox.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        codeBox.setHint("Шестизначный код из fw wifi");
+        codeBox.setSaveEnabled(false);
+        codeBox.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
+        LinearLayout form=new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(24),0,dp(24),0);
+        form.addView(codeBox,new LinearLayout.LayoutParams(-1,-2));
+        String target=address+"\nHeltec V4 · репитер · "+displayName
+            +"\n\nСверьте адрес с ответом именно своего репитера. Используйте доверенную локальную сеть.";
+        AlertDialog confirm=new AlertDialog.Builder(this).setTitle("Обновить репитер по Wi-Fi?")
+            .setMessage(writeWarning(target)).setView(form).setNegativeButton("Отмена",null)
+            .setPositiveButton("Прошить",null).create();
+        confirm.setOnDismissListener(dialog->codeBox.setText(""));
+        confirm.setOnShowListener(dialog->confirm.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String code=codeBox.getText().toString();
+            if(!WifiOtaUpload.codeValid(code)){codeBox.setError("Нужен шестизначный код из fw wifi.");return;}
+            if(busy||!isWifiWeb()||!address.equals(WifiOtaPage.validated(host.getText().toString()))
+                    ||!Objects.equals(selected,file)){
+                confirm.dismiss();noticeFirmware("Устройство или файл сменились. Подтвердите обновление заново.");
+                return;
+            }
+            confirm.dismiss();
+            uploadWifiOta(address,code,selected);
+        }));
+        confirm.show();
+    }
+
+    private void uploadWifiOta(String address,String code,Uri selected){
+        pendingVerification=null;busy=true;controls();
+        startReport("Подготовка веб-обновления Heltec V4…");
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        beginProgress("Проверка образа");
+        final Ota.Progress report=reportProgress();
+        new Thread(()->{
+            String text;
+            boolean accepted=false;
+            try {
+                byte[] image=readFile(selected);
+                text=WifiOtaUpload.upload(address,code,image,
+                    (sent,total)->report.update("Отправка образа",sent,total));
+                accepted=true;
+            } catch(IOException e) {
+                text=e.getMessage()==null?"Не удалось прочитать или отправить образ.":e.getMessage();
+            } catch(SecurityException e) {
+                text="Не удалось открыть выбранный файл. Выберите его заново.";
+            }
+            final String result=text;
+            final boolean ok=accepted;
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                line(result);
+                if(ok)finishProgress("Образ принят");else failProgress();
+                idle();
+                new AlertDialog.Builder(this).setTitle(ok?"Образ принят":"Обновление не подтверждено")
+                    .setMessage(result).setPositiveButton("Закрыть",null).show();
+            });
+        },"Heltec Wi-Fi OTA").start();
+    }
+
     void ask(String op){ask(op,null);}
 
     private void ask(String op,CatalogSelection selection){
         if(busy)return;
+        if(isWifiWeb()){
+            if(op.equals("info") || op.equals("update"))askWifiOtaUpload();
+            return;
+        }
         boolean flashing=!(op.equals("info")||op.equals("catalog"));
         if(flashing&&(file==null||!FirmwareFormat.allowed(displayName,mode())))return;
         FirmwareFormat format=FirmwareFormat.fromName(displayName);
@@ -1796,9 +1881,10 @@ public class MainActivity extends Activity {
         int mode=mode();
         boolean disk=mode==0&&uf2Drive!=null&&usesUf2Drive();
         int board=libraryLoaderBoard();
-        Ota.Device device=mode!=3&&!disk&&Objects.equals(checkedEndpoint,endpoint())?checkedDevice:null;
+        boolean web=isWifiWeb();
+        Ota.Device device=mode!=3&&!disk&&!web&&Objects.equals(checkedEndpoint,endpoint())?checkedDevice:null;
         libraryWork("Чтение сохранённых прошивок…",false,
-            ()->FirmwareLibrary.saved(firmwareDirectory(),mode,disk,board,device,source),
+            ()->FirmwareLibrary.saved(firmwareDirectory(),mode,disk,board,device,source,web),
             saved->FirmwareLibraryDialogs.showSaved(this,saved,source));
     }
 
@@ -1819,6 +1905,9 @@ public class MainActivity extends Activity {
 
     void chooseSavedFirmware(FirmwareLibrary.Entry entry){
         if(!entry.enabled||busy)return;
+        if(isWifiWeb()&&(entry.format!=FirmwareFormat.MCFW||entry.board!=1||entry.role!=1)){
+            noticeFirmware("Для этого режима выберите полный .mcfw: Heltec V4 · репитер.");return;
+        }
         if(entry.exportOnly){
             pendingOfflineExport=entry;
             busy=true;controls();
