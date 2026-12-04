@@ -11,7 +11,8 @@ import struct
 import sys
 import tempfile
 
-from firmware_catalog import (API, BOARDS, ROLES, ROLE_LABELS, UF2_BOARDS, MAX_SIZE,
+from firmware_catalog import (API, API_ROOT, MESHCORE_RS, OMCASM, SOURCES, omcasm_uf2_name,
+                              BOARDS, ROLES, ROLE_LABELS, UF2_BOARDS, MAX_SIZE,
                               BUILD_NUMBER, DELTA_BASE, asset_url, build_number, download_data,
                               fetch, update_issue, validate_firmware)
 from meshcore_ota import cli_progress
@@ -31,7 +32,12 @@ ROLE_IDS = {name: role for role, name in ROLES.items()}
 DEFAULT_DIR = Path.home() / ".ota-app" / "firmware"
 
 
-def identify_name(name):
+def identify_name(name, source=MESHCORE_RS):
+    if source == OMCASM:
+        for board in UF2_BOARDS:
+            for role in ROLES:
+                if name == omcasm_uf2_name(board, role):
+                    return dict(name=name, board=board, role=role, format=".uf2", base=0)
     match = IDENTITY.match(name)
     if not match or not FILENAME.fullmatch(name):
         return None
@@ -47,7 +53,7 @@ def identify_name(name):
     return dict(name=name, board=board, role=role, format=extension, base=base)
 
 
-def build_index(releases):
+def build_index(releases, source=MESHCORE_RS):
     versions = []
     for release in releases:
         tag = release["tag_name"]
@@ -57,10 +63,10 @@ def build_index(releases):
         build = build_number(BUILD_NUMBER, tag)
         assets = []
         for metadata in release["assets"]:
-            asset = identify_name(metadata["name"])
+            asset = identify_name(metadata["name"], source)
             if not asset or not 0 < metadata["size"] <= MAX_SIZE or (asset["format"] != ".uf2" and not build):
                 continue
-            asset.update(tag=tag, build=build, prerelease=prerelease, size=metadata["size"],
+            asset.update(tag=tag, build=build, prerelease=prerelease, size=metadata["size"], source=source,
                          url=metadata["browser_download_url"], digest=metadata.get("digest") or "")
             try:
                 asset_url(asset)
@@ -88,27 +94,37 @@ def write_json(path, data):
     write_atomic(path, json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-def index(directory=DEFAULT_DIR):
-    versions = build_index(json.loads(fetch(API)))
+def library_dir(directory, source):
+    if source not in SOURCES:
+        raise ValueError("Неизвестный источник прошивок.")
+    return Path(directory) / ("library-omcasm" if source == OMCASM else "library")
+
+
+def index(directory=DEFAULT_DIR, *, source=MESHCORE_RS):
+    url = API if source == MESHCORE_RS else API_ROOT + source + "/releases?per_page=20"
+    catalog_path = library_dir(directory, source) / "catalog.json"
+    versions = build_index(json.loads(fetch(url)), source)
     if not versions:
         raise ValueError("В выпусках GitHub не найдено файлов для офлайн-набора.")
-    write_json(Path(directory) / "library" / "catalog.json", versions)
+    write_json(catalog_path, versions)
     brief = [
         {**version, "assets": [{k: a[k] for k in ("board", "role", "size")} for a in version["assets"]]}
         for version in versions
     ]
-    return dict(versions=brief, boards=BOARD_LABELS)
+    return dict(versions=brief, boards=BOARD_LABELS, source=source)
 
 
 def paths(asset, directory):
-    if not RELEASE_TAG.fullmatch(asset["tag"]) or not identify_name(asset["name"]):
+    source = asset.get("source", MESHCORE_RS)
+    if not RELEASE_TAG.fullmatch(asset["tag"]) or not identify_name(asset["name"], source):
         raise ValueError("Неверное имя сохранённой прошивки.")
-    folder = Path(directory) / "library" / ("release-" + asset["tag"])
+    folder = library_dir(directory, source) / ("release-" + asset["tag"])
     return folder / asset["name"], folder / (asset["name"] + ".json")
 
 
 def make_record(asset, data):
     record = {k: asset[k] for k in ("name", "board", "role", "format", "base", "tag", "build", "prerelease", "size")}
+    record["source"] = asset.get("source", MESHCORE_RS)
     record["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
     if record["format"] != ".uf2":
         record["image_size"] = int.from_bytes(data[12:16], "little")
@@ -120,15 +136,15 @@ def make_record(asset, data):
     return record
 
 
-def read_record(path):
+def read_record(path, source=MESHCORE_RS):
     if not path.is_file() or path.is_symlink() or path.stat().st_size > 8192:
         return None
     record = json.loads(path.read_bytes())
     if not isinstance(record, dict):
         return None
     firmware = path.with_suffix("")
-    identity = identify_name(firmware.name)
-    if (not identity or any(record.get(k) != v for k, v in identity.items()) or not firmware.is_file() or
+    identity = identify_name(firmware.name, source)
+    if (record.get("source", MESHCORE_RS) != source or not identity or any(record.get(k) != v for k, v in identity.items()) or not firmware.is_file() or
             firmware.is_symlink() or not 0 < firmware.stat().st_size == record.get("size") <= MAX_SIZE or
             not isinstance(record.get("build"), int) or not isinstance(record.get("tag"), str) or
             not isinstance(record.get("digest"), str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", record["digest"])):
@@ -138,7 +154,10 @@ def read_record(path):
 
 def verify(path, digest, directory=DEFAULT_DIR):
     file, root = Path(path).resolve(), Path(directory).expanduser().resolve()
-    if (not file.is_relative_to(root) or not identify_name(file.name) or not file.is_file() or
+    if not file.is_relative_to(root) or file == root:
+        raise ValueError("Сохранённый файл повреждён или удалён. Скачайте его заново.")
+    source = OMCASM if file.relative_to(root).parts[0] in ("library-omcasm", "omcasm") else MESHCORE_RS
+    if (not identify_name(file.name, source) or not file.is_file() or
             not 0 < file.stat().st_size <= MAX_SIZE or "sha256:" + hashlib.sha256(file.read_bytes()).hexdigest() != digest):
         raise ValueError("Сохранённый файл повреждён или удалён. Скачайте его заново.")
     return file
@@ -146,9 +165,10 @@ def verify(path, digest, directory=DEFAULT_DIR):
 
 def store(asset, directory=DEFAULT_DIR, *, progress=None):
     directory = Path(directory).expanduser().resolve()
+    asset_url(asset)
     file, metadata = paths(asset, directory)
     try:
-        saved = read_record(metadata)
+        saved = read_record(metadata, asset.get("source", MESHCORE_RS))
         if (saved and saved["size"] == asset["size"] and
                 (not asset["digest"] or saved["digest"] == asset["digest"].lower())):
             verify(file, saved["digest"], directory)
@@ -161,12 +181,14 @@ def store(asset, directory=DEFAULT_DIR, *, progress=None):
     return file, True
 
 
-def sync(tag, board, role, directory=DEFAULT_DIR, *, progress=None):
-    versions = json.loads((Path(directory) / "library" / "catalog.json").read_bytes())
+def sync(tag, board, role, directory=DEFAULT_DIR, *, source=MESHCORE_RS, progress=None):
+    versions = json.loads((library_dir(directory, source) / "catalog.json").read_bytes())
     version = next((v for v in versions if v["tag"] == tag), None)
     plan = [a for a in version["assets"] if (not board or board == a["board"]) and (not role or role == a["role"])] if version else []
     if not plan:
         raise ValueError("Для этого выпуска и фильтра нет файлов.")
+    if any(asset.get("source", MESHCORE_RS) != source for asset in plan):
+        raise ValueError("Источник файла не соответствует офлайн-библиотеке.")
     total = sum(a["size"] for a in plan)
     done = downloaded = existing = 0
     if progress:
@@ -187,37 +209,38 @@ def sync(tag, board, role, directory=DEFAULT_DIR, *, progress=None):
     return dict(downloaded=downloaded, existing=existing)
 
 
-def legacy_record(path):
-    asset = identify_name(path.name)
+def legacy_record(path, source=MESHCORE_RS):
+    asset = identify_name(path.name, source)
     if not asset or not path.is_file() or path.is_symlink() or not 0 < path.stat().st_size <= MAX_SIZE:
         return None
     data = path.read_bytes()
     build = struct.unpack_from("<I", data, 8)[0] if asset["format"] != ".uf2" and len(data) >= 12 else 0
-    asset.update(build=build, tag=f"r{build}" if build else "Ранее скачано", prerelease=False, size=len(data))
+    asset.update(build=build, source=source, tag=f"r{build}" if build else "Ранее скачано", prerelease=False, size=len(data))
     validate_firmware(asset, data)
     return dict(make_record(asset, data), path=str(path.resolve()))
 
 
-def records(directory):
+def records(directory, source=MESHCORE_RS):
     root = Path(directory).expanduser().resolve()
     if not root.is_dir():
         return
-    for folder in (root / "library").glob("release-*"):
+    for folder in library_dir(root, source).glob("release-*"):
         if not folder.is_dir() or folder.is_symlink():
             continue
         for path in folder.glob("*.json"):
             try:
-                record = read_record(path)
+                record = read_record(path, source)
                 if record:
                     yield record
             except (OSError, ValueError):
                 continue
-    for folder in root.glob("release-*"):
+    legacy_dir = root / "omcasm" if source == OMCASM else root
+    for folder in legacy_dir.glob("release-*"):
         if not folder.is_dir() or folder.is_symlink():
             continue
         for path in folder.iterdir():
             try:
-                record = legacy_record(path)
+                record = legacy_record(path, source)
                 if record:
                     yield record
             except (OSError, ValueError):
@@ -255,7 +278,8 @@ def saved(context, directory=DEFAULT_DIR):
         device = None
     board = device["board"] if device else context.get("board", 0)
     all_files, selected = set(), {}
-    for asset in records(directory):
+    source = context.get("source", MESHCORE_RS)
+    for asset in records(directory, source):
         key = asset["name"], asset["digest"], asset["build"]
         all_files.add(key)
         if (asset["format"] not in formats or (board and asset["board"] != board) or
@@ -274,12 +298,13 @@ def saved(context, directory=DEFAULT_DIR):
         candidate["recommended"] = True
     for asset in files:
         asset["label"] = file_label(asset)
-    return dict(files=files, total=len(all_files), device=device["summary"] if device else BOARD_LABELS.get(board, ""))
+    return dict(files=files, total=len(all_files), device=device["summary"] if device else BOARD_LABELS.get(board, ""), source=source)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--source", choices=SOURCES, default=MESHCORE_RS)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("index")
     listing = commands.add_parser("list")
@@ -294,11 +319,11 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "list":
-            result = saved(json.loads(base64.b64decode(args.context, validate=True)), args.directory)
+            result = saved(dict(json.loads(base64.b64decode(args.context, validate=True)), source=args.source), args.directory)
         elif args.command == "index":
-            result = index(args.directory)
+            result = index(args.directory, source=args.source)
         elif args.command == "sync":
-            result = sync(args.tag, args.board, args.role, args.directory, progress=cli_progress())
+            result = sync(args.tag, args.board, args.role, args.directory, source=args.source, progress=cli_progress())
         else:
             result = dict(path=str(verify(args.path, args.digest, args.directory)))
     except (KeyError, OSError, ValueError) as exc:

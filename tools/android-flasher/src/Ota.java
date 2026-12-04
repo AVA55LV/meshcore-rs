@@ -47,7 +47,7 @@ final class Ota {
             int code=next(until);
             byte[] reply=new byte[n-1];
             for(int i=0;i<reply.length;i++)reply[i]=(byte)next(until);
-            if(code==(op==22?13:op))return reply;
+            if(code==(op==22?13:op==1?5:op))return reply;
         }
     }
     static final class Device {
@@ -63,14 +63,15 @@ final class Ota {
             return identity+"\n"+details+"слот "+capacity/1024+" КиБ";
         }
     }
-    Device info() throws IOException {
-        byte[] dev=request(22,new byte[]{3},10000);
+    Device info() throws IOException { return info(Long.MAX_VALUE); }
+    Device info(long deadline) throws IOException {
+        byte[] dev=request(22,new byte[]{3},budget(deadline,10000));
         need(dev.length>=59,"Неполный ответ с моделью устройства.");
         Device d=new Device();
         d.model=field(dev,19,59);
         d.version=field(dev,59,79);
         log.show(d.model+" · "+d.version);
-        byte[] a=request(0xf5,new byte[0],15000);
+        byte[] a=request(0xf5,new byte[0],budget(deadline,15000));
         need(a.length>=5,"Плата не вернула параметры OTA.");
         need(a[0]!=0,"У устройства нет слота обновления.");
         d.capacity=i32(a,1);
@@ -78,6 +79,17 @@ final class Ota {
         if(a.length-k>=12){d.runningSize=i32(a,k);d.hash=Arrays.copyOfRange(a,k+4,k+12);}
         if(a.length-k>=19){d.board=a[k+12]&255;d.role=a[k+13]&255;d.build=i32(a,k+14);d.roots=a[k+18]&255;log.show("Сборка №"+d.build+" · слот "+d.capacity/1024+" КиБ");}
         return d;
+    }
+    static int budget(long deadline, int maximum) throws IOException {
+        if (deadline == Long.MAX_VALUE) return maximum;
+        long remaining = (deadline - System.nanoTime()) / 1000000L;
+        if (remaining <= 0) throw new java.net.SocketTimeoutException("Время проверки истекло.");
+        return (int)Math.min(remaining, maximum);
+    }
+    byte[] companionIdentity(long deadline) throws IOException {
+        byte[] identity=request(1,new byte[]{3,0,0,0,0,0,0},budget(deadline,1500));
+        need(identity.length>=35,"Плата не сообщила идентификатор.");
+        return Arrays.copyOfRange(identity,3,35);
     }
     static void accepted(byte[] reply,String stage)throws IOException {
         need(reply.length>=1,"Пустой ответ платы.");
@@ -152,6 +164,10 @@ final class Ota {
         update(file, delta, progress, false);
     }
     void update(byte[] file,boolean delta,Progress progress,boolean wireless) throws Exception {
+        OtaVerification.Expected result = transfer(file, delta, progress, wireless);
+        if (!result.acknowledged) throw new IOException("Ответ после записи не получен.");
+    }
+    OtaVerification.Expected transfer(byte[] file,boolean delta,Progress progress,boolean wireless) throws Exception {
         Device device=info();
         Image firmware = Image.inspect(file, delta);
         if (wireless) {
@@ -177,6 +193,13 @@ final class Ota {
         }
         need(delta||imageSize<=device.capacity,firmware.tooLarge(device.capacity));
         need(!Arrays.equals(Arrays.copyOf(hash,8),device.hash),"Этот образ уже установлен.");
+        byte[] nodeIdentity = null;
+        if (device.role == 2) {
+            try { nodeIdentity = companionIdentity(Long.MAX_VALUE); }
+            catch (IOException unsupported) { /* Older firmware may not expose it on its OTA link. */ }
+        }
+        OtaVerification.Expected expected = new OtaVerification.Expected(device, signed,
+            signed ? i32(file,8) & 0xffffffffL : 0L, imageSize, hash, nodeIdentity);
         byte[] payload, begin;
         if(delta){
             need(device.board>=0&&file.length>=env+38,"Неполный MCFD или плата не поддерживает этот формат.");
@@ -241,9 +264,17 @@ final class Ota {
         log.show("Плата проверяет полученный образ…");
         byte[] commit;
         try {commit=request(0xf3,new byte[0],120000);}
-        catch(IOException lost){throw new IOException("Ответ после записи не получен. После перезагрузки нажмите «Проверить устройство» и сверьте сборку.",lost);}
+        catch(IOException lost){
+            log.show("Ответ о записи потерян. Проверяем, загрузилась ли новая прошивка.");
+            return expected;
+        }
+        if (commit.length==0) {
+            log.show("Подтверждение записи неполное. Проверяем запущенную прошивку.");
+            return expected;
+        }
         accepted(commit,"Завершение OTA");
-        log.show("Плата подтвердила запись. Дождитесь перезагрузки.");
+        log.show("Запись подтверждена. Ожидаем перезагрузку.");
+        return expected.acknowledged();
     }
     static int confirmedBlocks(byte[] response,int total)throws IOException{
         int received=u16(response,1);

@@ -1,10 +1,8 @@
 package ru.ommesh.otg;
 
 import android.app.AlertDialog;
-import android.graphics.Typeface;
 import android.view.LayoutInflater;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.RadioGroup;
@@ -14,8 +12,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class ReleasePicker {
-    private static final Typeface CATALOG_FONT = Typeface.create("sans-serif", Typeface.NORMAL);
-
     interface Download {
         void select(FirmwareReleases.Asset asset);
     }
@@ -23,17 +19,21 @@ final class ReleasePicker {
     private final MainActivity activity;
     private final FirmwareReleases.Target target;
     private final List<FirmwareReleases.Asset> assets;
+    private final boolean latestInstalled;
     private final Download download;
     private final LayoutInflater inflater;
     private final ScrollView content;
     private final AlertDialog dialog;
+    private boolean testChannel;
+    private int selectedRole;
 
-    ReleasePicker(MainActivity activity,FirmwareReleases.Target target,List<FirmwareReleases.Asset> assets,
+    ReleasePicker(MainActivity activity,FirmwareReleases.Target target,FirmwareReleases.Catalog catalog,
                   FirmwareReleases.Source source,Download download) {
-        this.activity=activity;this.target=target;this.assets=assets;this.download=download;
+        this.activity=activity;this.target=target;this.assets=catalog.assets;this.download=download;
+        this.latestInstalled=catalog.latestInstalled;
         inflater=activity.getLayoutInflater();
         content=(ScrollView)inflater.inflate(resource("release_catalog","layout"),null);
-        dialog=new AlertDialog.Builder(activity).setTitle("Прошивки · "+source.repo).setView(content)
+        dialog=new AlertDialog.Builder(activity).setTitle(source.label).setView(content)
             .setNegativeButton("Закрыть",null).create();
 
         TextView model=view(content,"catalog_model");
@@ -58,33 +58,33 @@ final class ReleasePicker {
                 if(id==repeater.getId())render(FirmwareReleases.REPEATER);
             });
         }
+        RadioGroup channels=view(content,"catalog_channels");
+        int testId=resource("catalog_test_channel","id");
+        channels.setOnCheckedChangeListener((group,id)->{
+            if(id==View.NO_ID)return;
+            testChannel=id==testId;
+            render(selectedRole);
+        });
         render(target.role);
     }
 
     AlertDialog show() {
         dialog.show();
-        useCatalogFont(dialog.getWindow().getDecorView());
+        NotoText.apply(dialog.getWindow().getDecorView());
         return dialog;
     }
 
-    private static void useCatalogFont(View view) {
-        if (view instanceof TextView) ((TextView) view).setTypeface(CATALOG_FONT);
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) useCatalogFont(group.getChildAt(i));
-        }
-    }
-
     private void render(int role) {
+        selectedRole=role;
+        List<FirmwareReleases.Asset> filtered=FirmwareReleases.forChannel(assets,role,testChannel);
         List<FirmwareReleases.Asset> updates=new ArrayList<>();
         List<FirmwareReleases.Asset> other=new ArrayList<>();
-        for(FirmwareReleases.Asset asset:assets){
-            if(asset.role!=role)continue;
+        for(FirmwareReleases.Asset asset:filtered){
             if(target.updateIssue(asset).isEmpty())updates.add(asset);
             else other.add(asset);
         }
-
-        FirmwareReleases.Asset recommended=FirmwareReleases.recommended(updates);
+        FirmwareReleases.Asset recommended=updates.isEmpty()?null:updates.get(0);
+        final FirmwareReleases.Asset featured=recommended;
         View card=view(content,"catalog_recommended");
         TextView message=view(content,"catalog_message");
         card.setVisibility(recommended==null?View.GONE:View.VISIBLE);
@@ -94,10 +94,10 @@ final class ReleasePicker {
             view(content,"catalog_preview").setVisibility(recommended.prerelease?View.VISIBLE:View.GONE);
             Button button=view(content,"catalog_download");
             button.setText("Скачать "+extension(recommended));
-            button.setOnClickListener(v->choose(recommended));
+            button.setOnClickListener(v->choose(featured));
             updates.remove(recommended);
         }else{
-            message.setText(noRecommendation(role));
+            message.setText(noRecommendation(role,filtered.isEmpty()));
         }
         message.setVisibility(recommended==null?View.VISIBLE:View.GONE);
 
@@ -120,19 +120,18 @@ final class ReleasePicker {
         });
     }
 
-    private String noRecommendation(int role) {
-        if(assets.isEmpty())return "В последних выпусках GitHub нет файлов для этой модели и роли.";
-        if(target.uf2)return role==0?"Компаньон подключается к приложению. Репитер передаёт сообщения между узлами.":
-            "В каталоге нет .uf2 для выбранной роли.";
-        if(target.installed==0)return "Проверьте номер сборки на плате перед выбором файла.";
-        boolean allOlderOrInstalled=true;
-        for(FirmwareReleases.Asset asset:assets){
-            if(asset.build==0||asset.build>target.installed){allOlderOrInstalled=false;break;}
+    private String noRecommendation(int role,boolean emptyChannel) {
+        if(target.uf2&&role==0&&!assets.isEmpty())
+            return "Компаньон подключается к приложению. Репитер передаёт сообщения между узлами.";
+        if(emptyChannel){
+            String empty=testChannel?"Для этой модели и роли нет тестовых файлов.":
+                "Для этой модели и роли нет релизных файлов.";
+            return latestInstalled?"Установлена последняя версия\n"+empty:empty;
         }
-        if(allOlderOrInstalled)return "В каталоге нет сборки новее №"+target.installed+".";
+        if(latestInstalled)return "Установлена последняя версия";
+        if(target.installed==0)return "Проверьте номер сборки на плате перед выбором файла.";
         String message="В каталоге нет подходящего обновления для сборки №"+target.installed+".";
-        if(target.deltaOnly)message+=" Для полной прошивки выберите .uf2 в режиме «USB OTG» или «"
-            +MainActivity.NRF52_BOOTLOADER_MODE+"».";
+        if(target.deltaOnly)message+=" Для полной прошивки выберите .uf2 через USB-загрузчик либо найдите загрузчик nRF52 в разделе «Bluetooth».";
         return message;
     }
 
@@ -142,14 +141,14 @@ final class ReleasePicker {
         heading.setTextAppearance(resource("FieldLabel","style"));
         heading.setText(title);
         heading.setPadding(0,activity.dp(12),0,activity.dp(6));
-        useCatalogFont(heading);
+        NotoText.apply(heading);
         parent.addView(heading);
         for(FirmwareReleases.Asset asset:list){
             View row=inflater.inflate(resource("release_row","layout"),parent,false);
             LinearLayout.LayoutParams params=(LinearLayout.LayoutParams)row.getLayoutParams();
             params.bottomMargin=activity.dp(6);
             text(row,"release_version",asset.tag);
-            text(row,"release_details",details(asset)+(asset.prerelease?" · Предварительный":""));
+            text(row,"release_details",details(asset)+(asset.prerelease?" · Тестовая":""));
             String issue=target.updateIssue(asset);
             if(!issue.isEmpty()){
                 TextView note=view(row,"release_note");
@@ -157,7 +156,7 @@ final class ReleasePicker {
                 note.setVisibility(View.VISIBLE);
             }
             row.setOnClickListener(v->choose(asset));
-            useCatalogFont(row);
+            NotoText.apply(row);
             parent.addView(row);
         }
     }
@@ -171,7 +170,7 @@ final class ReleasePicker {
         return "."+asset.format.name().toLowerCase(java.util.Locale.ROOT);
     }
 
-    private static String details(FirmwareReleases.Asset asset) {
+    static String details(FirmwareReleases.Asset asset) {
         String kind=asset.format==FirmwareFormat.MCFD?"Дельта: r"+asset.base+" → r"+asset.build:
             asset.format==FirmwareFormat.UF2?"Образ для загрузчика":"Полный образ";
         String size=asset.size<1024?asset.size+" Б":Math.round(asset.size/1024.0)+" КиБ";

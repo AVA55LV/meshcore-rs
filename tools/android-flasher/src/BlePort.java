@@ -43,11 +43,17 @@ final class BlePort extends BluetoothGattCallback implements Ota.Port, Closeable
     BluetoothGatt gatt;BluetoothGattCharacteristic rx,control;
     volatile boolean disconnected;volatile int mtu=23;
 
-    private BlePort() {}
+    final long deadline;
+    private BlePort(long deadline) { this.deadline=deadline; }
 
     static BlePort open(Context context, BluetoothDevice device, boolean dfu, Ota.Log log) throws IOException {
+        return open(context, device, dfu, log, Long.MAX_VALUE);
+    }
+
+    static BlePort open(Context context, BluetoothDevice device, boolean dfu, Ota.Log log, long deadline) throws IOException {
         for (int attempt = 0; ; attempt++) {
-            BlePort port = new BlePort();
+            Ota.budget(deadline, 1);
+            BlePort port = new BlePort(deadline);
             boolean ready = false;
             try {
                 port.connect(context, device, dfu);
@@ -67,7 +73,7 @@ final class BlePort extends BluetoothGattCallback implements Ota.Port, Closeable
             }
             // Give Android time to close the old link and the board time to advertise again.
             try {
-                Thread.sleep(750);
+                Thread.sleep(Ota.budget(deadline,750));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("Повторное подключение Bluetooth прервано.", e);
@@ -120,7 +126,10 @@ final class BlePort extends BluetoothGattCallback implements Ota.Port, Closeable
                 first.status==BluetoothGatt.GATT_INSUFFICIENT_ENCRYPTION;
             boolean useIndications=unsupported&&notify&&indicate;
             if(dfu||(!unsupported&&!protectedAttribute))throw first;
-            if(device.getBondState()!=BluetoothDevice.BOND_BONDED)waitForBond(context,device);
+            if(device.getBondState()!=BluetoothDevice.BOND_BONDED) {
+                if(deadline != Long.MAX_VALUE) throw new IOException("Откройте Bluetooth на плате и проверьте сопряжение.");
+                waitForBond(context,device);
+            }
             try{
                 subscribe(descriptor,useIndications?BluetoothGattDescriptor.ENABLE_INDICATION_VALUE:config);
             }catch(GattFailure second){
@@ -163,7 +172,7 @@ final class BlePort extends BluetoothGattCallback implements Ota.Port, Closeable
         }finally{context.unregisterReceiver(receiver);}
     }
     void await(String what,int ms)throws IOException{
-        long end=System.nanoTime()+ms*1000000L;
+        long end=System.nanoTime()+Ota.budget(deadline,ms)*1000000L;
         try{
             while(!disconnected){Event result=events.poll(Math.max(1,(end-System.nanoTime())/1000000),TimeUnit.MILLISECONDS);
                 if(result==null||System.nanoTime()>end)throw new IOException("Нет ответа BLE ("+what+").");

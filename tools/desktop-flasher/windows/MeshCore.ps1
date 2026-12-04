@@ -8,7 +8,7 @@ $appDirectory = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'ommesh.ico'
 $exe = Join-Path $appDirectory 'engine\python.exe'
 $form = New-Object Windows.Forms.Form
 $form.Icon = [Drawing.Icon]::new((Join-Path $appDirectory 'ommesh.ico'))
-$form.Text = 'ota-app 1.3.4 · MeshCore'
+$form.Text = 'ota-app 1.4.0 · MeshCore'
 $form.AutoScaleDimensions = [Drawing.SizeF]::new(96, 96)
 $form.AutoScaleMode = 'Dpi'
 $form.ClientSize = [Drawing.Size]::new(820, 690)
@@ -296,7 +296,7 @@ $state = @{
     Drive = $null; PendingRoot = ''; DfuDevices = @{}; DeviceKey = ''; Device = $null
     AutoCheckKey = ''; QueuedDeviceKey = ''; PendingUpdate = $null
     JournalOpen = $false; JournalHeight = 320; JournalDrag = $null
-    ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''
+    ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; LibrarySource = 'cm4ker/meshcore-rs'
 }
 $transferModes = @('Download','LibrarySync','Update','USBFlash','NewNode','DfuWrite','Uf2Write')
 $structuredModes = @('Info','Catalog','Download','Uf2Info','DfuList','Library','LibraryIndex','LibrarySync','LibraryCheck')
@@ -799,7 +799,7 @@ function Show-Catalog($data) {
     $items = @($data.assets | Where-Object { $null -ne $_ })
     $dialog = New-Object Windows.Forms.Form
     try {
-        $dialog.Text = if ($data.source) { "Прошивки · $($data.source)" } else { 'Прошивки из GitHub' }
+        $dialog.Text = if ($data.source -eq 'cm4ker/omcasm') { 'OMCASM' } else { 'MeshCore-RS' }
         $dialog.Icon = $form.Icon
         $dialog.Font = $form.Font
         $dialog.StartPosition = 'CenterParent'
@@ -964,7 +964,7 @@ function Save-OperationJournal([string]$operation, [string]$result, [string]$tra
         $now = [DateTime]::Now
         $name = 'ota-app-' + $now.ToString('yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,6) + '.txt'
         $destination = Join-Path $directory $name
-        $heading = @('ota-app 1.3.4', $now.ToString('yyyy-MM-dd HH:mm:ss'), "$operation · $($method.Text)", $result, '')
+        $heading = @('ota-app 1.4.0', $now.ToString('yyyy-MM-dd HH:mm:ss'), "$operation · $($method.Text)", $result, '')
         [IO.File]::WriteAllText($destination, ($heading -join $newline) + $newline + $transcript.TrimEnd() + $newline, [Text.UTF8Encoding]::new($false))
         if (!$Quiet) { $log.AppendText("Журнал сохранён в Загрузки · $name$newline") }
     } catch {
@@ -974,11 +974,14 @@ function Save-OperationJournal([string]$operation, [string]$result, [string]$tra
 
 function Start-Library([string]$operation, [string[]]$arguments) {
     if (!$state.Process) {
-        Start-Engine $operation 'firmware_library.py' (@('--directory',(Get-DownloadDirectory)) + $arguments)
+        Start-Engine $operation 'firmware_library.py' (@('--directory',(Get-DownloadDirectory),'--source',$state.LibrarySource) + $arguments)
     }
 }
 
 $offline.Add_Click({
+    $source = Select-FirmwareSource
+    if (!$source) { return }
+    $state.LibrarySource = $source
     $device = if ($state.DeviceKey -eq (Get-ContextKey) -and -not $state.Drive -and $method.SelectedIndex -ne 3) {
         $state.Device
     } else { $null }
@@ -1014,7 +1017,8 @@ function Show-Library($data) {
     $items = @($data.files | Where-Object { $null -ne $_ })
     $deltas = @($items | Where-Object format -eq '.mcfd')
     $visible = @{ Rows = @() }
-    $dialog = New-LibraryDialog 'Офлайн-библиотека' 680 473
+    $sourceLabel = if ($data.source -eq 'cm4ker/omcasm') { 'OMCASM' } else { 'MeshCore-RS' }
+    $dialog = New-LibraryDialog "Офлайн-библиотека · $sourceLabel" 680 473
     try {
         $null = Add-Control Label "Сохранено $($data.total) · Доступно в этом режиме $($items.Count)" 18 52 644 24 $dialog
         $note = if ($data.device) { $data.device } else { 'Проверьте устройство, чтобы подобрать прошивку по модели и сборке.' }
@@ -1078,7 +1082,8 @@ function Show-LibraryIndex($data) {
     $versions = @($data.versions)
     $boardIds = @(0) + @($data.boards.PSObject.Properties | Sort-Object Value | ForEach-Object { [int]$_.Name })
     $roleIds = @(0,2,1)
-    $dialog = New-LibraryDialog 'Скачать набор' 560 333
+    $sourceLabel = if ($data.source -eq 'cm4ker/omcasm') { 'OMCASM' } else { 'MeshCore-RS' }
+    $dialog = New-LibraryDialog "Скачать набор · $sourceLabel" 560 333
     try {
         $null = Add-Control Label 'Выпуск' 18 52 524 22 $dialog
         $version = Add-Control ComboBox '' 18 77 524 27 $dialog
@@ -1140,9 +1145,9 @@ function Select-FirmwareSource {
         $dialog.FormBorderStyle = 'FixedDialog'
         $dialog.MinimizeBox = $false
         $dialog.MaximizeBox = $false
-        $choice = Add-Control Button 'MeshCore-RS · cm4ker/meshcore-rs' 16 15 358 38 $dialog
+        $choice = Add-Control Button 'MeshCore-RS' 16 15 358 38 $dialog
         $choice.DialogResult = 'Yes'
-        $choice = Add-Control Button 'OMCASM · cm4ker/omcasm (UF2)' 16 68 358 38 $dialog
+        $choice = Add-Control Button 'OMCASM' 16 68 358 38 $dialog
         $choice.DialogResult = 'No'
         $result = $dialog.ShowDialog($form)
         if ($result -eq 'Yes') { return 'cm4ker/meshcore-rs' }
@@ -1165,6 +1170,7 @@ function Start-Catalog($arguments, [string]$source) {
 
 function Confirm-Flash([string]$text,[switch]$Warning) {
     $icon = if ($Warning) { 'Warning' } else { 'Question' }
+    $text += [Environment]::NewLine + [Environment]::NewLine + 'Все действия выполняются на свой страх и риск. Скорректируйте выбор файла при сомнениях. Не отключайте плату во время записи.'
     return [Windows.Forms.MessageBox]::Show($form,$text,$form.Text,'YesNo',$icon,'Button2') -eq 'Yes'
 }
 
@@ -1198,10 +1204,6 @@ function Start-Ota([string]$mode) {
         $catalogSource = Select-FirmwareSource
         if (!$catalogSource) { return }
         if ($transport -eq 3 -or $drive) { Start-Catalog @() $catalogSource; return }
-        if ($catalogSource -eq 'cm4ker/omcasm') {
-            Show-Notice 'Для OMCASM используйте загрузчик nRF52 (UF2) по Bluetooth или USB-диск платы.'
-            return
-        }
     }
     $flashing = $mode -in @('Update','USBFlash','NewNode','Export')
     if ($flashing) {

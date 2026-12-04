@@ -40,7 +40,7 @@ def save_log(operation, transport, result, transcript):
     now = datetime.now()
     path = directory / (now.strftime("ota-app-%Y%m%d-%H%M%S-%f") + ".txt")
     title = OPERATIONS.get(operation, "Операция с прошивкой")
-    text = f"ota-app 1.3.4\n{now:%Y-%m-%d %H:%M:%S}\n{title} · {transport}\n{result}\n\n{transcript.rstrip()}\n"
+    text = f"ota-app 1.4.0\n{now:%Y-%m-%d %H:%M:%S}\n{title} · {transport}\n{result}\n\n{transcript.rstrip()}\n"
     with path.open("x", encoding="utf-8") as output:
         output.write(text)
     return path

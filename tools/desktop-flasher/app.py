@@ -189,7 +189,7 @@ class LogStream(io.TextIOBase):
 class Flasher:
     def __init__(self, root):
         self.root = root
-        root.title("ota-app 1.3.4 · MeshCore")
+        root.title("ota-app 1.4.0 · MeshCore")
         self.events = queue.Queue()
         self.busy = False
         self.labels = {}
@@ -670,9 +670,9 @@ class Flasher:
             return
         if not hasattr(self, "catalog_menu"):
             self.catalog_menu = tk.Menu(self.root, tearoff=False)
-            self.catalog_menu.add_command(label="MeshCore-RS · cm4ker/meshcore-rs",
+            self.catalog_menu.add_command(label="MeshCore-RS",
                                           command=lambda: self.start("catalog"))
-            self.catalog_menu.add_command(label="OMCASM · cm4ker/omcasm (UF2)",
+            self.catalog_menu.add_command(label="OMCASM",
                                           command=lambda: self.start("catalog", catalog_source=firmware_catalog.OMCASM))
         try:
             self.catalog_menu.tk_popup(self.github.winfo_rootx(), self.github.winfo_rooty() + self.github.winfo_height())
@@ -729,9 +729,6 @@ class Flasher:
             if output:
                 self.launch(op, transport, output, path, board)
             return
-        if op == "catalog" and catalog_source == firmware_catalog.OMCASM and not nrf:
-            self.notice(firmware_catalog.OMCASM_UF2_MODE)
-            return
         if op == "catalog" and nrf:
             role = ROLE_NAMES.get(self.role.get())
             if not board or not role:
@@ -780,9 +777,10 @@ class Flasher:
                     message += "\n\nОбраз перезапишет данные в занимаемой им области флеш-памяти."
             elif op == "new":
                 message += "\n\nПрежний ключ, контакты, каналы, настройки и сопряжения обеих ролей будут удалены."
+            message += "\n\nВсе действия выполняются на свой страх и риск. Скорректируйте выбор файла при сомнениях. Не отключайте плату во время записи."
             if not messagebox.askyesno("Подтвердите прошивку", message, default="no", parent=self.root):
                 return
-        self.launch(op, transport, target, path, board)
+        self.launch(op, transport, target, catalog_source if op == "catalog" else path, board)
 
     def launch(self, op, transport, target, path, board=None):
         if op == "scan":
@@ -813,9 +811,20 @@ class Flasher:
         return dict(formats=file_formats(transport, self.disk is not None), device=device,
                     usb=transport == USB and not self.disk, board=firmware_library.BOARD_IDS.get(slug, 0))
 
-    def open_library(self):
-        if not self.busy:
-            self.launch("library", self.method.get(), self.library_context(), "")
+    def open_library(self, source=None):
+        if self.busy:
+            return
+        if source is not None:
+            self.launch("library", self.method.get(), dict(self.library_context(), source=source), "")
+            return
+        menu = tk.Menu(self.root, tearoff=False)
+        for repo, label in firmware_catalog.SOURCE_LABELS.items():
+            menu.add_command(label=label, command=lambda repo=repo: self.open_library(repo))
+        try:
+            widget = self.offline
+            menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+        finally:
+            menu.grab_release()
 
     def worker(self, op, transport, target, path, board, disk):
         stream = LogStream(self.events)
@@ -841,17 +850,14 @@ class Flasher:
                 elif op == "catalog-uf2":
                     self.events.put(("catalog", firmware_catalog.catalog(firmware_catalog.uf2_target(board, target), path)))
                 elif op == "download":
-                    if target.get("source") == firmware_catalog.OMCASM:
-                        file = firmware_catalog.download(target, firmware_library.DEFAULT_DIR, progress=progress)
-                    else:
-                        file, _ = firmware_library.store(target, progress=progress)
+                    file, _ = firmware_library.store(target, progress=progress)
                     self.events.put(("file", str(file)))
                 elif op == "library":
                     self.events.put(("library", ("saved", firmware_library.saved(target))))
                 elif op == "library-index":
-                    self.events.put(("library", ("index", firmware_library.index())))
+                    self.events.put(("library", ("index", firmware_library.index(source=target))))
                 elif op == "library-sync":
-                    result = firmware_library.sync(*target, progress=progress)
+                    result = firmware_library.sync(*target, source=path["source"], progress=progress)
                     print(f"Скачано: {result['downloaded']}. Уже в библиотеке: {result['existing']}.")
                     self.events.put(("library", ("saved", firmware_library.saved(path))))
                 elif op == "library-check":
@@ -877,7 +883,7 @@ class Flasher:
                         self.events.put(("device", (transport, target, device)))
                         print(device["summary"])
                         if op == "catalog":
-                            self.events.put(("catalog", firmware_catalog.catalog(device)))
+                            self.events.put(("catalog", firmware_catalog.catalog(device, path)))
                     else:
                         asyncio.run(ota_app.main(["--" + flag, target, path], progress=progress))
             self.events.put(("done", (True, op)))
@@ -977,21 +983,21 @@ class Flasher:
             self.progress.configure(value=100)
             self.percent.set("100%")
 
-    def library_window(self, title):
+    def library_window(self, title, source):
         px = self.appearance.px
         dialog = tk.Toplevel(self.root)
         dialog.title(title)
         dialog.transient(self.root)
         dialog.configure(background=SCREEN)
         dialog.bind("<Escape>", lambda _: dialog.destroy())
-        self.appearance.header(dialog, title, "Прошивки MeshCore-RS").pack(fill="x")
+        self.appearance.header(dialog, title, firmware_catalog.SOURCE_LABELS[source]).pack(fill="x")
         panel = ttk.Frame(dialog, padding=px(16), style="Surface.TFrame")
         panel.pack(fill="both", expand=True)
         dialog.grab_set()
         return dialog, panel
 
     def show_library(self, data):
-        dialog, panel = self.library_window("Офлайн-библиотека")
+        dialog, panel = self.library_window("Офлайн-библиотека", data["source"])
         px = self.appearance.px
         assets = data["files"]
         panel.columnconfigure(0, weight=1)
@@ -1035,7 +1041,7 @@ class Flasher:
         use.pack(side="right")
         ttk.Button(footer, text="Закрыть", style="Link.TButton", command=dialog.destroy).pack(side="right", padx=px(6))
         ttk.Button(footer, text="Скачать набор…", style="Secondary.TButton",
-                   command=lambda: start("library-index")).pack(side="left")
+                   command=lambda: start("library-index", data["source"])).pack(side="left")
 
         def update(_=None):
             selection = rows.curselection()
@@ -1073,7 +1079,7 @@ class Flasher:
         dialog.geometry(f"{min(px(640), self.root.winfo_screenwidth()-px(36))}x{height}")
 
     def show_library_index(self, data):
-        dialog, panel = self.library_window("Скачать набор")
+        dialog, panel = self.library_window("Скачать набор", data["source"])
         px = self.appearance.px
         versions = data["versions"]
         boards = [(0, "Все платы")] + sorted(data["boards"].items(), key=lambda pair: pair[1])
@@ -1109,12 +1115,13 @@ class Flasher:
         def download_set():
             release, board_id, role_id = selection()
             dialog.destroy()
-            self.launch("library-sync", self.method.get(), (release["tag"], board_id, role_id), self.library_context())
+            self.launch("library-sync", self.method.get(), (release["tag"], board_id, role_id),
+                        dict(self.library_context(), source=data["source"]))
 
         download = ttk.Button(footer, text="Скачать", style="Primary.TButton", command=download_set)
         download.pack(side="right")
         ttk.Button(footer, text="Назад", style="Link.TButton",
-                   command=lambda: (dialog.destroy(), self.open_library())).pack(side="right", padx=px(6))
+                   command=lambda: (dialog.destroy(), self.open_library(data["source"]))).pack(side="right", padx=px(6))
         for box in selectors:
             box.bind("<<ComboboxSelected>>", refresh)
         refresh()
@@ -1139,7 +1146,7 @@ class Flasher:
                             f"{min(dialog.winfo_reqheight(), max_height)}")
 
         summary = catalog["device"]["summary"]
-        self.appearance.header(dialog, "Прошивки из GitHub", catalog.get("source", firmware_catalog.MESHCORE_RS)).pack(fill="x")
+        self.appearance.header(dialog, "Прошивки из GitHub", firmware_catalog.SOURCE_LABELS.get(catalog.get("source"), "MeshCore-RS")).pack(fill="x")
         frame = ttk.Frame(dialog, style="Screen.TFrame", padding=px(16))
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text=summary, wraplength=width - px(34), style="Screen.TLabel").pack(anchor="w", pady=(0, px(10)))

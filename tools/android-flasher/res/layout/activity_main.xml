@@ -16,7 +16,7 @@
             android:orientation="vertical">
             <TextView
                 android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:text="ota-app" android:textSize="23sp" android:fontFamily="sans-serif-medium"
+                android:text="ota-app" android:textSize="23sp" android:textStyle="bold"
                 android:textColor="@color/surface" />
             <TextView
                 android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -33,9 +33,19 @@
             android:orientation="vertical" android:padding="16dp">
 
             <LinearLayout style="@style/Panel">
-                <TextView style="@style/SectionTitle" android:text="Подключение" android:labelFor="@id/method" />
-                <Spinner android:id="@+id/method" style="@style/FieldSpinner"
-                    android:layout_marginTop="10dp" android:saveEnabled="false" />
+                <TextView style="@style/SectionTitle" android:text="Подключение"
+                    android:accessibilityHeading="true" />
+                <RadioGroup android:id="@+id/mode_group"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp" android:orientation="horizontal"
+                    android:baselineAligned="false" android:saveEnabled="false">
+                    <RadioButton android:id="@+id/mode_usb" style="@style/ConnectionMode"
+                        android:layout_marginEnd="6dp" android:text="USB" />
+                    <RadioButton android:id="@+id/mode_tcp" style="@style/ConnectionMode"
+                        android:layout_marginEnd="6dp" android:text="Wi-Fi / TCP" />
+                    <RadioButton android:id="@+id/mode_ble" style="@style/ConnectionMode"
+                        android:text="Bluetooth" />
+                </RadioGroup>
                 <TextView android:id="@+id/guide" style="@style/Body"
                     android:layout_marginTop="8dp" android:layout_marginBottom="12dp" />
 
@@ -78,6 +88,20 @@
 
             <LinearLayout style="@style/Panel" android:layout_marginTop="12dp">
                 <TextView style="@style/SectionTitle" android:text="Прошивка" />
+                <LinearLayout android:id="@+id/device_update_card" style="@style/Panel"
+                    android:layout_marginTop="10dp" android:background="@drawable/recommended_release"
+                    android:visibility="gone">
+                    <TextView android:id="@+id/device_update_summary" style="@style/Body"
+                        android:accessibilityLiveRegion="polite" />
+                    <Button android:id="@+id/device_update_install" style="@style/PrimaryAction"
+                        android:layout_marginTop="8dp" android:text="Скачать и обновить"
+                        android:visibility="gone" />
+                    <Button android:id="@+id/device_update_archive" style="@style/SoftAction"
+                        android:layout_marginTop="6dp" android:text="Другие версии" />
+                </LinearLayout>
+                <Button android:id="@+id/device_prepare_offline" style="@style/SoftAction"
+                    android:layout_marginTop="8dp" android:text="Подготовить офлайн для этой платы"
+                    android:visibility="gone" />
                 <LinearLayout
                     android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:layout_marginTop="10dp" android:background="@drawable/field"
@@ -114,11 +138,12 @@
 
                 <Button android:id="@+id/update" style="@style/PrimaryAction"
                     android:layout_marginTop="12dp" android:text="Обновить прошивку" />
+                <Button android:id="@+id/usb_recovery" style="@style/Action"
+                    android:layout_marginTop="4dp" android:text="Установка с нуля / восстановление…"
+                    android:visibility="gone" />
                 <Button android:id="@+id/export_dfu" style="@style/Action"
                     android:layout_marginTop="4dp" android:text="Сохранить DFU ZIP"
                     android:visibility="gone" />
-                <Button android:id="@+id/flash_usb" style="@style/Action" android:text="Прошить через USB" />
-                <Button android:id="@+id/reset_node" style="@style/Action" android:text="Новая нода со сбросом…" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>
@@ -164,7 +189,7 @@
                     android:maxLines="2" android:ellipsize="end" />
                 <TextView android:id="@+id/progress_percent" style="@style/Body"
                     android:layout_width="wrap_content" android:layout_marginStart="12dp"
-                    android:fontFamily="sans-serif-medium" android:textColor="@color/accent" />
+                    android:textStyle="bold" android:textColor="@color/accent" />
             </LinearLayout>
             <ProgressBar android:id="@+id/progress" style="?android:attr/progressBarStyleHorizontal"
                 android:layout_width="match_parent" android:layout_height="8dp" android:layout_marginTop="4dp"

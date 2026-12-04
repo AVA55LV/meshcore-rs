@@ -13,6 +13,15 @@ final class TcpPort implements Ota.Port, Closeable {
             socket.setTcpNoDelay(true);
         } catch(Exception e){socket.close();throw new IOException("Не удалось подключиться: "+e.getMessage(),e);}
     }
+    TcpPort(InetAddress address,int port,int timeout) throws IOException {
+        try {
+            socket.connect(new InetSocketAddress(address,port),timeout);
+            socket.setTcpNoDelay(true);
+        } catch(IOException | RuntimeException e) {
+            socket.close();
+            throw e;
+        }
+    }
     public void write(byte[] b)throws IOException{socket.getOutputStream().write(b);}
     public int read(byte[] b,int ms)throws IOException{
         socket.setSoTimeout(Math.max(1,ms));

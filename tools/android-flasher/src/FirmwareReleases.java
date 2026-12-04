@@ -12,11 +12,17 @@ final class FirmwareReleases {
     static final String[] BOARDS={"", "heltec-v4", "heltec-v3", "xiao-c6",
         "t-echo", "promicro", "heltec-paper", "heltec-t114", "t3s3", "heltec-t096", "heltec-mesh-pocket"};
     enum Source {
-        MESHCORE_RS("cm4ker/meshcore-rs"), OMCASM("cm4ker/omcasm");
+        MESHCORE_RS("cm4ker/meshcore-rs","MeshCore-RS"), OMCASM("cm4ker/omcasm","OMCASM");
 
-        final String repo;
-        Source(String repo){this.repo=repo;}
+        final String repo, label;
+        Source(String repo,String label){this.repo=repo;this.label=label;}
         String api(){return "https://api.github.com/repos/"+repo+"/releases?per_page=20";}
+        static String[] labels(){
+            Source[] sources=values();
+            String[] labels=new String[sources.length];
+            for(int i=0;i<sources.length;i++)labels[i]=sources[i].label;
+            return labels;
+        }
     }
     static final String API=Source.MESHCORE_RS.api();
     static final int REPEATER=1, COMPANION=2;
@@ -137,50 +143,72 @@ final class FirmwareReleases {
         return releaseAsset(metadata,tag,prerelease,Source.MESHCORE_RS);
     }
 
-    private static String omcasmUf2(int board,int role) {
+    static String omcasmName(int board,int role,FirmwareFormat format) {
+        if(role!=REPEATER&&role!=COMPANION)return "";
         String slug;
-        switch(board) {
-            case 4: slug="t-echo"; break;
-            case 5: slug="promicro"; break;
-            case 7: slug="t114"; break;
-            case 9: if(role!=COMPANION)return ""; slug="t096"; break;
-            default: return "";
-        }
-        return slug+(role==REPEATER?"-repeater.uf2":"-companion.uf2");
+        if(format==FirmwareFormat.UF2) {
+            switch(board) {
+                case 4: slug="t-echo"; break;
+                case 5: slug="promicro"; break;
+                case 7: slug="t114"; break;
+                case 9: if(role!=COMPANION)return ""; slug="t096"; break;
+                case 10: if(role!=COMPANION)return ""; slug="mesh-pocket"; break;
+                default: return "";
+            }
+        } else if(format==FirmwareFormat.BIN && omcasmEspChip(board)!=0) {
+            slug=BOARDS[board];
+        } else return "";
+        return slug+(role==REPEATER?"-repeater.":"-companion.")+format.name().toLowerCase(Locale.ROOT);
+    }
+
+    private static int omcasmEspChip(int board){
+        if(board==3)return 13;
+        return board==1||board==2||board==6||board==8?9:0;
+    }
+
+    static boolean assetNameMatches(Source source,String name,int board,int role,FirmwareFormat format){
+        if(board<=0||board>=BOARDS.length||format==null||!FILENAME.matcher(name).matches())return false;
+        if(source==Source.OMCASM&&name.equals(omcasmName(board,role,format)))return true;
+        if(format==FirmwareFormat.UF2)return bundledUf2(name,board,role);
+        return (format==FirmwareFormat.MCFW||format==FirmwareFormat.MCFD)&&fileRole(name,BOARDS[board])==role
+            &&role!=0&&(format!=FirmwareFormat.MCFD||buildNumber(DELTA_BASE,name)>0);
     }
 
     static Asset releaseAsset(JSONObject metadata,String tag,boolean prerelease,Source source)throws JSONException {
         String name=metadata.getString("name");
-        if(source==Source.OMCASM){
-            for(int board:new int[]{4,5,7,9})for(int role:new int[]{REPEATER,COMPANION}){
-                String expected=omcasmUf2(board,role);
-                if(!expected.isEmpty()&&name.equals(expected)){
-                    Asset asset=new Asset(metadata,name,tag,FirmwareFormat.UF2,board,role,0,prerelease,source);
-                    return asset.size>0&&asset.size<=MAX_IMAGE&&validAssetUrl(asset)?asset:null;
+        FirmwareFormat format=FirmwareFormat.fromName(name);
+        int board=fileBoard(name);
+        int role=board==0?0:fileRole(name,BOARDS[board]);
+        if(source==Source.OMCASM&&!assetNameMatches(source,name,board,role,format)){
+            // Keep recognizing the original short names for already published full images.
+            find: for(int id=1;id<BOARDS.length;id++)for(int variant:new int[]{REPEATER,COMPANION}){
+                if(assetNameMatches(source,name,id,variant,format)){
+                    board=id;role=variant;break find;
                 }
             }
-            return null;
         }
-        int board=fileBoard(name);
-        if(board==0)return null;
-        int role=fileRole(name,BOARDS[board]);
-        FirmwareFormat format=FirmwareFormat.fromName(name);
+        if(!assetNameMatches(source,name,board,role,format))return null;
         long base=buildNumber(DELTA_BASE,name);
-        if(format==FirmwareFormat.UF2&&!bundledUf2(name,board,role))return null;
-        if(format!=FirmwareFormat.MCFW&&format!=FirmwareFormat.UF2&&
-                (format!=FirmwareFormat.MCFD||base==0))return null;
         Asset asset=new Asset(metadata,name,tag,format,board,role,base,prerelease,source);
-        return asset.size>0&&asset.size<=MAX_IMAGE?asset:null;
+        return asset.size>0&&asset.size<=MAX_IMAGE&&validAssetUrl(asset)&&
+            (format==FirmwareFormat.UF2||format==FirmwareFormat.BIN||asset.build>0)?asset:null;
     }
 
-    static List<Asset> parse(String json,Target target)throws JSONException {
-        return parse(json,target,Source.MESHCORE_RS);
+    static final class Catalog {
+        final List<Asset> assets;
+        final boolean latestInstalled;
+
+        Catalog(List<Asset> assets,boolean latestInstalled){
+            this.assets=Collections.unmodifiableList(assets);
+            this.latestInstalled=latestInstalled;
+        }
     }
 
-    static List<Asset> parse(String json,Target target,Source source)throws JSONException {
-        if(source==Source.OMCASM&&!target.uf2)return Collections.emptyList();
+    static Catalog parse(String json,Target target,Source source)throws JSONException {
         JSONArray releases=new JSONArray(json);
         List<Asset> result=new ArrayList<>();
+        long latestKnown=0;
+        boolean unknownBuild=false;
         for(int i=0;i<releases.length();i++){
             JSONObject release=releases.getJSONObject(i);
             if(release.optBoolean("draft"))continue;
@@ -191,6 +219,12 @@ final class FirmwareReleases {
             for(int j=0;j<assets.length();j++){
                 Asset asset=releaseAsset(assets.getJSONObject(j),tag,prerelease,source);
                 if(asset==null||!BOARDS[asset.board].equals(target.board))continue;
+                // Even a full bootloader image or a delta for a different base can prove
+                // that a newer release exists. Neither belongs in the normal OTA picker.
+                if(!target.uf2&&asset.role==target.role&&validAssetUrl(asset)){
+                    latestKnown=Math.max(latestKnown,asset.build);
+                    unknownBuild|=asset.build==0;
+                }
                 if(target.uf2?asset.format==FirmwareFormat.UF2:
                         asset.role==target.role&&(asset.format==FirmwareFormat.MCFW||
                         asset.format==FirmwareFormat.MCFD&&asset.base==target.installed))result.add(asset);
@@ -201,6 +235,12 @@ final class FirmwareReleases {
             if(newest!=0)return newest;
             return Boolean.compare(second.format==FirmwareFormat.MCFD,first.format==FirmwareFormat.MCFD);
         });
+        return new Catalog(result,!target.uf2&&target.installed>0&&latestKnown==target.installed&&!unknownBuild);
+    }
+
+    static List<Asset> forChannel(List<Asset> assets,int role,boolean test){
+        List<Asset> result=new ArrayList<>();
+        for(Asset asset:assets)if(asset.role==role&&asset.prerelease==test)result.add(asset);
         return result;
     }
 
@@ -209,7 +249,7 @@ final class FirmwareReleases {
         return updates.isEmpty()?null:updates.get(0);
     }
 
-    static List<Asset> load(Target target,Source source)throws Exception {
+    static Catalog load(Target target,Source source)throws Exception {
         return parse(new String(fetch(source.api(),8*1024*1024),StandardCharsets.UTF_8),target,source);
     }
     static byte[] fetch(String address,int limit)throws IOException {
@@ -250,8 +290,7 @@ final class FirmwareReleases {
     }
     static boolean validAssetUrl(Asset asset){
         return RELEASE_TAG.matcher(asset.tag).matches()&&FILENAME.matcher(asset.name).matches()&&
-            (asset.source!=Source.OMCASM||asset.format==FirmwareFormat.UF2&&
-                asset.name.equals(omcasmUf2(asset.board,asset.role)))&&
+            (asset.source!=Source.OMCASM||assetNameMatches(asset.source,asset.name,asset.board,asset.role,asset.format))&&
             asset.url.equals("https://github.com/"+asset.source.repo+"/releases/download/"+asset.tag+"/"+asset.name);
     }
 
@@ -263,24 +302,18 @@ final class FirmwareReleases {
         progress.update("Проверка загруженного файла",bytes.length,asset.size);
         if(!asset.digest.isEmpty())
             Ota.need(asset.digest.equalsIgnoreCase("sha256:"+hex(Ota.digest(bytes))),"Контрольная сумма загрузки не совпадает.");
-        validateFirmware(asset.format,asset.board,asset.role,asset.build,bytes);
+        validateDownload(asset.source,asset.format,asset.board,asset.role,asset.build,bytes);
         return bytes;
     }
 
-    static File downloadOmcasm(Asset asset,File directory,Ota.Progress progress)throws Exception{
-        Ota.need(asset.source==Source.OMCASM,"Неверный источник файла.");
-        byte[] bytes=downloadBytes(asset,progress);
-        File folder=new File(new File(directory,"omcasm"),UUID.randomUUID().toString());
-        Ota.need(folder.mkdirs(),"Не удалось создать папку загрузки omcasm.");
-        File file=new File(folder,asset.name);
-        try(FileOutputStream output=new FileOutputStream(file)){
-            output.write(bytes);
-        }catch(IOException error){
-            file.delete();
-            folder.delete();
-            throw error;
+    static void validateDownload(Source source,FirmwareFormat format,int board,int role,long build,byte[] data)throws Exception {
+        if(source==Source.OMCASM&&format==FirmwareFormat.BIN){
+            Ota.need(omcasmEspChip(board)!=0&&
+                EspInstall.embeddedImageEnd(data,0,data.length,omcasmEspChip(board),false)==data.length,
+                "Нужен отдельный образ приложения ESP; полный образ флеш-памяти не поддерживается.");
+            return;
         }
-        return file;
+        validateFirmware(format,board,role,build,data);
     }
 
     static String hex(byte[] bytes){

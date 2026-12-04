@@ -1,0 +1,105 @@
+name: Prepare ota-app release draft
+on:
+  push:
+    branches: [ota-app]
+    paths:
+      - "tools/ota-app/RELEASE-*.md"
+      - ".github/workflows/ota-release-draft.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ota-app-release-draft-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.draft.outputs.version }}
+      tag: ${{ steps.draft.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Create or validate a private draft for this commit
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/.*android:versionName="\([0-9][0-9.]*\)".*/\1/p' tools/android-flasher/AndroidManifest.xml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fq "OTA_APP_VERSION: \"$version\"" .github/workflows/desktop-flasher.yml
+          tag="ota-app-v$version"
+          notes="tools/ota-app/RELEASE-$version.md"
+          test -s "$notes"
+          state=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft \
+            --jq "map(select(.tagName == \"$tag\")) | if length == 0 then \"absent\" else .[0].isDraft | tostring end")
+          if [[ "$state" == absent ]]; then
+            # A pre-existing tag could designate a different source tree. Refuse rather than reuse it.
+            tag_ref=$(git ls-remote --tags origin "refs/tags/$tag")
+            [[ -z "$tag_ref" ]]
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft \
+              --target "$GITHUB_SHA" --title "ota-app $version" --notes-file "$notes"
+          elif [[ "$state" != true ]]; then
+            echo "Refusing to edit a published release." >&2
+            exit 1
+          fi
+          expected="true $GITHUB_SHA"
+          actual=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish \
+            --jq '[.isDraft,.targetCommitish] | join(" ")')
+          [[ "$actual" == "$expected" ]]
+          printf 'version=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    needs: draft
+    uses: ./.github/workflows/desktop-flasher.yml
+
+  android:
+    needs: draft
+    uses: ./.github/workflows/android-apk.yml
+
+  attach:
+    needs: [draft, desktop, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release-files
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ota-app-${{ needs.draft.outputs.version }}-Android-signed
+          path: release-files
+      - name: Verify the expected artifacts and attach them without publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.draft.outputs.version }}
+          TAG: ${{ needs.draft.outputs.tag }}
+        run: |
+          set -euo pipefail
+          actual=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish \
+            --jq '[.isDraft,.targetCommitish] | join(" ")')
+          [[ "$actual" == "true $GITHUB_SHA" ]]
+          cd release-files
+          artifacts=()
+          for platform in Windows-x86-x64.exe macOS-Apple-Silicon.zip Linux-PC-x86_64.tar.gz               Linux-Raspberry-Pi-ARM64.tar.gz Linux-Raspberry-Pi-ARMv7-32bit.tar.gz Android.apk; do
+            file="ota-app-$VERSION-$platform"
+            test -s "$file"
+            artifacts+=("$file")
+          done
+          sha256sum "${artifacts[@]}" > SHA256SUMS.txt
+          gh release upload "$TAG" "${artifacts[@]}" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --clobber

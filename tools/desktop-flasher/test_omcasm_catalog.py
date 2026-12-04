@@ -1,4 +1,5 @@
 import hashlib
+import json
 import struct
 import tempfile
 import unittest
@@ -6,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import firmware_catalog as catalog
+import firmware_library as library
 
 
 def asset(name="t114-companion.uf2", repo=catalog.OMCASM, tag="v1", size=512):
@@ -48,8 +50,40 @@ class OmcasmCatalogTest(unittest.TestCase):
         with patch.object(catalog, "fetch", return_value=b"[]") as fetch:
             result = catalog.catalog(self.target, catalog.OMCASM)
         fetch.assert_called_once_with("https://api.github.com/repos/cm4ker/omcasm/releases?per_page=20")
-        self.assertIn("нет опубликованных выпусков", result["message"])
+        self.assertEqual([], result["assets"])
         self.assertIsNone(result["recommended"])
+
+    def test_standard_ota_catalog_for_running_board(self):
+        tag = "v1-r12"
+        device = dict(self.target, uf2=False, build=10, capacity=8192, running_size=4096,
+                      base_hash="0123456789abcdef")
+        delta = "heltec-t114-companion-r12.from-r10.mcfd"
+        files = [asset(delta, tag=tag), asset("heltec-t114-companion-r12.from-r11.mcfd", tag=tag),
+                 asset("heltec-t114-companion.uf2", tag=tag), asset(delta, repo=catalog.MESHCORE_RS, tag=tag)]
+        result = catalog.parse_omcasm([release(*files, tag=tag)], device)
+        self.assertEqual([delta], [item["name"] for item in result["assets"]])
+        self.assertEqual(0, result["recommended"])
+        self.assertEqual(catalog.OMCASM, result["assets"][0]["source"])
+
+    def test_offline_lists_only_selected_repository(self):
+        short, standard = "t114-companion.uf2", "heltec-t114-companion.uf2"
+        om_index = [release(asset(short), asset(standard, repo=catalog.MESHCORE_RS))]
+        rs_index = [release(asset(standard, repo=catalog.MESHCORE_RS))]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(library, "fetch", return_value=json.dumps(om_index).encode()):
+                library.index(directory, source=catalog.OMCASM)
+            with patch.object(library, "fetch", return_value=json.dumps(rs_index).encode()):
+                library.index(directory)
+            with patch.object(catalog, "fetch", return_value=sample_uf2()):
+                library.sync("v1", 7, 2, directory, source=catalog.OMCASM)
+                library.sync("v1", 7, 2, directory)
+            context = {"board": 7, "formats": [".uf2"]}
+            rs, = library.saved(context, directory)["files"]
+            om, = library.saved(dict(context, source=catalog.OMCASM), directory)["files"]
+            self.assertEqual(standard, rs["name"])
+            self.assertEqual(short, om["name"])
+            self.assertIn("library-omcasm", Path(om["path"]).parts)
+            self.assertEqual(Path(om["path"]), library.verify(om["path"], om["digest"], directory))
 
     def test_download_checks_uf2_and_separates_sources(self):
         selected, = catalog.parse_omcasm([release(asset())], self.target)["assets"]

@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     static final String BLUETOOTH_UPDATE_MODE="Обновление по Bluetooth";
     static final String NRF52_BOOTLOADER_MODE="Загрузчик nRF52 (UF2)";
     static final int SELECT_FIRMWARE=1, EXPORT_DFU=2, CHECK_UF2_DRIVE=3, INSTALL_UF2=4, CATALOG_UF2=5;
-    private static final int ENABLE_BLUETOOTH_FOR_SCAN = 6;
+    private static final int ENABLE_BLUETOOTH_FOR_SCAN = 6, EXPORT_OFFLINE_FIRMWARE = 7;
     private static final int LOG_STORAGE_PERMISSION = 43;
     UsbManager usb;
     Spinner devices;
@@ -42,6 +42,20 @@ public class MainActivity extends Activity {
     Ota.Device checkedDevice;
     private String autoCheckedEndpoint;
     private Uri pendingWirelessUpdate;
+    private FirmwareLibrary.Entry pendingOfflineExport;
+    private PendingVerification pendingVerification;
+
+    private static final class PendingVerification {
+        final Uri file;
+        final OtaVerification.Expected expected;
+        final OtaVerification.Probe probe;
+        final String endpoint, serial;
+
+        PendingVerification(Uri file,OtaVerification.Expected expected,OtaVerification.Probe probe,
+                            String endpoint,String serial){
+            this.file=file;this.expected=expected;this.probe=probe;this.endpoint=endpoint;this.serial=serial;
+        }
+    }
     private Uri inspectedFile;
     private Ota.Image inspectedImage;
     private String inspectionError = "";
@@ -51,14 +65,16 @@ public class MainActivity extends Activity {
     UsbDevice pending;
     String requested="info";
     boolean busy, scanning;
-    int activeMode;
-    Spinner method, dfuModel;
+    private static final String[] MODE_LABELS={"USB OTG","Wi-Fi / TCP",BLUETOOTH_UPDATE_MODE,NRF52_BOOTLOADER_MODE};
+    private int activeMode;
+    private RadioButton[] modeTiles;
+    Spinner dfuModel;
     EditText host;
     ProgressBar progress;
     View operationProgress;
     TextView progressStage, progressPercent;
     boolean trackingProgress;
-    Button flashUsb, resetNode, exportDfu;
+    Button usbRecovery, exportDfu;
     LegacyPackage pendingExport;
     TextView guide;
     BluetoothLeScanner scanner;
@@ -75,23 +91,63 @@ public class MainActivity extends Activity {
     final DfuBoard[] dfuBoards=DfuBoard.values();
     String dfuAddress;
 
+    private RadioGroup modeGroup;
+    private ArrayAdapter<String> bleChoices;
+    private List<String> bleLabels=Collections.emptyList();
+    private String selectedBleAddress;
+    private BleDiscovery.Kind selectedBleKind=BleDiscovery.Kind.UNKNOWN;
+
     static final class BleTarget {
         final BluetoothDevice device;
-        final String name;
+        final String advertisedName, cachedName;
+        final BleDiscovery.Evidence evidence;
+        final BleDiscovery.Kind kind;
         final DfuBoard board;
 
-        BleTarget(BluetoothDevice device,String name){
-            this.device=device;
-            this.name=name;
-            this.board=DfuBoard.fromAdvertisement(name);
+        BleTarget(BluetoothDevice device,String advertisedName,String cachedName,BleDiscovery.Evidence evidence){
+            this.device=device;this.advertisedName=advertisedName;this.cachedName=cachedName;this.evidence=evidence;
+            kind=evidence.kind();board=kind==BleDiscovery.Kind.DFU?evidence.board:null;
         }
 
-        String label(){
-            return name+"\n"+device.getAddress();
+        boolean usable(){return kind==BleDiscovery.Kind.MESHCORE||kind==BleDiscovery.Kind.DFU;}
+
+        String label(Ota.Device checked){
+            String name=advertisedName!=null?advertisedName:cachedName;
+            if(kind==BleDiscovery.Kind.DFU){
+                name=board==null?advertisedName:board.title;
+                return (name==null?"Bluetooth":name)+" · загрузчик nRF52\n"+device.getAddress();
+            }
+            if(kind==BleDiscovery.Kind.AMBIGUOUS)
+                return (name==null?"Bluetooth":name)+" · тип не подтверждён\n"+device.getAddress();
+            if(checked!=null&&!checked.model.isEmpty())name=checked.model;
+            String chip=checked==null?"":BleDiscovery.chip(checked.board);
+            return (name==null?"Bluetooth":name)+" · "+(chip.isEmpty()?"MeshCore":chip)+"\n"+device.getAddress();
         }
     }
 
-    int mode(){return method.getSelectedItemPosition();}
+    int mode(){return activeMode;}
+
+    private void selectMode(int requestedMode){
+        if(busy||requestedMode==Math.min(activeMode,2)){syncModeTiles();return;}
+        activeMode=requestedMode;
+        stopScan();
+        handler.removeCallbacks(autoCheck);
+        found.clear();
+        selectedBleAddress=null;selectedBleKind=BleDiscovery.Kind.UNKNOWN;
+        dfuAddress=null;dfuModel.setSelection(0);
+        autoCheckedEndpoint=null;
+        checkedDevice=null;
+        if(requestedMode<2)clearIncompatibleFile();
+        resetStatus();
+        showFile();
+        refresh();
+    }
+
+    private void syncModeTiles(){
+        modeGroup.check(modeTiles[Math.min(activeMode,2)].getId());
+        for(RadioButton tile:modeTiles)tile.setEnabled(!busy);
+    }
+
     final BroadcastReceiver permissionReceiver=new BroadcastReceiver(){
         public void onReceive(Context c,Intent event){
             if(!PERMISSION.equals(event.getAction())||pending==null)return;
@@ -123,37 +179,21 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         usb=(UsbManager)getSystemService(USB_SERVICE);
         setContentView(getResources().getIdentifier("activity_main","layout",getPackageName()));
+        NotoText.apply(findViewById(android.R.id.content));
         bindScreen();
         if(saved!=null){
-            method.setSelection(saved.getInt("mode",0));
-            dfuModel.setSelection(saved.getInt("dfuModel",0));
+            int restored=saved.getInt("mode",0);
+            if(restored>=0&&restored<MODE_LABELS.length)activeMode=Math.min(restored,2);
             String uri=saved.getString("file");
             if(uri!=null)file=Uri.parse(uri);
         }
         showFile();
-        activeMode=mode();
-        clearIncompatibleFile();
+        if(mode()<2)clearIncompatibleFile();
         IntentFilter hotplug=new IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED);hotplug.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         if(Build.VERSION.SDK_INT>=33){
             registerReceiver(permissionReceiver,new IntentFilter(PERMISSION),Context.RECEIVER_NOT_EXPORTED);
             registerReceiver(devicesReceiver,hotplug,Context.RECEIVER_EXPORTED);
         }else{registerReceiver(permissionReceiver,new IntentFilter(PERMISSION));registerReceiver(devicesReceiver,hotplug);}
-        method.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            public void onNothingSelected(AdapterView<?> v){}
-            public void onItemSelected(AdapterView<?> v,View item,int p,long id){
-                if(p!=activeMode){
-                    activeMode=p;
-                    stopScan();
-                    found.clear();
-                    autoCheckedEndpoint = null;
-                    checkedDevice = null;
-                    clearIncompatibleFile();
-                    resetStatus();
-                }
-                showFile();
-                refresh();
-            }
-        });
         devices.setOnItemSelectedListener(selectionListener());
         dfuModel.setOnItemSelectedListener(selectionListener());
         refresh();
@@ -167,14 +207,15 @@ public class MainActivity extends Activity {
 
     ArrayAdapter<String> choices(List<String> labels){
         int row=getResources().getIdentifier("port_item","layout",getPackageName());
-        return new ArrayAdapter<>(this,row,labels);
+        return NotoText.adapter(this,row,labels);
     }
 
     AdapterView.OnItemSelectedListener selectionListener(){
         return new AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> v,View item,int position,long id){
+                if(v==devices&&mode()>=2)applyBleSelection(devices.getSelectedItemPosition());
                 controls();
-                if (v == devices && (mode() == 0 || mode() == 2)) queueDeviceCheck();
+                if(v==devices&&mode()==0)queueDeviceCheck();
             }
             public void onNothingSelected(AdapterView<?> v){controls();}
         };
@@ -186,8 +227,13 @@ public class MainActivity extends Activity {
     }
 
     void bindScreen(){
-        method=view("method");devices=view("devices");dfuModel=view("dfu_model");
-        method.setAdapter(choices(Arrays.asList("USB OTG","Wi-Fi / TCP",BLUETOOTH_UPDATE_MODE,NRF52_BOOTLOADER_MODE)));
+        devices=view("devices");dfuModel=view("dfu_model");
+        modeGroup=view("mode_group");
+        modeTiles=new RadioButton[]{view("mode_usb"),view("mode_tcp"),view("mode_ble")};
+        for(int i=0;i<modeTiles.length;i++){
+            final int modeIndex=i;
+            modeTiles[i].setOnClickListener(v->selectMode(modeIndex));
+        }
         List<String> models=new ArrayList<>();
         models.add("Выберите модель");
         for(DfuBoard board:dfuBoards)models.add(board.title);
@@ -240,14 +286,22 @@ public class MainActivity extends Activity {
         });
         releases=view("releases");releases.setOnClickListener(v->chooseRelease());
         offline=view("offline");offline.setOnClickListener(v->openLibrary());
-        exportDfu=view("export_dfu");exportDfu.setOnClickListener(v->prepareExport());
+        deviceUpdateCard=view("device_update_card");
+        deviceUpdateSummary=view("device_update_summary");
+        deviceUpdateInstall=view("device_update_install");
+        deviceUpdateArchive=view("device_update_archive");
+        devicePrepareOffline=view("device_prepare_offline");
+        deviceUpdateInstall.setOnClickListener(v->startSuggestedUpdate());
+        deviceUpdateArchive.setOnClickListener(v->showCatalogArchive());
+        devicePrepareOffline.setOnClickListener(v->prepareDeviceOffline());
         info=view("info");info.setOnClickListener(v->{
-            if(usesUf2Drive())selectUf2Drive(CHECK_UF2_DRIVE);
+            if(canRetryVerification())retryVerification(pendingVerification);
+            else if(usesUf2Drive())selectUf2Drive(CHECK_UF2_DRIVE);
             else ask("info");
         });
         update=view("update");update.setOnClickListener(v->ask("update"));
-        flashUsb=view("flash_usb");flashUsb.setOnClickListener(v->ask("flash"));
-        resetNode=view("reset_node");resetNode.setOnClickListener(v->ask("reset"));
+        usbRecovery=view("usb_recovery");usbRecovery.setOnClickListener(v->openUsbRecovery());
+        exportDfu=view("export_dfu");exportDfu.setOnClickListener(v->prepareExport());
         report=view("journal_report");
         journal=view("journal_panel");
     }
@@ -256,30 +310,43 @@ public class MainActivity extends Activity {
         String[] instructions={"help_usb","help_wifi","help_ble","help_dfu"};
         int selected=mode();
         CharSequence guideText=getText(getResources().getIdentifier(instructions[selected],"string",getPackageName()));
-        CharSequence journalText=getText(getResources().getIdentifier("help_journal","string",getPackageName()));
-        CharSequence message;
-        if(selected==3)message=TextUtils.concat(guideText,"\n\n",journalText);
-        else{
-            CharSequence formats=getText(getResources().getIdentifier("help_formats","string",getPackageName()));
-            message=TextUtils.concat(guideText,"\n\n",formats,"\n\n",journalText);
-        }
-        new AlertDialog.Builder(this).setTitle(method.getSelectedItem().toString()).setMessage(message)
-            .setPositiveButton("Закрыть",null).show();
+        CharSequence formats=getText(getResources().getIdentifier("help_formats","string",getPackageName()));
+        CharSequence journal=getText(getResources().getIdentifier("help_journal","string",getPackageName()));
+        CharSequence risk=getText(getResources().getIdentifier("help_risk","string",getPackageName()));
+        CharSequence bootloaderHelp=selected==2?
+            getText(getResources().getIdentifier("help_dfu","string",getPackageName())):"";
+        CharSequence message=selected==2?TextUtils.concat(risk,"\n\n",guideText,"\n\n",bootloaderHelp,
+            "\n\n",formats,"\n\n",journal):TextUtils.concat(risk,"\n\n",guideText,"\n\n",formats,"\n\n",journal);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(selected>=2?"Bluetooth":MODE_LABELS[selected])
+            .setMessage(message).setPositiveButton("Закрыть",null).show();
+        NotoText.apply(dialog.getWindow().getDecorView());
     }
-    void refresh(){
+
+    private String writeWarning(String details){
+        return getString(getResources().getIdentifier("flash_risk","string",getPackageName()))+"\n\n"+details;
+    }
+
+    private void renderConnectionMode(){
         int m=mode();
+        BleTarget ble=selectedBleTarget();
         guide.setText(m==3?"Откройте BLE OTA на плате. Если модель не определилась, выберите её вручную.":
             m==0?"Подключите плату по USB. Для UF2 переведите её в режим USB-загрузчика.":
             m==1?"Введите адрес платы в вашей Wi-Fi-сети. Порт по умолчанию 5000.":
-            "Откройте окно подключения на плате и запустите поиск.");
-        deviceLabel.setText(m==3?"Загрузчик":"Устройство");
+            ble!=null&&ble.kind==BleDiscovery.Kind.AMBIGUOUS
+                ?"Не удалось различить MeshCore и загрузчик. Выберите другой пункт или повторите поиск."
+                :"Включите подключение MeshCore или BLE OTA на плате и запустите поиск.");
+        deviceLabel.setText(m>=2?"Устройства Bluetooth":"Устройство");
         deviceLabel.setVisibility(m==1?View.GONE:View.VISIBLE);
         modelLabel.setVisibility(m==3?View.VISIBLE:View.GONE);
         dfuModel.setVisibility(m==3?View.VISIBLE:View.GONE);
         host.setVisibility(m==1?View.VISIBLE:View.GONE);devices.setVisibility(m==1?View.GONE:View.VISIBLE);scan.setVisibility(m==1?View.GONE:View.VISIBLE);
-        exportDfu.setVisibility(m==3?View.VISIBLE:View.GONE);
         info.setVisibility(m==3?View.GONE:View.VISIBLE);
-        scan.setText(m==3?"Найти загрузчик":m==2?"Найти Bluetooth-устройства":"Найти USB-устройства");
+        scan.setText(m>=2?"Найти Bluetooth-устройства":"Найти USB-устройства");
+    }
+
+    void refresh(){
+        renderConnectionMode();
+        int m=mode();
         if(m==1){controls();return;}
         if(m>=2){showBle();return;}
         int idx=devices.getSelectedItemPosition();String old=idx>=0&&idx<drivers.size()?drivers.get(idx).getDevice().getDeviceName():"";
@@ -306,7 +373,7 @@ public class MainActivity extends Activity {
         boolean checkDrive=usesUf2Drive();
         BleTarget target=selectedBleTarget();
         UsbDevice serial=selectedUsbDevice();
-        boolean connected=m==1||(m>=2?target!=null:serial!=null&&!isUsbDisk(serial));
+        boolean connected=m==1||(m>=2?target!=null&&target.usable():serial!=null&&!isUsbDisk(serial));
         DfuBoard board=null;
         if(dfu){
             String address=target==null?null:target.device.getAddress();
@@ -319,8 +386,9 @@ public class MainActivity extends Activity {
             modelLabel.setText(detected==null?"Модель платы":"Модель распознана");
             board=selectedDfuBoard();
         }
-        method.setEnabled(!busy);host.setEnabled(!busy);devices.setEnabled(!busy&&(m==0?!drivers.isEmpty():connected));
-        scan.setEnabled(!busy);selectFile.setEnabled(!busy);
+        syncModeTiles();
+        host.setEnabled(!busy);devices.setEnabled(!busy&&(m==0?!drivers.isEmpty():m>=2&&!found.isEmpty()));
+        scan.setEnabled(!busy);selectFile.setEnabled(!busy&&(m<2||connected));
         clearFile.setEnabled(!busy);
         clearFile.setVisibility(file==null?View.GONE:View.VISIBLE);
         releases.setEnabled(!busy&&(dfu?board!=null:(connected||checkDrive)));
@@ -337,19 +405,26 @@ public class MainActivity extends Activity {
                 warning = inspectedImage.sizeWarning(detected);
             } else if (inspectedImage == null && mismatch.isEmpty()) warning = "Проверка размера файла…";
         }
+        boolean loaderImage = m == 0 && EspInstall.isDirectName(displayName);
+        if (loaderImage && mismatch.isEmpty())
+            warning = "Этот образ устанавливается через «Установка с нуля / восстановление».";
         fileHint.setText(mismatch.isEmpty() ? warning : mismatch);
         fileHint.setTextColor(getColor(getResources().getIdentifier(mismatch.isEmpty()?"muted":"danger","color",getPackageName())));
         fileHint.setVisibility(mismatch.isEmpty() && warning.isEmpty() ? View.GONE : View.VISIBLE);
         boolean ready=!busy&&connected&&file!=null&&FirmwareFormat.allowed(displayName,m);
-        exportDfu.setEnabled(!busy&&uf2);
-        info.setEnabled(!busy&&(connected||checkDrive));
-        update.setText(dfu?"Начать":usbUf2?"Прошить UF2 по USB":"Обновить прошивку");
+        boolean retryVerification=canRetryVerification();
+        info.setText(retryVerification?"Проверить снова":"Проверить устройство");
+        info.setEnabled(!busy&&(retryVerification||connected||checkDrive));
+        update.setText(dfu?"Установить UF2 по Bluetooth":usbUf2?"Установить UF2 по USB":
+            m==0?"Обновить и сохранить настройки":"Обновить прошивку");
         update.setEnabled(usbUf2 ? !busy && mismatch.isEmpty() : ready && mismatch.isEmpty()
-            && (!dfu || board != null) && (!wireless || inspectedImage != null));
-        flashUsb.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
-        resetNode.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
-        flashUsb.setEnabled(ready&&!uf2);resetNode.setEnabled(ready&&!uf2);
+            && !loaderImage && (!dfu || board != null) && (!wireless || inspectedImage != null));
+        usbRecovery.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
+        usbRecovery.setEnabled(!busy);
+        exportDfu.setVisibility(dfu||usbUf2?View.VISIBLE:View.GONE);
+        exportDfu.setEnabled(!busy&&uf2&&file!=null);
         showDeviceDetails();
+        renderDeviceCatalog();
     }
 
     static boolean isUsbDisk(UsbDevice device){
@@ -377,7 +452,7 @@ public class MainActivity extends Activity {
         UsbDevice usbDevice=selectedUsbDevice();
         if(usbDevice!=null)return "usb:"+usbDevice.getDeviceName();
         BleTarget ble=selectedBleTarget();
-        return ble!=null?"ble:"+ble.device.getAddress():null;
+        return ble!=null&&ble.usable()?"ble:"+ble.device.getAddress():null;
     }
 
     private Ota.Device checkedDeviceForSelection() {
@@ -394,8 +469,9 @@ public class MainActivity extends Activity {
     }
 
     BleTarget selectedBleTarget(){
-        int index=devices.getSelectedItemPosition();
-        return mode()>=2&&index>=0&&index<found.size()?found.get(index):null;
+        if(mode()<2||selectedBleAddress==null)return null;
+        for(BleTarget target:found)if(selectedBleAddress.equals(target.device.getAddress()))return target;
+        return null;
     }
 
     DfuBoard selectedDfuBoard(){
@@ -464,7 +540,39 @@ public class MainActivity extends Activity {
         }, "Firmware-size").start();
     }
     boolean isUf2(){return FirmwareFormat.fromName(displayName)==FirmwareFormat.UF2;}
+    void openUsbRecovery(){
+        if(busy||mode()!=0||usesUf2Drive())return;
+        UsbDevice target=selectedUsbDevice();
+        FirmwareFormat format=FirmwareFormat.fromName(displayName);
+        if(target==null||isUsbDisk(target)||file==null||format==null||format==FirmwareFormat.MCFD){
+            new AlertDialog.Builder(this).setTitle("Установка с нуля / восстановление")
+                .setMessage(format==FirmwareFormat.MCFD
+                    ? "Дельта подходит только для обновления работающей платы. Для восстановления выберите полный образ."
+                    : "Подключите ESP по USB и выберите полный образ для её модели и роли: .mcfw или подходящий .bin.")
+                .setPositiveButton("Закрыть",null).show();
+            return;
+        }
+        final Uri selected=file;
+        boolean merged=EspInstall.isMergedName(displayName);
+        boolean stockV3=EspInstall.isDirectName(displayName)&&!merged;
+        String keep=merged?"Записать полный образ без полной очистки":
+            stockV3?"Восстановить приложение Heltec V3":"Восстановить работающую MeshCore-RS без сброса";
+        String[] actions=stockV3?new String[]{keep}:
+            new String[]{keep,"Установить со стиранием данных…"};
+        new AlertDialog.Builder(this).setTitle("Установка с нуля / восстановление")
+            .setItems(actions,(dialog,which)->{
+                if(sameUsbTarget(target,selected))ask(which==0?"flash":"reset");
+            }).setNegativeButton("Отмена",null).show();
+    }
+
+    boolean sameUsbTarget(UsbDevice target,Uri selected){
+        if(!busy&&mode()==0&&Objects.equals(target,selectedUsbDevice())&&Objects.equals(file,selected))return true;
+        line("Плата или файл сменились. Выберите действие заново.");
+        return false;
+    }
+
     void prepareExport(){
+        if(busy||file==null||!isUf2())return;
         final Uri source=file;
         final String name=displayName;
         busy=true;controls();
@@ -492,6 +600,26 @@ public class MainActivity extends Activity {
         if(request==CHECK_UF2_DRIVE||request==INSTALL_UF2||request==CATALOG_UF2){
             if(result==RESULT_OK&&data!=null&&data.getData()!=null&&mode()==0)inspectUf2Drive(data.getData(),request);
             else idle();
+            return;
+        }
+        if(request==EXPORT_OFFLINE_FIRMWARE){
+            FirmwareLibrary.Entry entry=pendingOfflineExport;
+            pendingOfflineExport=null;
+            Uri destination=result==RESULT_OK&&data!=null?data.getData():null;
+            idle();
+            if(entry!=null&&destination!=null){
+                libraryWork("Экспорт сохранённой прошивки",false,()->{
+                    File verified=FirmwareLibrary.verify(entry,firmwareDirectory());
+                    try(InputStream input=new FileInputStream(verified);
+                        OutputStream output=getContentResolver().openOutputStream(destination,"wt")){
+                        Ota.need(output!=null,"Не удалось открыть выбранное место для записи.");
+                        byte[] buffer=new byte[16384];
+                        int n;
+                        while((n=input.read(buffer))!=-1)output.write(buffer,0,n);
+                    }
+                    return verified.getName();
+                },name->line("Файл сохранён: "+name));
+            }
             return;
         }
         if(request==EXPORT_DFU){
@@ -533,7 +661,6 @@ public class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle b){
         super.onSaveInstanceState(b);
         b.putInt("mode",mode());
-        b.putInt("dfuModel",dfuAddress==null?dfuModel.getSelectedItemPosition():0);
         if(file!=null)b.putString("file",file.toString());
     }
 
@@ -620,7 +747,7 @@ public class MainActivity extends Activity {
 
     void saveJournal() {
         if (saveLogs == null || !saveLogs.isChecked() || lastMessage.isEmpty() || !OperationLog.canSave(this)) return;
-        StringBuilder snapshot = new StringBuilder(String.valueOf(method.getSelectedItem())).append('\n');
+        StringBuilder snapshot = new StringBuilder(MODE_LABELS[mode()]).append('\n');
         if (!reportFile.isEmpty()) snapshot.append("Файл · ").append(reportFile).append('\n');
         if (operationProgress.getVisibility() == View.VISIBLE) {
             snapshot.append(progressStage.getText()).append(' ').append(progressPercent.getText()).append('\n');
@@ -642,13 +769,55 @@ public class MainActivity extends Activity {
     }
 
     void showBle(){
-        int previous=Math.max(devices.getSelectedItemPosition(),0);
+        int keep=-1, firstUsable=-1;
         List<String> labels=new ArrayList<>();
-        for(BleTarget target:found)labels.add(target.label());
-        if(labels.isEmpty())labels.add(mode()==3?"Загрузчик не найден":"Устройство не выбрано");
-        devices.setAdapter(choices(labels));
-        devices.setSelection(Math.min(previous,labels.size()-1));controls();
+        for(int i=0;i<found.size();i++){
+            BleTarget target=found.get(i);
+            String address=target.device.getAddress();
+            if(address.equals(selectedBleAddress))keep=i;
+            if(firstUsable<0&&target.usable())firstUsable=i;
+            Ota.Device checked=target.kind==BleDiscovery.Kind.MESHCORE&&Objects.equals(checkedEndpoint,"ble:"+address)
+                ?checkedDevice:null;
+            labels.add(target.label(checked));
+        }
+        if(labels.isEmpty())labels.add("Устройство не выбрано");
+        // Preserve the user's selection while later advertisements append or refine other devices.
+        int index=keep>=0?keep:firstUsable>=0?firstUsable:0;
+        if(bleChoices==null)bleChoices=choices(new ArrayList<String>());
+        if(!labels.equals(bleLabels)){
+            bleLabels=labels;
+            bleChoices.setNotifyOnChange(false);
+            bleChoices.clear();
+            bleChoices.addAll(labels);
+            bleChoices.notifyDataSetChanged();
+        }
+        if(devices.getAdapter()!=bleChoices)devices.setAdapter(bleChoices);
+        devices.setSelection(index);
+        applyBleSelection(index);
+        controls();
     }
+
+    private void applyBleSelection(int index){
+        if(busy||mode()<2)return;
+        BleTarget target=index>=0&&index<found.size()?found.get(index):null;
+        String address=target==null?null:target.device.getAddress();
+        BleDiscovery.Kind kind=target==null?BleDiscovery.Kind.UNKNOWN:target.kind;
+        if(Objects.equals(address,selectedBleAddress)&&kind==selectedBleKind)return;
+        selectedBleAddress=address;
+        selectedBleKind=kind;
+        activeMode=kind==BleDiscovery.Kind.DFU?3:2;
+        handler.removeCallbacks(autoCheck);
+        autoCheckedEndpoint=null;
+        checkedDevice=null;
+        dfuAddress=null;
+        dfuModel.setSelection(0);
+        if(target!=null&&target.usable())clearIncompatibleFile();
+        showFile();
+        renderConnectionMode();
+        // Queue immediately after the selected row is established, not after scan completion.
+        if(kind==BleDiscovery.Kind.MESHCORE)handler.post(autoCheck);
+    }
+
     String[] blePermissions(){return Build.VERSION.SDK_INT>=31?
         new String[]{Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT}:
         new String[]{Manifest.permission.ACCESS_FINE_LOCATION};}
@@ -678,70 +847,66 @@ public class MainActivity extends Activity {
             }
             scanner=adapter.getBluetoothLeScanner();if(scanner==null){line("Сканирование Bluetooth недоступно.");saveJournal();return;}
             found.clear();
-            if (mode() == 2) {
-                autoCheckedEndpoint = null;
-                checkedDevice = null;
-            }
             showBle();
             callback=new ScanCallback(){
                 public void onScanResult(int type,ScanResult r){
                     if(!scanning||callback!=this||mode()<2)return;
                     BluetoothDevice dev=r.getDevice();ScanRecord rec=r.getScanRecord();
-                    String name=rec==null?null:rec.getDeviceName();if(name==null)name=dev.getName();
-                    boolean uart=rec!=null&&rec.getServiceUuids()!=null&&rec.getServiceUuids().contains(new ParcelUuid(BlePort.SERVICE));
-                    String lower=name==null?"":name.toLowerCase(Locale.ROOT);
-                    boolean legacy=rec!=null&&rec.getServiceUuids()!=null&&rec.getServiceUuids().contains(new ParcelUuid(BlePort.DFU));
-                    boolean candidate=mode()==3?(legacy||lower.contains("dfu")||DfuBoard.fromAdvertisement(name)!=null):
-                        (uart||(name!=null&&name.startsWith("MeshCore")));
-                    if(candidate)recordBleTarget(dev,name);
+                    String name=rec==null?null:rec.getDeviceName();
+                    String cachedName=name==null?dev.getName():null;
+                    List<ParcelUuid> services=rec==null?null:rec.getServiceUuids();
+                    boolean uart=services!=null&&services.contains(new ParcelUuid(BlePort.SERVICE));
+                    boolean legacy=services!=null&&services.contains(new ParcelUuid(BlePort.DFU));
+                    BleDiscovery.Evidence evidence=BleDiscovery.Evidence.from(uart,legacy,name,cachedName);
+                    if(evidence.kind()!=BleDiscovery.Kind.UNKNOWN)recordBleTarget(dev,name,cachedName,evidence);
                 }
                 public void onScanFailed(int e){
-                    if(callback!=this)return;
+                    if(!scanning||callback!=this)return;
                     scanning=false;
                     controls();
                     String message="Ошибка поиска Bluetooth: "+e;
-                    if(!found.isEmpty()&&mode()==2)appendJournalLine(message);
+                    if(!found.isEmpty())appendJournalLine(message);
                     else{line(message);saveJournal();}
                 }
             };
-            final boolean bootloader=mode()==3;
-            final int seconds=bootloader?20:10;
+            final int seconds=20;
             scanning=true;
             scanner.startScan(null,new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),callback);
             controls();
-            line("Поиск BLE в течение "+seconds+" секунд…");
+            line("Поиск Bluetooth… Устройство можно выбрать сразу, как оно появится.");
             final ScanCallback started=callback;
             handler.postDelayed(()->{
                 if(!scanning||callback!=started)return;
                 stopScan();
                 String summary="Устройств BLE найдено: "+found.size();
-                if(!bootloader&&!found.isEmpty()){
+                if(!found.isEmpty()){
                     // Discovery ending must not replace the status of the device check.
                     appendJournalLine(summary);
                 }else{
                     line(summary);
-                    if(bootloader&&found.isEmpty())line("Откройте BLE OTA на плате и нажмите «Найти загрузчик» ещё раз.");
+                    line("Откройте MeshCore или BLE OTA на плате и повторите поиск.");
                     saveJournal();
                 }
             },seconds*1000L);
         }catch(RuntimeException e){stopScan();line("Bluetooth: "+e.getMessage());saveJournal();}
     }
-    void recordBleTarget(BluetoothDevice device,String name){
+    void recordBleTarget(BluetoothDevice device,String name,String cachedName,BleDiscovery.Evidence evidence){
         for(int i=0;i<found.size();i++){
             BleTarget prior=found.get(i);
             if(prior.device.equals(device)){
-                // The service UUID and the model name can arrive in different scan results.
-                if(name!=null && prior.board==null && DfuBoard.fromAdvertisement(name)!=null){
-                    found.set(i,new BleTarget(device,name));
+                BleDiscovery.Evidence joined=prior.evidence.merge(evidence);
+                String advertised=name==null?prior.advertisedName:name;
+                String cached=cachedName==null?prior.cachedName:cachedName;
+                if(!prior.evidence.sameAs(joined)||!Objects.equals(advertised,prior.advertisedName)
+                        ||!Objects.equals(cached,prior.cachedName)){
+                    found.set(i,new BleTarget(device,advertised,cached,joined));
                     showBle();
                 }
                 return;
             }
         }
-        boolean firstUpdateTarget=mode()==2&&found.isEmpty();
-        found.add(new BleTarget(device,name==null?(mode()==3?"Nordic DFU":"MeshCore UART"):name));
+        found.add(new BleTarget(device,name,cachedName,evidence));
         showBle();
-        if(firstUpdateTarget){handler.removeCallbacks(autoCheck);autoCheck.run();}
     }
     void stopScan(){
         if(scanning&&scanner!=null&&callback!=null)try{scanner.stopScan(callback);}catch(RuntimeException ignored){}
@@ -758,18 +923,20 @@ public class MainActivity extends Activity {
         }
         if(req==42&&mode()>=2){for(String p:blePermissions())if(checkSelfPermission(p)!=PackageManager.PERMISSION_GRANTED){line("Для поиска требуется разрешение Bluetooth (на старых Android — местоположение).");return;}scanBle();}
     }
-    void ask(String op){
+    void ask(String op){ask(op,null);}
+
+    private void ask(String op,CatalogSelection selection){
         if(busy)return;
         boolean flashing=!(op.equals("info")||op.equals("catalog"));
         if(flashing&&(file==null||!FirmwareFormat.allowed(displayName,mode())))return;
         FirmwareFormat format=FirmwareFormat.fromName(displayName);
         if((op.equals("flash")||op.equals("reset"))&&format==FirmwareFormat.MCFD){
-            line("Для дельты нажмите «Обновить прошивку».");return;
+            line("Дельта подходит только для обновления работающей платы.");return;
         }
         boolean merged = flashing && EspInstall.isMergedName(displayName);
         boolean direct = flashing && EspInstall.isDirectName(displayName);
         if (direct && op.equals("update")) {
-            line("Для этого образа ESP выберите USB и нажмите «Прошить через USB».");
+            line("Для этого образа ESP выберите USB и откройте «Установка с нуля / восстановление».");
             return;
         }
         if (direct && !merged && op.equals("reset")) {
@@ -787,11 +954,19 @@ public class MainActivity extends Activity {
         if(mode()!=0){
             if(!(op.equals("info")||op.equals("update")||op.equals("catalog")))return;
             BleTarget target=selectedBleTarget();
-            BluetoothDevice ble=target==null?null:target.device;
+            BluetoothDevice ble=target==null||target.kind!=BleDiscovery.Kind.MESHCORE?null:target.device;
             String addr=host.getText().toString().trim();
             if(mode()==1&&addr.isEmpty()){host.setError("Укажите адрес платы");return;}
             if(mode()==2&&ble==null)return;
-            Runnable start=()->wireless(ble,addr,op);
+            Runnable start=()->{
+                BleTarget chosen=selectedBleTarget();
+                if(ble!=null&&(mode()!=2||chosen==null||chosen.kind!=BleDiscovery.Kind.MESHCORE
+                        ||!chosen.device.equals(ble))){
+                    line("Устройство или режим Bluetooth изменились. Проверьте выбранное устройство.");
+                    return;
+                }
+                wireless(ble,addr,op);
+            };
             if (!flashing) {
                 start.run();
                 return;
@@ -808,8 +983,16 @@ public class MainActivity extends Activity {
             String warning = inspectedImage.sizeWarning(detected);
             String message = displayName+"\n"+(ble==null?addr:ble.getAddress());
             if (!warning.isEmpty()) message += "\n\n" + warning;
-            new AlertDialog.Builder(this).setTitle("Обновить прошивку?").setMessage(message)
-                .setPositiveButton("Начать",(d,w)->start.run()).setNegativeButton("Отмена",null).show();
+            final Uri selected=file;
+            final String selectedEndpoint=endpoint();
+            final int selectedMode=mode();
+            new AlertDialog.Builder(this).setTitle("Обновить прошивку?").setMessage(writeWarning(message))
+                .setPositiveButton("Прошить",(d,w)->{
+                    if(!busy&&mode()==selectedMode&&Objects.equals(selectedEndpoint,endpoint())
+                            &&Objects.equals(selected,file)&&allowCatalogWrite(selection))start.run();
+                    else line("Устройство или файл сменились. Подтвердите обновление заново.");
+                })
+                .setNegativeButton("Отмена",null).show();
             return;
         }
         UsbDevice target=selectedUsbDevice();
@@ -819,11 +1002,12 @@ public class MainActivity extends Activity {
             return;
         }
         boolean reset = op.equals("reset");
+        final Uri selected=file;
         String message = displayName + "\n" + devices.getSelectedItem()
             + "\n\nСверьте модель платы и файл. Оставьте USB подключённым до окончания записи.";
         if (reset && format == FirmwareFormat.MCFW) {
             byte[] header = new byte[7];
-            try (InputStream input = getContentResolver().openInputStream(file)) {
+            try (InputStream input = getContentResolver().openInputStream(selected)) {
                 Ota.need(input != null, "Не удалось открыть .mcfw.");
                 new DataInputStream(input).readFully(header);
                 message += "\n\n" + EspInstall.factoryDescription(header);
@@ -831,31 +1015,46 @@ public class MainActivity extends Activity {
                 line(e.getMessage() == null ? "Не удалось прочитать заголовок .mcfw." : e.getMessage());
                 return;
             }
-            message += "\n\nВся флеш-память будет очищена. Ключ, настройки и данные будут удалены.";
         } else if (merged) {
             message += "\n\nПолный образ содержит загрузчик и таблицу разделов.";
-            message += reset ? " Вся флеш-память будет очищена перед записью."
-                : " Образ перезапишет данные в занимаемой области флеш-памяти.";
-        } else if (reset) {
-            message += "\n\nБудут удалены прежний ключ, настройки, каналы, контакты и сопряжения обеих ролей.";
+            if(!reset)message += " Образ перезапишет занимаемую область; сохранение данных не гарантируется.";
         }
-        String title = op.equals("flash") ? "Прошить через USB?"
-            : reset ? "Создать новую ноду со сбросом данных?" : "Обновить прошивку?";
-        new AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .setNegativeButton("Отмена", null).setPositiveButton("Начать", (d,w)->permission(target,op)).show();
+        if(reset){
+            message = (format==FirmwareFormat.MCFW||merged
+                ? "Вся флеш-память будет очищена."
+                : "Разделы с данными ноды будут очищены.")
+                +" Ключ ноды, настройки, каналы, контакты и сопряжения будут удалены.\n\n"+message;
+        }
+        String title = reset ? "Стереть данные ноды?" : op.equals("flash")
+            ? "Записать через загрузчик USB?" : "Обновить и сохранить настройки?";
+        AlertDialog confirm = new AlertDialog.Builder(this).setTitle(title).setMessage(writeWarning(message))
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton(reset?"Стереть и установить":"Прошить", (d,w)->{
+                if(sameUsbTarget(target,selected)&&allowCatalogWrite(selection))permission(target,op);
+            }).show();
+        if(reset)confirm.getButton(AlertDialog.BUTTON_POSITIVE)
+            .setTextColor(getColor(getResources().getIdentifier("danger","color",getPackageName())));
     }
     void askDfu(){
         BleTarget target=selectedBleTarget();
         DfuBoard board=selectedDfuBoard();
-        if(busy||!isUf2()||target==null||board==null||!dfuFirmwareIssue(board).isEmpty())return;
+        if(busy||!isUf2()||target==null||target.kind!=BleDiscovery.Kind.DFU
+                ||board==null||!dfuFirmwareIssue(board).isEmpty())return;
         stopScan();
-        String message=board.title+"\n"+target.label()+"\n\n"+displayName
+        String message=board.title+"\n"+target.label(null)+"\n\n"+displayName
             +"\n\nПроверьте модель и роль прошивки. Держите плату рядом с телефоном.";
         if(board==DfuBoard.PRO_MICRO){
             message+="\n\nИспользуйте однобанковый загрузчик. Двухбанковая запись может затронуть контакты.";
         }
+        final Uri selected=file;
         new AlertDialog.Builder(this).setTitle("Установить UF2 по Bluetooth?")
-            .setMessage(message).setPositiveButton("Начать",(d,w)->sendDfu(target.device))
+            .setMessage(writeWarning(message)).setPositiveButton("Прошить",(d,w)->{
+                BleTarget current=selectedBleTarget();
+                if(!busy&&mode()==3&&current!=null&&current.kind==BleDiscovery.Kind.DFU
+                        &&current.device.equals(target.device)&&selectedDfuBoard()==board&&Objects.equals(file,selected))
+                    sendDfu(current.device);
+                else line("Загрузчик или файл сменились. Подтвердите установку заново.");
+            })
             .setNegativeButton("Отмена",null).show();
     }
 
@@ -917,11 +1116,12 @@ public class MainActivity extends Activity {
         }
         String message=drive.info.summary()+"\n\n"+displayName
             +"\n\nСверьте модель платы и файл. Оставьте USB подключённым до окончания передачи.";
+        final Uri selected=file;
         new AlertDialog.Builder(this).setTitle("Прошить UF2 по USB?")
-            .setMessage(message).setNegativeButton("Отмена",null)
-            .setPositiveButton("Начать",(d,w)->{
-                if(uf2Drive==drive)sendUsbUf2(drive);
-                else line("Диск сменился. Снова выберите загрузчик.");
+            .setMessage(writeWarning(message)).setNegativeButton("Отмена",null)
+            .setPositiveButton("Прошить",(d,w)->{
+                if(!busy&&mode()==0&&uf2Drive==drive&&Objects.equals(file,selected))sendUsbUf2(drive);
+                else line("Диск или файл сменились. Подтвердите установку заново.");
             }).show();
     }
 
@@ -992,6 +1192,7 @@ public class MainActivity extends Activity {
     void wireless(BluetoothDevice dev,String address,String op){
         if (busy) return;
         boolean flashing=op.equals("update");
+        if(flashing)pendingVerification=null;
         final String targetEndpoint=dev==null?"tcp:"+address:"ble:"+dev.getAddress();
         if (op.equals("info")) {
             autoCheckedEndpoint = targetEndpoint;
@@ -1006,23 +1207,45 @@ public class MainActivity extends Activity {
         final FirmwareFormat format=FirmwareFormat.fromName(displayName);
         new Thread(()->{
             Ota.Device detected=null;
-            boolean installed=false;
+            OtaVerification.Expected expected=null;
+            OtaVerification.Probe verify=null;
             try{
                 byte[] image=flashing?readOtaFirmware(selected,format):null;
                 Ota.Port transport=dev==null?new TcpPort(address):BlePort.open(this,dev,false,this::line);
                 try(Closeable session=(Closeable)transport){
                     Ota ota=new Ota(transport,this::line);
                     if(flashing){
-                        ota.update(image,format==FirmwareFormat.MCFD,reportProgress(),true);
-                        installed=true;
+                        if(dev==null){
+                            TcpPort tcp=(TcpPort)transport;
+                            java.net.InetAddress ip=tcp.socket.getInetAddress();
+                            int port=tcp.socket.getPort();
+                            verify=deadline->{
+                                try(TcpPort probe=new TcpPort(ip,port,Ota.budget(deadline,3000))){
+                                    return observe(targetEndpoint,probe,deadline);
+                                }
+                            };
+                        }else{
+                            verify=deadline->{
+                                try(BlePort probe=BlePort.open(this,dev,false,message->{},deadline)){
+                                    return observe(targetEndpoint,probe,deadline);
+                                }
+                            };
+                        }
+                        expected=ota.transfer(image,format==FirmwareFormat.MCFD,reportProgress(),true);
                     }else detected=ota.info();
                 }
-            }catch(Exception e){line("Ошибка: "+e.getMessage());}
-            finally{finishOperation(targetEndpoint,detected,op.equals("catalog"),installed?selected:null);}
+            }catch(Exception e){
+                if(expected==null)line("Ошибка: "+e.getMessage());
+            }finally{
+                if(expected!=null)verifyOta(new PendingVerification(selected,expected,verify,targetEndpoint,""));
+                else finishOperation(targetEndpoint,detected,op.equals("catalog"),null);
+            }
         },"MeshCore-network").start();
     }
     void runOperation(UsbDevice target,String op){
         boolean flashing=!(op.equals("info")||op.equals("catalog"));
+        String targetEndpoint="usb:"+target.getDeviceName();
+        if(flashing)pendingVerification=null;
         final Uri selected=file;
         final FirmwareFormat format=FirmwareFormat.fromName(displayName);
         final boolean bootloader = op.equals("flash") || op.equals("reset");
@@ -1033,6 +1256,9 @@ public class MainActivity extends Activity {
             UsbDeviceConnection connection=null;
             Ota.Device detected=null;
             boolean installed=false;
+            OtaVerification.Expected expected=null;
+            OtaVerification.Probe verify=null;
+            final String serial=flashing&&!bootloader?usbSerial(target):"";
             try{
                 byte[] bytes=flashing?(merged?readFile(selected,16):readOtaFirmware(selected,format)):null;
                 UsbSerialDriver driver=UsbSerialProber.getDefaultProber().probeDevice(target);
@@ -1060,19 +1286,149 @@ public class MainActivity extends Activity {
                             try { device = session.info(); }
                             catch (java.net.SocketTimeoutException e) {
                                 throw new IOException("Плата не ответила на запрос MeshCore-RS. Для первой установки .mcfw "
-                                    + "выберите «Новая нода со сбросом».", e);
+                                    + "откройте «Установка с нуля / восстановление» и выберите установку со стиранием данных.", e);
                             }
                             installer.install(bytes, device, reset, progress);
                         }
                         installed=true;
                     }else if(flashing){
-                        session.update(bytes,format==FirmwareFormat.MCFD,reportProgress());
-                        installed=true;
+                        verify=deadline->observeUsb(target,serial,deadline);
+                        expected=session.transfer(bytes,format==FirmwareFormat.MCFD,reportProgress(),false);
                     }else detected=session.info();
                 }
-            }catch(Exception e){line("Ошибка: "+(e.getMessage()==null?e.toString():e.getMessage()));}
-            finally{if(connection!=null)connection.close();finishOperation("usb:"+target.getDeviceName(),detected,op.equals("catalog"),installed?selected:null);}
+            }catch(Exception e){
+                if(expected==null)line("Ошибка: "+(e.getMessage()==null?e.toString():e.getMessage()));
+            }finally{
+                try { if(connection!=null)connection.close(); }
+                finally {
+                    if(expected!=null)verifyOta(new PendingVerification(selected,expected,verify,targetEndpoint,serial));
+                    else finishOperation(targetEndpoint,detected,op.equals("catalog"),installed?selected:null);
+                }
+            }
         },"MeshCore-USB").start();
+    }
+    private static String usbSerial(UsbDevice device) {
+        try {
+            String serial=device.getSerialNumber();
+            return serial==null?"":serial;
+        }catch(SecurityException unavailable){return "";}
+    }
+
+    private OtaVerification.Observation observeUsb(UsbDevice original,String serial,long deadline)throws IOException{
+        UsbDevice target=null;
+        for(UsbDevice candidate:usb.getDeviceList().values()){
+            if(candidate.getVendorId()!=original.getVendorId()||candidate.getProductId()!=original.getProductId()
+                    ||isUsbDisk(candidate)||!usb.hasPermission(candidate))continue;
+            boolean match=serial.isEmpty()?original.getDeviceName().equals(candidate.getDeviceName()):
+                serial.equals(usbSerial(candidate));
+            if(!match)continue;
+            if(target!=null)throw new IOException("USB-плата не определена однозначно.");
+            target=candidate;
+        }
+        if(target==null)throw new IOException("Исходное USB-устройство недоступно.");
+        UsbSerialDriver driver=UsbSerialProber.getDefaultProber().probeDevice(target);
+        if(driver==null||driver.getPorts().isEmpty())throw new IOException("USB-порт платы недоступен.");
+        UsbDeviceConnection connection=usb.openDevice(target);
+        if(connection==null)throw new IOException("Не удалось открыть USB-порт платы.");
+        try(UsbSerialPort port=driver.getPorts().get(0)){
+            port.open(connection);
+            port.setParameters(115200,8,UsbSerialPort.STOPBITS_1,UsbSerialPort.PARITY_NONE);
+            port.setRTS(false);
+            port.setDTR(target.getVendorId()!=0x10c4);
+            Ota.Port wire=new Ota.Port(){
+                public void write(byte[] data)throws IOException{port.write(data,Ota.budget(deadline,1000));}
+                public int read(byte[] buffer,int ms)throws IOException{
+                    return port.read(buffer,Ota.budget(deadline,ms));
+                }
+            };
+            return observe("usb:"+target.getDeviceName(),wire,deadline);
+        }finally{connection.close();}
+    }
+
+    private OtaVerification.Observation observe(String endpoint,Ota.Port port,long deadline)throws IOException{
+        Ota ota=new Ota(port,message->{});
+        Ota.Device device=ota.info(deadline);
+        byte[] identity=null;
+        if(device.role==2){
+            try{identity=ota.companionIdentity(deadline);}
+            catch(IOException unsupported){/* Not every device exposes a companion key on the OTA link. */}
+        }
+        return new OtaVerification.Observation(endpoint,device,identity);
+    }
+
+    private boolean canRetryVerification(){
+        if(pendingVerification==null||mode()==3||usesUf2Drive())return false;
+        if(mode()!=0)return pendingVerification.endpoint.equals(endpoint());
+        UsbDevice target=selectedUsbDevice();
+        return target!=null&&usb.hasPermission(target)&&pendingVerification.endpoint.startsWith("usb:")
+            &&(pendingVerification.serial.isEmpty()?pendingVerification.endpoint.equals(endpoint()):
+                pendingVerification.serial.equals(usbSerial(target)));
+    }
+
+    private void retryVerification(PendingVerification retry){
+        if(busy||isDestroyed()||retry==null)return;
+        stopScan();
+        busy=true;controls();
+        startReport("Повторная проверка устройства…");
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        beginProgress("Переподключение и проверка сборки");
+        new Thread(()->verifyOta(retry),"OTA-check").start();
+    }
+
+    private void verifyOta(PendingVerification verification){
+        OtaVerification.Expected expected=verification.expected;
+        Uri selected=verification.file;
+        line("Проверяем сборку после перезагрузки…");
+        runOnUiThread(()->{
+            if(!isDestroyed()){
+                trackingProgress=true;
+                showProgress("Переподключение и проверка сборки",99);
+            }
+        });
+        OtaVerification.Result result=OtaVerification.await(expected,verification.probe,32000,1200);
+        runOnUiThread(()->{
+            if(isDestroyed())return;
+            boolean confirmed=result.state==OtaVerification.State.CONFIRMED;
+            if(result.actual!=null&&result.state!=OtaVerification.State.WRONG_TARGET){
+                checkedEndpoint=result.actual.endpoint;
+                checkedDevice=result.actual.device;
+            }else{
+                checkedDevice=null;
+            }
+            if(confirmed){
+                pendingVerification=null;
+                if(selected!=null&&selected.equals(file)){file=null;showFile();}
+                finishProgress("Обновлено до r"+expected.build);
+                line("Обновлено до r"+expected.build+". Плата запустила нужную прошивку.");
+                idle();
+                return;
+            }
+
+            trackingProgress=false;
+            clearProgress();
+            String message=verificationMessage(expected,result);
+            pendingVerification=verification;
+            line(message);
+            idle();
+            new AlertDialog.Builder(this).setTitle("Обновление не подтверждено")
+                .setMessage(message+"\n\nКнопка «Проверить снова» только читает сборку и не повторяет прошивку.")
+                .setNegativeButton("Закрыть",null)
+                .setPositiveButton("Проверить снова",(dialog,which)->retryVerification(verification)).show();
+        });
+    }
+
+    private static String verificationMessage(OtaVerification.Expected expected,OtaVerification.Result result){
+        if(result.state==OtaVerification.State.WRONG_TARGET)
+            return "После перезагрузки ответило другое устройство или другая роль. Проверьте подключение.";
+        if(result.state==OtaVerification.State.DIFFERENT_BUILD)
+            return "Плата запустила r"+(result.actual.device.build&0xffffffffL)+", ожидалась r"+expected.build
+                +". Новая сборка не подтверждена; возможен откат.";
+        if(!expected.signed||expected.build==0)
+            return "У файла нет номера сборки. Автоматически подтвердить результат нельзя.";
+        if(result.actual!=null && (result.actual.device.build&0xffffffffL)==expected.build)
+            return "Плата сообщила r"+expected.build+", но не удалось сверить образ или идентификатор устройства.";
+        return "Не удалось подтвердить запуск r"+expected.build
+            +". Если нужно, откройте Bluetooth на плате или проверьте USB/Wi-Fi и повторите проверку.";
     }
     byte[] readOtaFirmware(Uri selected,FirmwareFormat format)throws IOException{
         Ota.need(selected!=null&&format!=null&&format!=FirmwareFormat.UF2,"Выберите файл .mcfw, .mcfd или .bin.");
@@ -1119,22 +1475,185 @@ public class MainActivity extends Activity {
     }
     private FirmwareReleases.Source catalogSource=FirmwareReleases.Source.MESHCORE_RS;
 
+    private View deviceUpdateCard;
+    private TextView deviceUpdateSummary;
+    private Button deviceUpdateInstall,deviceUpdateArchive,devicePrepareOffline;
+    private DeviceFirmware catalogDevice;
+    private FirmwareReleases.Target catalogTarget;
+    private FirmwareReleases.Source deviceCatalogSource=FirmwareReleases.Source.MESHCORE_RS;
+    private FirmwareReleases.Catalog deviceCatalog=new FirmwareReleases.Catalog(Collections.emptyList(),false);
+
+    private static final class CatalogSelection {
+        final DeviceFirmware context;
+        final Uri file;
+        CatalogSelection(DeviceFirmware context,Uri file){this.context=context;this.file=file;}
+    }
+
+    private DeviceFirmware currentFirmware(){
+        if(mode()==3||usesUf2Drive())return null;
+        Ota.Device device=checkedDeviceForSelection();
+        String selected=endpoint();
+        if(device==null||selected==null||device.board<=0||
+                device.board>=FirmwareLibrary.MODELS.length||
+                (device.role!=FirmwareReleases.REPEATER&&device.role!=FirmwareReleases.COMPANION)||
+                device.build==0)return null;
+        return new DeviceFirmware(selected,mode(),device);
+    }
+
+    private boolean sameFirmware(DeviceFirmware context){
+        return context!=null&&!usesUf2Drive()&&context.matches(endpoint(),mode(),checkedDeviceForSelection());
+    }
+
+    private boolean allowCatalogWrite(CatalogSelection selection){
+        if(selection==null)return true;
+        if(!busy&&sameFirmware(selection.context)&&Objects.equals(selection.file,file))return true;
+        noticeFirmware("Плата или файл изменились. Проверьте устройство и выберите обновление заново.");
+        return false;
+    }
+
+    private void noticeFirmware(String message){
+        new AlertDialog.Builder(this).setTitle("Прошивка").setMessage(message)
+            .setPositiveButton("Закрыть",null).show();
+    }
+
+    private void renderDeviceCatalog(){
+        if(deviceUpdateCard==null)return;
+        DeviceFirmware current=currentFirmware();
+        devicePrepareOffline.setVisibility(current==null?View.GONE:View.VISIBLE);
+        devicePrepareOffline.setEnabled(!busy);
+        boolean valid=sameFirmware(catalogDevice);
+        deviceUpdateCard.setVisibility(valid?View.VISIBLE:View.GONE);
+        if(!valid)return;
+        FirmwareReleases.Asset stable=catalogDevice.stableRecommendation(deviceCatalog.assets);
+        String result=stable==null?(deviceCatalog.latestInstalled?
+            "Установлена последняя версия":missingFirmwareText(catalogDevice,false)):
+            (stable.format==FirmwareFormat.MCFD?"":catalogDevice.currentBuild()+" → r"+stable.build+" · ")+
+                ReleasePicker.details(stable)+"\n"+
+                (catalogDevice.device.version.isEmpty()?"":catalogDevice.device.version+" → ")+stable.tag+
+                "\nФайл проверится перед подтверждением.";
+        deviceUpdateSummary.setText(deviceCatalogSource.label+"\n"+catalogDevice.label()+"\n"+result);
+        deviceUpdateInstall.setVisibility(stable==null?View.GONE:View.VISIBLE);
+        deviceUpdateInstall.setEnabled(!busy);
+        deviceUpdateArchive.setEnabled(!busy);
+    }
+
+    private String missingFirmwareText(DeviceFirmware context,boolean offline){
+        if(context.mode==1&&context.device.roots==0)
+            return "Для Wi-Fi / TCP нужен доверенный ключ выпуска.";
+        String where=offline?"В офлайн-библиотеке":"В каталоге";
+        if(FirmwareReleases.usesInPlaceDelta(context.device.board,context.device.build&0xffffffffL))
+            return where+" нет подходящей дельты для "+context.currentBuild()+".";
+        return where+" нет подходящего обновления для "+context.currentBuild()+".";
+    }
+
+    private void showCatalogArchive(){
+        if(busy||!sameFirmware(catalogDevice))return;
+        DeviceFirmware context=catalogDevice;
+        new ReleasePicker(this,catalogTarget,deviceCatalog,deviceCatalogSource,asset->{
+            if(sameFirmware(context))downloadRelease(asset);
+            else noticeFirmware("Плата изменилась. Откройте каталог заново.");
+        }).show();
+    }
+
+    private void startSuggestedUpdate(){
+        if(busy||!sameFirmware(catalogDevice))return;
+        FirmwareReleases.Asset stable=catalogDevice.stableRecommendation(deviceCatalog.assets);
+        if(stable!=null)downloadForDevice(catalogDevice,stable,true);
+    }
+
+    private static final class ReadyForDevice {
+        final File file;
+        final Ota.Image image;
+        final String label;
+        ReadyForDevice(File file,Ota.Image image,String label){this.file=file;this.image=image;this.label=label;}
+    }
+
+    private ReadyForDevice validateForDevice(DeviceFirmware context,FirmwareFormat format,long build,long base,
+                                             File downloaded,String label)throws Exception{
+        byte[] bytes=readOtaFirmware(Uri.fromFile(downloaded),format);
+        return new ReadyForDevice(downloaded,context.checkPayload(format,build,base,bytes),label);
+    }
+
+    private void downloadForDevice(DeviceFirmware context,FirmwareReleases.Asset asset,boolean updateAfterDownload){
+        if(busy||asset.prerelease||!context.offers(asset)||!sameFirmware(context))return;
+        libraryWork("Загрузка подходящей прошивки…",true,"Прошивка проверена и сохранена",()->{
+            File downloaded=FirmwareLibrary.store(asset,firmwareDirectory(),reportProgress()).file;
+            return validateForDevice(context,asset.format,asset.build,asset.base,downloaded,
+                "r"+asset.build+" · "+ReleasePicker.details(asset));
+        },ready->{
+            if(!sameFirmware(context)){
+                noticeFirmware("Файл сохранён, но устройство изменилось. Обновление не запущено.");
+                return;
+            }
+            if(updateAfterDownload)selectReadyFirmware(context,ready,true);
+            else noticeFirmware("Проверено и сохранено офлайн для "+context.label()+":\n"+ready.label);
+        });
+    }
+
+    private void selectReadyFirmware(DeviceFirmware context,ReadyForDevice ready,boolean confirmUpdate){
+        if(busy||!sameFirmware(context)){
+            noticeFirmware("Плата изменилась. Сначала проверьте устройство.");
+            return;
+        }
+        file=Uri.fromFile(ready.file);
+        if(context.mode==1||context.mode==2){
+            inspectedFile=file;
+            inspectedImage=ready.image;
+            inspectionError="";
+        }
+        showFile();controls();
+        if(confirmUpdate)ask("update",new CatalogSelection(context,file));
+    }
+
+    private void prepareDeviceOffline(){
+        DeviceFirmware context=currentFirmware();
+        if(context==null||busy)return;
+        FirmwareReleases.Source source=sameFirmware(catalogDevice)?deviceCatalogSource:FirmwareReleases.Source.MESHCORE_RS;
+        libraryWork("Проверка офлайн-библиотеки для этой платы…",false,()->{
+            FirmwareLibrary.Saved saved=FirmwareLibrary.saved(firmwareDirectory(),context.mode,false,
+                context.device.board,context.device,source);
+            for(FirmwareLibrary.Entry entry:saved.files){
+                if(entry.prerelease||entry.exportOnly||entry.format==FirmwareFormat.UF2||!entry.issue.isEmpty())continue;
+                try{
+                    File checked=FirmwareLibrary.verify(entry,firmwareDirectory());
+                    return validateForDevice(context,entry.format,entry.build,entry.base,checked,entry.label());
+                }catch(Exception invalid){/* Corrupt or mismatched files cannot mark the node ready. */}
+            }
+            return null;
+        },ready->{
+            if(!sameFirmware(context))return;
+            AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Офлайн для этой платы")
+                .setNegativeButton("Закрыть",null);
+            String device=context.label()+" · "+context.currentBuild()+"\n\n";
+            if(ready!=null){
+                dialog.setMessage(device+"Подходящая прошивка проверена и сохранена. Интернет не нужен.\n"+ready.label)
+                    .setPositiveButton("Обновить из файла",(d,w)->selectReadyFirmware(context,ready,true));
+            }else{
+                dialog.setMessage(device+missingFirmwareText(context,true));
+                if(sameFirmware(catalogDevice)){
+                    FirmwareReleases.Asset stable=context.stableRecommendation(deviceCatalog.assets);
+                    if(stable!=null)dialog.setPositiveButton("Скачать один файл",(d,w)->downloadForDevice(context,stable,false));
+                }else if(context.mode!=1||context.device.roots>0){
+                    dialog.setPositiveButton("Найти в GitHub",(d,w)->{
+                        if(sameFirmware(context))chooseReleaseFrom(FirmwareReleases.Source.MESHCORE_RS);
+                    });
+                }
+            }
+            dialog.show();
+        });
+    }
+
+
     void chooseRelease(){
         if(busy)return;
         new AlertDialog.Builder(this).setTitle("Источник прошивок")
-            .setItems(new String[]{"MeshCore-RS · cm4ker/meshcore-rs","OMCASM · cm4ker/omcasm (UF2)"},
+            .setItems(FirmwareReleases.Source.labels(),
                 (dialog,index)->chooseReleaseFrom(FirmwareReleases.Source.values()[index]))
             .setNegativeButton("Отмена",null).show();
     }
 
     private void chooseReleaseFrom(FirmwareReleases.Source source){
         if(busy)return;
-        if(source==FirmwareReleases.Source.OMCASM&&mode()!=3&&!usesUf2Drive()){
-            new AlertDialog.Builder(this).setTitle("cm4ker/omcasm")
-                .setMessage("Для OMCASM используйте загрузчик nRF52 (UF2) по Bluetooth или USB-диск платы.")
-                .setPositiveButton("Закрыть",null).show();
-            return;
-        }
         catalogSource=source;
         if(usesUf2Drive()){selectUf2Drive(CATALOG_UF2);return;}
         if(mode()!=3){ask("catalog");return;}
@@ -1143,27 +1662,28 @@ public class MainActivity extends Activity {
     }
     void loadReleases(FirmwareReleases.Target target){
         FirmwareReleases.Source source=catalogSource;
+        DeviceFirmware requestedDevice=target.uf2?null:currentFirmware();
         String selectedEndpoint=endpoint();
         int diskGeneration=usbDiskGeneration;
         stopScan();busy=true;controls();line("Загрузка выпусков для "+target.model+"…");
         beginProgress("Загрузка списка выпусков");
         new Thread(()->{
             try{
-                List<FirmwareReleases.Asset> assets=FirmwareReleases.load(target,source);
+                FirmwareReleases.Catalog catalog=FirmwareReleases.load(target,source);
                 runOnUiThread(()->{
                     if(isDestroyed())return;
                     clearProgress();
                     idle();
                     boolean changed=target.uf2?mode()==0&&usbDiskGeneration!=diskGeneration:
                         !Objects.equals(selectedEndpoint,endpoint());
-                    if(changed){line("Устройство сменилось. Снова нажмите «Из GitHub».");return;}
-                    if(assets.isEmpty()&&source==FirmwareReleases.Source.OMCASM){
-                        new AlertDialog.Builder(this).setTitle(source.repo)
-                            .setMessage("В выпусках GitHub пока нет подходящего UF2 для "+target.model+".")
-                            .setPositiveButton("Закрыть",null).show();
+                    if(changed||(requestedDevice!=null&&!sameFirmware(requestedDevice))){
+                        noticeFirmware("Устройство сменилось. Снова нажмите «Из GitHub».");
                         return;
                     }
-                    new ReleasePicker(this,target,assets,source,this::downloadRelease).show();
+                    if(!target.uf2&&sameFirmware(requestedDevice)){
+                        catalogDevice=requestedDevice;catalogTarget=target;deviceCatalog=catalog;deviceCatalogSource=source;
+                        renderDeviceCatalog();
+                    }else new ReleasePicker(this,target,catalog,source,this::downloadRelease).show();
                 });
             }catch(Exception e){line("Каталог GitHub: "+e.getMessage());runOnUiThread(()->{if(!isDestroyed()){failProgress();idle();}});}
         },"Firmware-releases").start();
@@ -1173,9 +1693,7 @@ public class MainActivity extends Activity {
         beginProgress("Подключение к GitHub");
         new Thread(()->{
             try{
-                File downloaded=asset.source==FirmwareReleases.Source.OMCASM?
-                    FirmwareReleases.downloadOmcasm(asset,firmwareDirectory(),reportProgress()):
-                    FirmwareLibrary.store(asset,firmwareDirectory(),reportProgress()).file;
+                File downloaded=FirmwareLibrary.store(asset,firmwareDirectory(),reportProgress()).file;
                 runOnUiThread(()->{
                     if(isDestroyed())return;
                     file=Uri.fromFile(downloaded);showFile();
@@ -1191,6 +1709,11 @@ public class MainActivity extends Activity {
     private interface LibraryResult<T>{void accept(T result);}
 
     private <T> void libraryWork(String caption,boolean transfer,java.util.concurrent.Callable<T> task,LibraryResult<T> result){
+        libraryWork(caption,transfer,"Набор сохранён",task,result);
+    }
+
+    private <T> void libraryWork(String caption,boolean transfer,String success,
+                                 java.util.concurrent.Callable<T> task,LibraryResult<T> result){
         if(busy)return;
         stopScan();busy=true;controls();startReport(caption);
         if(transfer)beginProgress(caption);
@@ -1199,7 +1722,7 @@ public class MainActivity extends Activity {
                 T value=task.call();
                 runOnUiThread(()->{
                     if(isDestroyed())return;
-                    if(transfer)finishProgress("Набор сохранён");
+                    if(transfer)finishProgress(success);
                     idle();
                     result.accept(value);
                 });
@@ -1211,31 +1734,62 @@ public class MainActivity extends Activity {
     }
 
     void openLibrary(){
+        if(busy)return;
+        new AlertDialog.Builder(this).setTitle("Офлайн-библиотека")
+            .setItems(FirmwareReleases.Source.labels(),
+                (dialog,index)->openLibrary(FirmwareReleases.Source.values()[index]))
+            .setNegativeButton("Закрыть",null).show();
+    }
+
+    private int libraryLoaderBoard(){
+        DfuBoard model=mode()==3?selectedDfuBoard():
+            mode()==0&&uf2Drive!=null&&usesUf2Drive()?uf2Drive.info.board:null;
+        return model==null?0:Math.max(0,Arrays.asList(FirmwareReleases.BOARDS).indexOf(model.releaseName));
+    }
+
+    void openLibrary(FirmwareReleases.Source source){
         int mode=mode();
         boolean disk=mode==0&&uf2Drive!=null&&usesUf2Drive();
-        DfuBoard model=mode==3?selectedDfuBoard():disk?uf2Drive.info.board:null;
-        int board=model==null?0:Arrays.asList(FirmwareReleases.BOARDS).indexOf(model.releaseName);
+        int board=libraryLoaderBoard();
         Ota.Device device=mode!=3&&!disk&&Objects.equals(checkedEndpoint,endpoint())?checkedDevice:null;
         libraryWork("Чтение сохранённых прошивок…",false,
-            ()->FirmwareLibrary.saved(firmwareDirectory(),mode,disk,Math.max(0,board),device),
-            saved->FirmwareLibraryDialogs.showSaved(this,saved));
+            ()->FirmwareLibrary.saved(firmwareDirectory(),mode,disk,board,device,source),
+            saved->FirmwareLibraryDialogs.showSaved(this,saved,source));
     }
 
-    void loadLibraryVersions(){
-        libraryWork("Загрузка списка выпусков…",false,FirmwareLibrary::versions,
-            versions->FirmwareLibraryDialogs.showVersions(this,versions));
+    void loadLibraryVersions(FirmwareReleases.Source source){
+        libraryWork("Загрузка списка выпусков "+source.label+"…",false,()->FirmwareLibrary.versions(source),
+            versions->FirmwareLibraryDialogs.showVersions(this,versions,source));
     }
 
-    void downloadLibrary(List<FirmwareReleases.Asset> files){
+    void downloadLibrary(List<FirmwareReleases.Asset> files,FirmwareReleases.Source source){
         if(files.isEmpty())return;
         libraryWork("Загрузка офлайн-набора",true,
             ()->FirmwareLibrary.sync(files,firmwareDirectory(),reportProgress()),
-            downloaded->line("Скачано: "+downloaded+". Уже в библиотеке: "+(files.size()-downloaded)+"."));
+            downloaded->{
+                line("Скачано: "+downloaded+". Уже в библиотеке: "+(files.size()-downloaded)+".");
+                openLibrary(source);
+            });
     }
 
     void chooseSavedFirmware(FirmwareLibrary.Entry entry){
-        if(!entry.enabled)return;
+        if(!entry.enabled||busy)return;
+        if(entry.exportOnly){
+            pendingOfflineExport=entry;
+            busy=true;controls();
+            Intent output=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream");
+            output.addCategory(Intent.CATEGORY_OPENABLE);
+            output.putExtra(Intent.EXTRA_TITLE,entry.file.getName());
+            try{startActivityForResult(output,EXPORT_OFFLINE_FIRMWARE);}
+            catch(RuntimeException error){pendingOfflineExport=null;line("Не удалось открыть выбор места сохранения.");idle();}
+            return;
+        }
         libraryWork("Проверка сохранённого файла…",false,()->FirmwareLibrary.verify(entry,firmwareDirectory()),saved->{
+            if(entry.source==FirmwareReleases.Source.OMCASM&&entry.format==FirmwareFormat.UF2
+                &&!FirmwareLibrary.canUseOmcasmUf2(entry,mode(),libraryLoaderBoard())){
+                noticeFirmware("Загрузчик изменился. Откройте библиотеку заново, чтобы выбрать или экспортировать файл.");
+                return;
+            }
             file=Uri.fromFile(saved);showFile();controls();
             line("Выбрана сохранённая прошивка "+entry.file.getName()+".");
         });

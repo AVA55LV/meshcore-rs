@@ -43,11 +43,13 @@ final class FirmwareLibrary {
         final int board,role,size,imageSize,baseSize;
         final boolean prerelease;
         String issue="";
-        boolean enabled=true,recommended;
+        boolean enabled=true,recommended,exportOnly;
+        final FirmwareReleases.Source source;
 
         Entry(File file,JSONObject data)throws JSONException {
             this.file=file;
             format=FirmwareFormat.fromName(file.getName());
+            source=FirmwareReleases.Source.valueOf(data.optString("source",FirmwareReleases.Source.MESHCORE_RS.name()));
             tag=data.getString("tag");digest=data.getString("digest");baseHash=data.optString("base_hash");
             board=data.getInt("board");role=data.getInt("role");size=data.getInt("size");
             imageSize=data.optInt("image_size");baseSize=data.optInt("base_size");
@@ -62,7 +64,8 @@ final class FirmwareLibrary {
             String kind;
             if(format==FirmwareFormat.MCFD)kind="Дельта .mcfd · r"+base+" → "+version;
             else if(format==FirmwareFormat.MCFW)kind="Полная .mcfw · "+version;
-            else kind="UF2 · "+version;
+            else if(format==FirmwareFormat.BIN)kind="Полная .bin · "+version;
+            else kind="Полная UF2 · "+version;
             return prefix+kind+"\n"+MODELS[board]+" · "+FirmwareReleases.roleTitle(role);
         }
     }
@@ -79,11 +82,11 @@ final class FirmwareLibrary {
         Result(File file,boolean downloaded){this.file=file;this.downloaded=downloaded;}
     }
 
-    static List<Version> versions()throws Exception{
-        return parse(new String(FirmwareReleases.fetch(FirmwareReleases.API,FirmwareReleases.MAX_IMAGE),StandardCharsets.UTF_8));
+    static List<Version> versions(FirmwareReleases.Source source)throws Exception{
+        return parse(new String(FirmwareReleases.fetch(source.api(),FirmwareReleases.MAX_IMAGE),StandardCharsets.UTF_8),source);
     }
 
-    static List<Version> parse(String json)throws JSONException{
+    static List<Version> parse(String json,FirmwareReleases.Source source)throws JSONException{
         JSONArray releases=new JSONArray(json);
         List<Version> result=new ArrayList<>();
         for(int i=0;i<releases.length();i++){
@@ -94,8 +97,8 @@ final class FirmwareLibrary {
             JSONArray files=release.getJSONArray("assets");
             List<FirmwareReleases.Asset> assets=new ArrayList<>();
             for(int j=0;j<files.length();j++){
-                FirmwareReleases.Asset asset=FirmwareReleases.releaseAsset(files.getJSONObject(j),tag,prerelease);
-                if(asset!=null&&(asset.format==FirmwareFormat.UF2||asset.build!=0)&&FirmwareReleases.validAssetUrl(asset))
+                FirmwareReleases.Asset asset=FirmwareReleases.releaseAsset(files.getJSONObject(j),tag,prerelease,source);
+                if(asset!=null)
                     assets.add(asset);
             }
             if(!assets.isEmpty())result.add(new Version(tag,prerelease,assets));
@@ -109,20 +112,20 @@ final class FirmwareLibrary {
 
     static synchronized Result store(FirmwareReleases.Asset asset,File directory,Ota.Progress progress)throws Exception{
         Ota.need(FirmwareReleases.validAssetUrl(asset),"Неверный адрес файла выпуска.");
-        File folder=new File(new File(directory,"library"),"release-"+asset.tag);
+        File folder=new File(sourceFolder(directory,asset.source),"release-"+asset.tag);
         File file=new File(folder,asset.name);
         File metadata=new File(folder,asset.name+".json");
-        Entry saved=readEntry(metadata);
+        Entry saved=readEntry(metadata,asset.source);
         if(saved!=null&&saved.size==asset.size&&(asset.digest.isEmpty()||asset.digest.equalsIgnoreCase(saved.digest))){
             try{return new Result(verify(saved,directory),false);}
             catch(IOException ignored){/* Repair a file no longer matching its checksum. */}
         }
         byte[] bytes=FirmwareReleases.downloadBytes(asset,progress);
-        JSONObject record=record(asset.tag,asset.prerelease,asset.board,asset.role,asset.build,asset.base,asset.format,bytes);
+        JSONObject record=record(asset.tag,asset.prerelease,asset.board,asset.role,asset.build,asset.base,asset.format,bytes).put("source",asset.source.name());
         Ota.need(folder.isDirectory()||folder.mkdirs(),"Не удалось создать папку выпуска.");
         write(file,bytes);
         write(metadata,record.toString().getBytes(StandardCharsets.UTF_8));
-        Entry stored=readEntry(metadata);
+        Entry stored=readEntry(metadata,asset.source);
         Ota.need(stored!=null,"Не удалось сохранить прошивку в библиотеке.");
         return new Result(verify(stored,directory),true);
     }
@@ -151,15 +154,26 @@ final class FirmwareLibrary {
     }
 
     static Saved saved(File directory,int mode,boolean uf2Only,int board,Ota.Device device)throws Exception{
+        return saved(directory,mode,uf2Only,board,device,FirmwareReleases.Source.MESHCORE_RS);
+    }
+
+    static Saved saved(File directory,int mode,boolean uf2Only,int board,Ota.Device device,
+                       FirmwareReleases.Source source)throws Exception{
         FirmwareReleases.Target target=device!=null&&device.board>0&&device.board<FirmwareReleases.BOARDS.length&&
             (device.role==FirmwareReleases.REPEATER||device.role==FirmwareReleases.COMPANION)?
             FirmwareReleases.Target.ota(device):null;
         int selectedBoard=target==null?board:device.board;
         Set<String> all=new HashSet<>();
         Map<String,Entry> selected=new LinkedHashMap<>();
-        for(Entry item:entries(directory)){
+        for(Entry item:entries(directory,source)){
             String key=item.key();
             all.add(key);
+            if(source==FirmwareReleases.Source.OMCASM&&(item.format==FirmwareFormat.BIN||
+                item.format==FirmwareFormat.UF2&&!canUseOmcasmUf2(item,mode,board))){
+                item.exportOnly=true;
+                selected.putIfAbsent(key,item);
+                continue;
+            }
             if(!item.format.supportsMode(mode)||(uf2Only&&item.format!=FirmwareFormat.UF2)||
                     (selectedBoard!=0&&item.board!=selectedBoard)||(target!=null&&item.format!=FirmwareFormat.UF2&&item.role!=target.role))
                 continue;
@@ -173,10 +187,15 @@ final class FirmwareLibrary {
         Collections.sort(files,FirmwareLibrary::compareEntries);
         if(target!=null){
             for(Entry entry:files){
-                if(entry.issue.isEmpty()&&entry.format!=FirmwareFormat.UF2){entry.recommended=true;break;}
+                if(!entry.prerelease&&!entry.exportOnly&&entry.issue.isEmpty()&&entry.format!=FirmwareFormat.UF2){entry.recommended=true;break;}
             }
         }
         return new Saved(files,all.size());
+    }
+
+    static boolean canUseOmcasmUf2(Entry entry,int mode,int loaderBoard){
+        return (mode==0||mode==3)&&entry.board==loaderBoard
+            &&DfuBoard.fromFirmwareName(entry.file.getName())!=null;
     }
 
     private static int compareEntries(Entry first,Entry second){
@@ -205,21 +224,29 @@ final class FirmwareLibrary {
         Ota.need(file.getPath().startsWith(directory.getCanonicalPath()+File.separator)&&
                 file.isFile()&&file.length()==entry.size&&entry.size>0&&entry.size<=FirmwareReleases.MAX_IMAGE,
             "Сохранённый файл повреждён или удалён. Скачайте его заново.");
-        Ota.need(entry.digest.equals("sha256:"+FirmwareReleases.hex(Ota.digest(read(file,FirmwareReleases.MAX_IMAGE)))),
+        byte[] bytes=read(file,FirmwareReleases.MAX_IMAGE);
+        Ota.need(entry.digest.equals("sha256:"+FirmwareReleases.hex(Ota.digest(bytes))),
             "Сохранённый файл повреждён. Скачайте его заново.");
+        if(entry.source==FirmwareReleases.Source.OMCASM)
+            FirmwareReleases.validateDownload(entry.source,entry.format,entry.board,entry.role,entry.build,bytes);
         return file;
     }
 
-    private static List<Entry> entries(File directory){
+    static File sourceFolder(File directory,FirmwareReleases.Source source){
+        return new File(directory,source==FirmwareReleases.Source.OMCASM?"library-omcasm":"library");
+    }
+
+    private static List<Entry> entries(File directory,FirmwareReleases.Source source){
         List<Entry> found=new ArrayList<>();
-        for(File folder:children(new File(directory,"library"))){
+        for(File folder:children(sourceFolder(directory,source))){
             if(!folder.isDirectory()||!folder.getName().startsWith("release-"))continue;
             for(File metadata:children(folder)){
                 if(!metadata.getName().endsWith(".json"))continue;
-                Entry entry=readEntry(metadata);
+                Entry entry=readEntry(metadata,source);
                 if(entry!=null)found.add(entry);
             }
         }
+        if(source==FirmwareReleases.Source.OMCASM)return found;
         for(File folder:children(directory)){
             if(!folder.isDirectory()||!folder.getName().matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))continue;
             for(File file:children(folder)){
@@ -248,21 +275,20 @@ final class FirmwareLibrary {
         return new Entry(file,record(build==0?"Ранее скачано":"r"+build,false,board,role,build,base,format,data));
     }
 
-    private static Entry readEntry(File metadata){
+    static Entry readEntry(File metadata,FirmwareReleases.Source source){
         try{
             if(!metadata.isFile()||metadata.length()>8192)return null;
             String leaf=metadata.getName();
             File file=new File(metadata.getParentFile(),leaf.substring(0,leaf.length()-5));
-            int board=FirmwareReleases.fileBoard(file.getName());
-            if(board==0||!file.isFile())return null;
+            if(!file.isFile())return null;
             JSONObject data=new JSONObject(new String(read(metadata,8192),StandardCharsets.UTF_8));
             Entry entry=new Entry(file,data);
             if(entry.size<=0||entry.size>FirmwareReleases.MAX_IMAGE||file.length()!=entry.size||
-                !entry.digest.matches("sha256:[0-9a-f]{64}")||entry.board!=board||
-                entry.role!=FirmwareReleases.fileRole(file.getName(),FirmwareReleases.BOARDS[board])||
-                entry.format==null||entry.format==FirmwareFormat.BIN)return null;
+                !entry.digest.matches("sha256:[0-9a-f]{64}")||entry.source!=source||
+                entry.format==FirmwareFormat.MCFD&&entry.base!=FirmwareReleases.buildNumber(FirmwareReleases.DELTA_BASE,file.getName())||
+                !FirmwareReleases.assetNameMatches(source,file.getName(),entry.board,entry.role,entry.format))return null;
             return entry;
-        }catch(IOException|JSONException ignored){return null;}
+        }catch(IOException|JSONException|IllegalArgumentException ignored){return null;}
     }
 
     private static JSONObject record(String tag,boolean prerelease,int board,int role,long build,long base,
@@ -270,7 +296,7 @@ final class FirmwareLibrary {
         JSONObject record=new JSONObject().put("tag",tag).put("prerelease",prerelease).put("board",board)
             .put("role",role).put("build",build).put("base",base).put("size",data.length)
             .put("digest","sha256:"+FirmwareReleases.hex(Ota.digest(data)));
-        if(format!=FirmwareFormat.UF2)record.put("image_size",Ota.i32(data,12));
+        if(format==FirmwareFormat.MCFW||format==FirmwareFormat.MCFD)record.put("image_size",Ota.i32(data,12));
         if(format==FirmwareFormat.MCFD){
             int offset=FirmwareReleases.envelopeEnd(data);
             record.put("base_size",Ota.i32(data,offset)).put("base_hash",

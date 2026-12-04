@@ -7,10 +7,11 @@ on:
       - "tools/android-flasher/assets/esp-factory/**"
       - ".github/workflows/desktop-flasher.yml"
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 env:
-  OTA_APP_VERSION: "1.3.4"
+  OTA_APP_VERSION: "1.4.0"
 defaults:
   run:
     working-directory: tools/desktop-flasher

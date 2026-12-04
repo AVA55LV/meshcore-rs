@@ -3,7 +3,6 @@ package ru.ommesh.otg;
 import android.app.AlertDialog;
 import android.view.View;
 import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -13,10 +12,11 @@ import android.widget.TextView;
 import java.util.*;
 
 final class FirmwareLibraryDialogs {
-    static void showSaved(MainActivity app,FirmwareLibrary.Saved data){
+    static void showSaved(MainActivity app,FirmwareLibrary.Saved data,FirmwareReleases.Source source){
+        String project=source.label;
         AlertDialog.Builder builder=new AlertDialog.Builder(app)
-            .setTitle("Офлайн-библиотека · "+data.total)
-            .setNeutralButton("Скачать набор…",(dialog,button)->app.loadLibraryVersions())
+            .setTitle(project+" · офлайн · "+data.total)
+            .setNeutralButton("Скачать набор…",(dialog,button)->app.loadLibraryVersions(source))
             .setNegativeButton("Закрыть",null);
         List<FirmwareLibrary.Entry> files=data.files;
         if(files.isEmpty()){
@@ -34,7 +34,7 @@ final class FirmwareLibraryDialogs {
         onlyDelta.setText("Только дельты .mcfd ("+deltas.size()+")");
         onlyDelta.setEnabled(!deltas.isEmpty());
         onlyDelta.setPadding(app.dp(16),0,app.dp(16),0);
-        content.addView(onlyDelta);
+        if(!deltas.isEmpty())content.addView(onlyDelta);
         ListView list=new ListView(app);
         list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
         int height=Math.min(app.dp(345),app.getResources().getDisplayMetrics().heightPixels/2);
@@ -43,37 +43,41 @@ final class FirmwareLibraryDialogs {
         FirmwareLibrary.Entry[] selected={files.get(0)};
         AlertDialog dialog=builder.setView(content).setPositiveButton("Выбрать",(window,button)->
             app.chooseSavedFirmware(selected[0])).show();
+        NotoText.apply(dialog.getWindow().getDecorView());
         Button use=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         list.setOnItemClickListener((parent,view,position,id)->{
             List<FirmwareLibrary.Entry> shown=onlyDelta.isChecked()?deltas:files;
             selected[0]=shown.get(position);
             use.setEnabled(selected[0].enabled);
+            use.setText(selected[0].exportOnly?"Экспортировать":"Выбрать");
         });
         Runnable refresh=()->{
             List<FirmwareLibrary.Entry> shown=onlyDelta.isChecked()?deltas:files;
             List<String> labels=new ArrayList<>();
             for(FirmwareLibrary.Entry entry:shown){
                 String label=entry.label();
-                if(!entry.issue.isEmpty())label+="\n"+(entry.enabled?"Только через USB-загрузчик · ":"")+entry.issue;
+                if(!entry.issue.isEmpty())label+="\n"+(entry.enabled&&!entry.exportOnly?"Только через USB-загрузчик · ":"")+entry.issue;
                 labels.add(label);
             }
             int index=Math.max(0,shown.indexOf(selected[0]));
             selected[0]=shown.get(index);
             list.clearChoices();
-            list.setAdapter(new ArrayAdapter<>(app,android.R.layout.simple_list_item_single_choice,labels));
+            list.setAdapter(NotoText.adapter(app,android.R.layout.simple_list_item_single_choice,labels));
             list.setItemChecked(index,true);
             list.setSelection(index);
             use.setEnabled(selected[0].enabled);
+            use.setText(selected[0].exportOnly?"Экспортировать":"Выбрать");
         };
         onlyDelta.setOnCheckedChangeListener((button,checked)->refresh.run());
         refresh.run();
     }
 
-    static void showVersions(MainActivity app,List<FirmwareLibrary.Version> versions){
+    static void showVersions(MainActivity app,List<FirmwareLibrary.Version> versions,FirmwareReleases.Source source){
+        String project=source.label;
         if(versions.isEmpty()){
-            new AlertDialog.Builder(app).setTitle("Скачать набор")
+            new AlertDialog.Builder(app).setTitle(project+" · скачать набор")
                 .setMessage("В выпусках GitHub нет файлов для офлайн-набора.")
-                .setPositiveButton("Закрыть",null).show();
+                .setNegativeButton("Назад",(dialog,button)->app.openLibrary(source)).show();
             return;
         }
         LinearLayout content=new LinearLayout(app);
@@ -90,13 +94,14 @@ final class FirmwareLibraryDialogs {
         summary.setPadding(0,app.dp(10),0,app.dp(6));
         content.addView(summary);
         AlertDialog dialog=new AlertDialog.Builder(app)
-            .setTitle("Скачать набор")
+            .setTitle(project+" · скачать набор")
             .setView(content)
-            .setNegativeButton("Назад",(window,button)->app.openLibrary())
+            .setNegativeButton("Назад",(window,button)->app.openLibrary(source))
             .setPositiveButton("Скачать",(window,button)->{
                 FirmwareLibrary.Version selected=versions.get(release.getSelectedItemPosition());
-                app.downloadLibrary(selected.select(model.getSelectedItemPosition(),roles[role.getSelectedItemPosition()]));
+                app.downloadLibrary(selected.select(model.getSelectedItemPosition(),roles[role.getSelectedItemPosition()]),source);
             }).show();
+        NotoText.apply(dialog.getWindow().getDecorView());
         Button download=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         Runnable update=()->{
             int versionIndex=release.getSelectedItemPosition(), boardIndex=model.getSelectedItemPosition(), roleIndex=role.getSelectedItemPosition();

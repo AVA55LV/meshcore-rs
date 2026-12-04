@@ -19,10 +19,9 @@ OMCASM = "cm4ker/omcasm"
 SOURCES = (MESHCORE_RS, OMCASM)
 API_ROOT = "https://api.github.com/repos/"
 API = API_ROOT + MESHCORE_RS + "/releases?per_page=20"
-DOWNLOAD_PREFIX = f"/{MESHCORE_RS}/releases/download/"
+SOURCE_LABELS = {MESHCORE_RS: "MeshCore-RS", OMCASM: "OMCASM"}
 RELEASE_TAG = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?")
 OMCASM_UF2_BOARDS = {4: "t-echo", 5: "promicro", 7: "t114", 9: "t096"}
-OMCASM_UF2_MODE = "Для OMCASM используйте загрузчик nRF52 (UF2) по Bluetooth или USB-диск платы."
 MAX_SIZE = 8 * 1024 * 1024
 MAX_ENVELOPE = 54 + 31 + 8 * 96
 UF2_BOARDS = {4, 5, 7, 9}
@@ -170,16 +169,16 @@ def update_issue(device, asset):
     return ""
 
 
-def parse(releases, device):
+def parse(releases, device, source=MESHCORE_RS):
     board, role = device["board"], device["role"]
     if board not in BOARDS or role not in ROLES:
         raise ValueError("Плата не сообщила поддерживаемую модель или роль прошивки.")
     prefix = f"{BOARDS[board]}-{ROLES[role]}"
     assets = []
     for release in releases:
-        if release.get("draft"):
-            continue
         tag = release["tag_name"]
+        if release.get("draft") or not RELEASE_TAG.fullmatch(tag):
+            continue
         for metadata in release["assets"]:
             name = metadata["name"]
             extension = Path(name).suffix.casefold()
@@ -188,7 +187,7 @@ def parse(releases, device):
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}", name) or not 0 < size <= MAX_SIZE:
                 continue
             if device.get("uf2"):
-                if name != prefix + ".uf2":
+                if name != prefix + ".uf2" and not (source == OMCASM and name == omcasm_uf2_name(board, role)):
                     continue
             elif not name.startswith((prefix + "-", prefix + ".")) or not (
                 extension == ".mcfw" or (extension == ".mcfd" and base and base == device["build"])
@@ -196,7 +195,11 @@ def parse(releases, device):
                 continue
             asset = dict(name=name, url=metadata["browser_download_url"], digest=metadata.get("digest") or "",
                          tag=tag, size=size, build=build_number(BUILD_NUMBER, tag), board=board, role=role,
-                         base=base, prerelease=bool(release.get("prerelease")), format=extension)
+                         base=base, prerelease=bool(release.get("prerelease")), format=extension, source=source)
+            try:
+                asset_url(asset)
+            except ValueError:
+                continue
             asset["issue"] = update_issue(device, asset)
             assets.append(asset)
     assets.sort(key=lambda asset: (-asset["build"], asset["format"] != ".mcfd"))
@@ -213,32 +216,7 @@ def omcasm_uf2_name(board, role):
 
 
 def parse_omcasm(releases, device):
-    message = ("У cm4ker/omcasm пока нет опубликованных выпусков GitHub." if not releases else
-               "В выпусках cm4ker/omcasm нет подходящего UF2 для этой платы и роли.")
-    assets = []
-    board, role = device["board"], device["role"]
-    expected = omcasm_uf2_name(board, role) if device.get("uf2") else None
-    for release in releases if expected else ():
-        tag = release["tag_name"]
-        if release.get("draft") or not RELEASE_TAG.fullmatch(tag):
-            continue
-        for metadata in release["assets"]:
-            if metadata["name"] != expected or not 0 < metadata["size"] <= MAX_SIZE:
-                continue
-            asset = dict(name=expected, url=metadata["browser_download_url"], digest=metadata.get("digest") or "",
-                         tag=tag, size=metadata["size"], build=build_number(BUILD_NUMBER, tag), board=board,
-                         role=role, base=0, prerelease=bool(release.get("prerelease")), format=".uf2",
-                         issue="", source=OMCASM)
-            try:
-                asset_url(asset)
-            except ValueError:
-                continue
-            assets.append(asset)
-    assets.sort(key=lambda asset: (asset["prerelease"], -asset["build"]))
-    if not device.get("uf2"):
-        message = OMCASM_UF2_MODE
-    return dict(device=device, assets=assets, recommended=0 if assets else None, source=OMCASM,
-                message="" if assets else message)
+    return dict(parse(releases, device, OMCASM), source=OMCASM)
 
 
 def catalog(device, source=MESHCORE_RS):
@@ -246,30 +224,27 @@ def catalog(device, source=MESHCORE_RS):
         raise ValueError("Плата не сообщила поддерживаемую модель или роль прошивки.")
     if source not in SOURCES:
         raise ValueError("Неизвестный источник прошивок.")
-    if source == OMCASM:
-        return parse_omcasm(json.loads(fetch(API_ROOT + source + "/releases?per_page=20")), device)
-    return dict(parse(json.loads(fetch(API)), device), source=source)
+    url = API if source == MESHCORE_RS else API_ROOT + source + "/releases?per_page=20"
+    return dict(parse(json.loads(fetch(url)), device, source), source=source)
 
 
 def asset_url(asset):
-    name, board, role = asset["name"], asset["board"], asset["role"]
-    url = urlsplit(asset["url"])
+    name, board, role, tag = asset["name"], asset["board"], asset["role"], asset["tag"]
     source = asset.get("source", MESHCORE_RS)
-    if source == OMCASM:
-        tag = asset["tag"]
-        if (not RELEASE_TAG.fullmatch(tag) or name != omcasm_uf2_name(board, role) or asset["format"] != ".uf2"
-                or asset["url"] != f"https://github.com/{OMCASM}/releases/download/{tag}/{name}"):
-            raise ValueError("Неверный файл или адрес выпуска omcasm.")
-        return asset["url"]
-    if source != MESHCORE_RS:
+    if source not in SOURCES:
         raise ValueError("Неизвестный источник прошивок.")
     prefix = f"{BOARDS.get(board, '')}-{ROLES.get(role, '')}"
-    if (board not in BOARDS or role not in ROLES or not name.startswith((prefix + "-", prefix + ".")) or
-            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}", name) or url.scheme != "https" or
-            url.netloc != "github.com" or url.query or url.fragment or
-            not url.path.startswith(DOWNLOAD_PREFIX) or url.path.rsplit("/", 1)[-1] != name or
-            len(url.path[len(DOWNLOAD_PREFIX):].split("/")) != 2 or ".." in url.path.split("/")):
-        raise ValueError("Неверный адрес файла выпуска.")
+    extension = Path(name).suffix.casefold()
+    if extension == ".uf2":
+        name_matches = board in UF2_BOARDS and (name == prefix + ".uf2" or (
+            source == OMCASM and name == omcasm_uf2_name(board, role)))
+    else:
+        name_matches = name.startswith((prefix + "-", prefix + ".")) and (
+            extension == ".mcfw" or extension == ".mcfd" and bool(build_number(DELTA_BASE, name)))
+    if (board not in BOARDS or role not in ROLES or not name_matches or asset["format"] != extension or
+            not RELEASE_TAG.fullmatch(tag) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}", name) or
+            asset["url"] != f"https://github.com/{source}/releases/download/{tag}/{name}"):
+        raise ValueError("Неверный файл или адрес выпуска.")
     return asset["url"]
 
 

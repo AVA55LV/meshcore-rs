@@ -6,6 +6,7 @@ on:
       - "tools/android-flasher/**"
       - ".github/workflows/android-apk.yml"
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 
@@ -42,6 +43,12 @@ jobs:
           test "$(git -C "$deps/serial" rev-parse HEAD)" = e1018ab31c118b7d2e15fc7c2e9c5b19f33eb1f1
           curl -fsSL --retry 3 https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.9.1/annotation-jvm-1.9.1.jar -o "$deps/annotation.jar"
           (cd "$deps"; echo '1e343917ebf27ba96fe4dc52b1cad7fd32b738fbc6355bb6cd5b3b305d7212d0  annotation.jar' | sha256sum -c -)
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$deps/json.jar"
+          (cd "$deps"; echo '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  json.jar' | sha256sum -c -)
+      - name: Test release, OTA and Bluetooth logic
+        run: |
+          deps="$RUNNER_TEMP/ota-deps"
+          bash tools/android-flasher/test/run-host-tests.sh "$deps/serial" "$deps/annotation.jar" "$deps/json.jar"
       - name: Build unsigned APK
         run: |
           deps="$RUNNER_TEMP/ota-deps"

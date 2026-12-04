@@ -450,10 +450,7 @@ async def main(argv=None, *, progress=None):
             ap.error("--download-release requires --download-dir")
         try:
             asset = json.loads(base64.b64decode(args.download_release, validate=True))
-            if asset.get("source") == firmware_catalog.OMCASM:
-                path = await asyncio.to_thread(firmware_catalog.download, asset, args.download_dir, progress=progress)
-            else:
-                path, _ = await asyncio.to_thread(firmware_library.store, asset, args.download_dir, progress=progress)
+            path, _ = await asyncio.to_thread(firmware_library.store, asset, args.download_dir, progress=progress)
         except (OSError, TypeError, ValueError, KeyError) as exc:
             sys.exit(str(exc))
         print(json.dumps({"path": str(path)}, ensure_ascii=False))
