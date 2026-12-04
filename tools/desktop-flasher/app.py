@@ -8,6 +8,7 @@ import queue
 import re
 import sys
 import threading
+import time
 import tkinter as tk
 from argparse import Namespace
 from tkinter import filedialog, font, messagebox, ttk
@@ -20,12 +21,13 @@ import nrf_flash
 import operation_log
 import ota_app
 import usb_flash
-from ble_scan import BluetoothScanUnavailable, discover_ble
+from desktop_connections import scan_bluetooth
+from desktop_fonts import register_noto
 from meshcore_ota import is_direct_esp_file, is_merged_esp_file
 
 
 USB = "USB"
-BLE = "Обновление по Bluetooth"
+BLE = "Bluetooth"
 TCP = "Wi-Fi / TCP"
 DFU = "Загрузчик nRF52 (UF2)"
 BOARD_NAMES = {"Heltec T096": "heltec-t096", "Heltec T114": "heltec-t114",
@@ -33,29 +35,29 @@ BOARD_NAMES = {"Heltec T096": "heltec-t096", "Heltec T114": "heltec-t114",
 ROLE_NAMES = {"Компаньон": "companion", "Репитер": "repeater"}
 HINTS = {
     USB: "Подключите плату кабелем с передачей данных.",
-    BLE: "Откройте окно подключения на плате и запустите поиск.",
+    BLE: "Найдите работающую плату или её загрузчик nRF52 в одном списке.",
     TCP: "Введите адрес платы в вашей Wi-Fi-сети. Порт по умолчанию 5000.",
     DFU: "Откройте BLE OTA на плате. Если модель не определилась, выберите её вручную.",
 }
 HELP = {
     USB: "Подключите плату кабелем с передачей данных. Выберите порт и нажмите «Проверить устройство».\n\n"
-         "Для обновления выберите .mcfw, .mcfd или .bin для вашей платы. Кнопка «Из GitHub» подберёт подходящий выпуск.\n\n"
+         "Для обновления выберите .mcfw, .mcfd или .bin для вашей платы. Кнопка «Из GitHub» открывает каталог MeshCore-RS или OMCASM.\n\n"
          "Для .uf2 переведите плату в режим USB-загрузчика и через «Диск UF2…» выберите корень её диска. "
          "Выберите файл и нажмите «Прошить UF2 по USB».\n\n"
-         "На поддерживаемых ESP можно прошить .mcfw или .bin через загрузчик. Действие «Новая нода со сбросом…» "
+         "На поддерживаемых ESP можно прошить .mcfw или .bin через загрузчик. В меню «Установка с нуля / восстановление» действие со стиранием "
          "также удаляет ключ, настройки, контакты и каналы.\n\n"
-         "Чтобы впервые установить MeshCore-RS, выберите .mcfw для своей модели и нажмите «Новая нода со сбросом…». "
+         "Чтобы впервые установить MeshCore-RS, выберите .mcfw для своей модели и откройте «Установка с нуля / восстановление» и выберите установку со стиранием. "
          "После подтверждения программа очистит память, запишет загрузчик и установит прошивку.\n\n"
          "Для установки с нуля на ESP32-S3 или ESP32-C6 выберите полный *-merged.bin для своей модели. "
-         "«Прошить через USB» запишет полный образ. «Новая нода со сбросом…» сначала очистит всю флеш-память.\n\n"
-         "Обычный .bin Heltec V3 с flasher.meshcore.io можно записать через «Прошить через USB» на плату со штатной разметкой MeshCore.",
+         "Восстановление без полного стирания запишет образ в занимаемую им область. Установка со стиранием сначала очистит всю флеш-память.\n\n"
+         "Обычный .bin Heltec V3 с flasher.meshcore.io можно записать через восстановление на плату со штатной разметкой MeshCore.",
     BLE: "Включите Bluetooth и откройте на плате окно подключения. Для репитера MeshCore-RS используйте команду "
-         "fw ble. Нажмите «Найти устройства» и выберите плату. Подтвердите сопряжение в системе.\n\n"
+         "fw ble. Нажмите «Найти Bluetooth-устройства» и выберите плату. Подтвердите сопряжение в системе.\n\n"
          "Нажмите «Проверить устройство». Выберите файл для своей модели и роли или нажмите «Из GitHub». "
-         "Файл .bin подходит, когда плата принимает полный неподписанный образ. Для .uf2 выберите «Загрузчик nRF52 (UF2)».",
+         "Файл .bin подходит, когда плата принимает полный неподписанный образ. Для .uf2 переведите плату в BLE OTA и выберите загрузчик nRF52 в том же списке.",
     TCP: "Подключите компьютер и плату к одной сети. Введите адрес платы с портом, например 192.168.1.50:5000.\n\n"
          "Нажмите «Проверить устройство». Выберите подписанный .mcfw или .mcfd для своей платы либо воспользуйтесь каталогом GitHub.",
-    DFU: "Откройте BLE OTA на плате и нажмите «Найти устройства». Выберите загрузчик и проверьте модель. "
+    DFU: "Откройте BLE OTA на плате и нажмите «Найти Bluetooth-устройства». Выберите загрузчик nRF52 и проверьте модель. "
          "Если она не распознана, укажите её вручную.\n\n"
          "Выберите файл .uf2 для этой платы или укажите роль и нажмите «Из GitHub». Сверьте модель и имя файла перед запуском. "
          "«Сохранить DFU ZIP» упаковывает выбранный UF2 в архив для отдельного DFU-прошивальщика.",
@@ -82,6 +84,8 @@ class Appearance:
         self.style = ttk.Style(root)
         self.style.theme_use("clam")
         base = font.nametofont("TkDefaultFont", root=root)
+        if "Noto Sans" in font.families(root):
+            base.configure(family="Noto Sans")
         self.strong = base.copy()
         self.strong.configure(weight="bold")
         self.section = self.strong.copy()
@@ -195,6 +199,13 @@ class Flasher:
         self.labels = {}
         self.ble = {}
         self.dfu = {}
+        self.bt_scan_id = 0
+        self.bt_scan_active = False
+        self.bt_stop_event = None
+        self.bt_scan_deadline = 0.0
+        self.bt_resume = False
+        self.bt_launch_after_scan = None
+        self.bt_devices = {}
         self.disk = None
         self.checked = None
         self.auto_checked = None
@@ -240,10 +251,15 @@ class Flasher:
 
         connection = self.connection
         ttk.Label(connection, text="Подключение", style="Section.TLabel").grid(row=0, column=0, sticky="w")
-        self.method = ttk.Combobox(connection, values=(USB, BLE, TCP, DFU), width=1,
-                                  state="readonly", style="Mesh.TCombobox")
-        self.method.grid(row=1, column=0, sticky="ew", pady=(px(10), px(8)))
-        self.method.current(0)
+        self.method = tk.StringVar(value=USB)
+        mode_row = ttk.Frame(connection, style="Surface.TFrame")
+        mode_row.grid(row=1, column=0, sticky="ew", pady=(px(10), px(8)))
+        mode_row.columnconfigure((0, 1, 2), weight=1, uniform="mode")
+        self.mode_buttons = {}
+        for column, mode in enumerate((USB, TCP, BLE)):
+            button = ttk.Button(mode_row, text=mode, command=lambda mode=mode: self.pick_mode(mode))
+            button.grid(row=0, column=column, sticky="nsew", padx=(0, px(4) if column < 2 else 0), ipady=px(5))
+            self.mode_buttons[mode] = button
         self.hint = tk.StringVar()
         self.hint_label = ttk.Label(connection, textvariable=self.hint, style="Surface.TLabel", justify="left")
         self.hint_label.grid(row=2, column=0, sticky="ew", pady=(0, px(10)))
@@ -304,10 +320,12 @@ class Flasher:
         self.file_hint.grid(row=4, column=0, sticky="ew", pady=(0, px(6)))
         self.file_hint.grid_remove()
         self.buttons = {}
-        for row, (name, label) in enumerate((("update", "Обновить прошивку"), ("usb", "Прошить через USB"),
-                            ("new", "Новая нода со сбросом…"), ("export", "Сохранить DFU ZIP"))):
+        for row, (name, label, action) in enumerate((
+                ("update", "Обновить прошивку", lambda: self.start("update")),
+                ("recovery", "Установка с нуля / восстановление…", self.open_recovery),
+                ("export", "Сохранить DFU ZIP", lambda: self.start("export")))):
             button = ttk.Button(firmware, text=label, style="Primary.TButton" if name == "update" else "Link.TButton",
-                                command=lambda op=name: self.start(op))
+                                command=action)
             button.grid(row=row + 5, column=0, sticky="ew", pady=(px(3), 0))
             self.buttons[name] = button
 
@@ -358,7 +376,6 @@ class Flasher:
         self.preview.grid(row=3, column=0, sticky="ew")
         self.preview.grid_remove()
 
-        self.method.bind("<<ComboboxSelected>>", self.changed)
         self.address.bind("<<ComboboxSelected>>", self.target_changed)
         self.address.bind("<Return>", self.target_changed)
         self.address_text.trace_add("write", lambda *_: self.controls())
@@ -432,9 +449,28 @@ class Flasher:
         self.controls()
 
     def help(self):
-        messagebox.showinfo(self.method.get(), HELP[self.method.get()] + "\n\n"
-                            "Ход работы виден в журнале. Дельта .mcfd подходит только к указанной в её имени "
-                            "сборке. Сверьте файл и устройство перед запуском.", parent=self.root)
+        transport = self.method.get()
+        message = HELP[transport]
+        if transport == BLE:
+            message += "\n\n" + HELP[DFU]
+        messagebox.showinfo(transport, message + "\n\n"
+                            "В каталоге GitHub релизные и тестовые прошивки показаны отдельно. Для дельты .mcfd "
+                            "сверьте исходную и целевую сборки. Скачайте подходящий набор заранее, если будете без интернета. "
+                            "Для Wi-Fi / TCP устройство должно доверять ключу выпуска.\n\n"
+                            "Все действия по прошивке выполняются на свой страх и риск. Сделайте резервную копию "
+                            "и обеспечьте стабильное питание. Ход работы виден в журнале.", parent=self.root)
+
+    def open_recovery(self):
+        if self.busy or self.method.get() != USB or self.disk:
+            return
+        menu = tk.Menu(self.root, tearoff=False)
+        menu.add_command(label="Восстановить без полного стирания", command=lambda: self.start("usb"))
+        menu.add_command(label="Установить со стиранием данных…", command=lambda: self.start("new"))
+        try:
+            button = self.buttons["recovery"]
+            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        finally:
+            menu.grab_release()
 
     def choose(self):
         formats = file_formats(self.method.get(), self.disk is not None)
@@ -489,12 +525,27 @@ class Flasher:
         if transport == USB:
             return self.disk[0] if self.disk else self.labels.get(value, value)
         if transport == BLE:
-            return self.ble.get(value, value)
+            return self.ble.get(value, "")
         if transport == DFU:
             return self.dfu.get(value, {}).get("address", "")
         if re.fullmatch(r"[^:\s]+", value):
             return value + ":5000"
         return value
+
+    def pick_mode(self, mode):
+        current = BLE if self.method.get() == DFU else self.method.get()
+        if self.busy or mode == current:
+            return
+        if current == BLE:
+            if self.bt_stop_event is not None:
+                self.bt_stop_event.set()
+            self.bt_scan_id += 1
+            self.bt_scan_active = False
+            self.bt_resume = False
+            self.bt_launch_after_scan = None
+            self.bt_scan_deadline = 0.0
+        self.method.set(mode)
+        self.changed()
 
     def changed(self, event=None):
         self.disk = None
@@ -505,22 +556,95 @@ class Flasher:
         transport = self.method.get()
         if transport == USB:
             self.ports()
-        elif transport == BLE:
-            self.address.configure(values=tuple(self.ble))
-        elif transport == DFU:
-            self.address.configure(values=tuple(self.dfu))
+        elif transport in (BLE, DFU):
+            self.address.configure(values=tuple(self.ble) + tuple(self.dfu))
         self.target_changed()
-        if pathlib.Path(self.file.get()).suffix.lower() not in file_formats(transport):
-            self.file.set("")
-        self.controls()
 
     def target_changed(self, event=None):
+        if self.method.get() in (BLE, DFU):
+            next_mode = DFU if self.address.get() in self.dfu else BLE
+            if self.method.get() != next_mode:
+                self.method.set(next_mode)
+                self.checked = None
+                self.auto_checked = None
         self.board.set("")
         detected = self.nrf_detected_board()
         if detected:
             self.board.set(next((title for title, slug in BOARD_NAMES.items() if slug == detected), ""))
+        path = self.file.get()
+        if path and pathlib.Path(path).suffix.lower() not in file_formats(self.method.get(), self.disk is not None):
+            self.file.set("")
         self.controls()
         self.queue_device_check()
+
+    def start_bluetooth_scan(self, resume=False):
+        if self.busy or self.bt_scan_active or self.method.get() not in (BLE, DFU):
+            return
+        if not resume:
+            self.bt_scan_deadline = time.monotonic() + 10
+            self.bt_resume = False
+            previous = self.target()
+            self.bt_devices.clear()
+            self.ble.clear()
+            self.dfu.clear()
+            self.address.configure(values=())
+            self.address.set("")
+            if previous:
+                self.target_changed()
+            self.auto_checked = None
+        time_left = self.bt_scan_deadline - time.monotonic()
+        if time_left <= 0:
+            return
+        self.bt_scan_id += 1
+        token = self.bt_scan_id
+        stop = threading.Event()
+        self.bt_stop_event = stop
+        self.bt_scan_active = True
+        self.status.set("Поиск Bluetooth-устройств…")
+        self.controls()
+
+        def run_scan():
+            error = None
+            try:
+                asyncio.run(scan_bluetooth(
+                    lambda record: self.events.put(("bt-record", (token, record.copy()))),
+                    timeout=time_left, stop_event=stop))
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+            self.events.put(("bt-finished", (token, error)))
+
+        threading.Thread(target=run_scan, daemon=True).start()
+
+    def bluetooth_record(self, record):
+        current = self.target()
+        previous = self.bt_devices.get(record["address"])
+        if previous is not None and previous["kind"] == "ambiguous":
+            return
+        self.bt_devices[record["address"]] = record
+        selected = ""
+        ble, dfu = {}, {}
+        for address, item in self.bt_devices.items():
+            kind = item["kind"]
+            if kind not in ("meshcore", "dfu"):
+                continue
+            description = "загрузчик nRF52" if kind == "dfu" else "MeshCore"
+            label = f"{item['name'] or description} · {description} ({address})"
+            if kind == "meshcore":
+                ble[label] = address
+            else:
+                dfu[label] = item
+            if address == current:
+                selected = label
+        self.ble, self.dfu = ble, dfu
+        options = tuple(ble) + tuple(dfu)
+        self.address.configure(values=options)
+        if not current and not self.busy and len(options) == 1:
+            selected = options[0]
+        if self.address.get() != selected:
+            self.address.set(selected)
+            self.target_changed()
+        elif self.method.get() == DFU and selected and record["address"] == current:
+            self.target_changed()
 
     def queue_device_check(self):
         transport, target = self.method.get(), self.target()
@@ -533,6 +657,11 @@ class Flasher:
 
         def check():
             if not self.busy and not self.disk and key == (self.method.get(), self.target()) and key != self.auto_checked:
+                if transport == BLE and self.bt_scan_active:
+                    # Some Bluetooth backends cannot connect while scanning. Resume after the read.
+                    self.bt_resume = True
+                    self.bt_stop_event.set()
+                    return
                 self.auto_checked = key
                 self.start("info")
 
@@ -581,10 +710,13 @@ class Flasher:
         self.hint.set(HINTS[transport])
         self.target_label.configure(text="Загрузчик" if transport == DFU else "Адрес платы" if transport == TCP else "Устройство")
         self.formats.set("Файл прошивки  " + ", ".join(file_formats(transport, self.disk is not None)))
-        self.method.configure(state="disabled" if self.busy else "readonly")
-        self.address.configure(state="disabled" if self.busy or self.disk else "readonly" if transport in (USB, DFU) else "normal")
-        self.scan.configure(state="disabled" if self.busy or transport == TCP else "normal",
-                            text={USB: "Найти USB-устройства", BLE: "Найти Bluetooth-устройства", DFU: "Найти загрузчик"}.get(transport, "Найти устройства"))
+        selected_mode = BLE if transport == DFU else transport
+        for mode, button in self.mode_buttons.items():
+            button.configure(style="Primary.TButton" if selected_mode == mode else "Secondary.TButton",
+                             state="disabled" if self.busy else "normal")
+        self.address.configure(state="disabled" if self.busy or self.disk else "normal" if transport == TCP else "readonly")
+        self.scan.configure(state="disabled" if self.busy or transport == TCP or self.bt_scan_active else "normal",
+                            text={USB: "Найти USB-устройства", BLE: "Найти Bluetooth-устройства", DFU: "Найти Bluetooth-устройства"}.get(transport, "Найти устройства"))
         if transport == TCP:
             self.scan.grid_remove()
         else:
@@ -610,7 +742,9 @@ class Flasher:
             self.nrf.grid_remove()
         self.board.configure(state="disabled" if self.busy or self.nrf_detected_board() else "readonly")
         self.role.configure(state="disabled" if self.busy else "readonly")
-        caption = "Начать" if transport == DFU else "Прошить UF2 по USB" if self.disk or is_uf2 else "Обновить прошивку"
+        caption = ("Установить UF2 по Bluetooth" if transport == DFU else "Установить UF2 по USB"
+                   if transport == USB and (self.disk or is_uf2) else "Обновить и сохранить настройки"
+                   if transport == USB else "Обновить прошивку")
         issue, warning = self.firmware_fit()
         self.file_hint.configure(text=issue or warning, foreground="#B3261E" if issue else MUTED)
         if issue or warning:
@@ -618,15 +752,12 @@ class Flasher:
         else:
             self.file_hint.grid_remove()
         self.buttons["update"].configure(text=caption, state="disabled" if self.busy or issue else "normal")
-        for name in ("usb", "new"):
-            visible = transport == USB and not (self.disk or is_uf2)
-            enabled = not self.busy and visible
-            self.buttons[name].configure(state="normal" if enabled else "disabled")
-            if visible:
-                self.buttons[name].grid()
-            else:
-                self.buttons[name].grid_remove()
-        if transport == DFU:
+        if transport == USB and not (self.disk or is_uf2):
+            self.buttons["recovery"].grid()
+            self.buttons["recovery"].configure(state="disabled" if self.busy else "normal")
+        else:
+            self.buttons["recovery"].grid_remove()
+        if transport == DFU or (transport == USB and is_uf2):
             self.buttons["export"].grid()
             self.buttons["export"].configure(state="normal" if not self.busy and is_uf2 else "disabled")
         else:
@@ -641,6 +772,8 @@ class Flasher:
         if self.busy:
             self.notice("Дождитесь завершения операции.")
         else:
+            if self.bt_stop_event is not None:
+                self.bt_stop_event.set()
             self.root.destroy()
 
     def pick_disk(self, select_only=False):
@@ -692,17 +825,23 @@ class Flasher:
                 self.status.set(f"Портов найдено: {len(self.labels)}")
                 self.save_operation_log(op, self.status.get(), "\n".join(self.labels))
             return
+        if op == "scan" and transport in (BLE, DFU):
+            self.start_bluetooth_scan()
+            return
         if op in ("update", "usb", "new", "export"):
             path = path or self.choose()
             if not path:
                 return
             if op == "update" and is_direct_esp_file(path):
-                self.notice("Для этого образа ESP выберите USB и нажмите «Прошить через USB».")
+                self.notice("Для этого образа ESP выберите USB и откройте «Установка с нуля / восстановление».")
                 return
             if op == "new" and is_direct_esp_file(path) and not is_merged_esp_file(path):
                 self.notice("Для полной очистки Heltec V3 выберите *-merged.bin для своей модели.")
                 return
             extension = pathlib.Path(path).suffix.lower()
+            if op == "export" and extension != ".uf2":
+                self.notice("Для сохранения DFU ZIP выберите файл .uf2.")
+                return
             if extension not in file_formats(transport, self.disk is not None):
                 self.notice("Формат файла не подходит для этого подключения.")
                 return
@@ -780,9 +919,20 @@ class Flasher:
             message += "\n\nВсе действия выполняются на свой страх и риск. Скорректируйте выбор файла при сомнениях. Не отключайте плату во время записи."
             if not messagebox.askyesno("Подтвердите прошивку", message, default="no", parent=self.root):
                 return
+            if (self.busy or self.method.get() != transport or self.target() != target or self.file.get() != path
+                    or (nrf and BOARD_NAMES.get(self.board.get()) != board)):
+                self.notice("Устройство или файл изменились. Подтвердите прошивку заново.")
+                return
         self.launch(op, transport, target, catalog_source if op == "catalog" else path, board)
 
     def launch(self, op, transport, target, path, board=None):
+        if (transport in (BLE, DFU) and op in ("update", "info", "catalog")
+                and self.bt_scan_active and self.bt_stop_event is not None):
+            if self.bt_launch_after_scan is None:
+                self.bt_launch_after_scan = (op, transport, target, path, board)
+                self.bt_resume = op == "info"
+                self.bt_stop_event.set()
+            return
         if op == "scan":
             self.auto_checked = None
         elif op == "info":
@@ -834,20 +984,7 @@ class Flasher:
 
         try:
             with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
-                if op == "scan" and transport == DFU:
-                    devices = asyncio.run(nrf_flash.scan_dfu())
-                    self.events.put(("dfu", {f"{device['name']} ({device['address']})": device for device in devices}))
-                    self.events.put(("log", f"Найдено устройств: {len(devices)}\n"))
-                elif op == "scan":
-                    found = asyncio.run(discover_ble())
-                    devices = {}
-                    for device, advertisement in found.values():
-                        name = advertisement.local_name or device.name or ""
-                        if name.startswith("MeshCore"):
-                            devices[f"{name} ({device.address})"] = device.address
-                    self.events.put(("ble", devices))
-                    self.events.put(("log", f"Найдено устройств: {len(devices)}\n"))
-                elif op == "catalog-uf2":
+                if op == "catalog-uf2":
                     self.events.put(("catalog", firmware_catalog.catalog(firmware_catalog.uf2_target(board, target), path)))
                 elif op == "download":
                     file, _ = firmware_library.store(target, progress=progress)
@@ -887,10 +1024,9 @@ class Flasher:
                     else:
                         asyncio.run(ota_app.main(["--" + flag, target, path], progress=progress))
             self.events.put(("done", (True, op)))
-        except BluetoothScanUnavailable as exc:
-            self.events.put(("log", f"{exc}\n"))
-            self.events.put(("done", (False, op)))
-            self.events.put(("scan-unavailable", str(exc)))
+        except ota_app.OtaVerificationUnconfirmed as exc:
+            self.events.put(("log", f"\n{exc}\n"))
+            self.events.put(("unconfirmed", op))
         except (Exception, SystemExit) as exc:
             self.events.put(("log", f"\n{exc or type(exc).__name__}\n"))
             self.events.put(("done", (False, op)))
@@ -920,11 +1056,35 @@ class Flasher:
                 self.update_preview()
             elif kind == "progress":
                 self.show_progress(*value)
-            elif kind in ("ble", "dfu"):
-                setattr(self, kind, value)
-                self.address.configure(values=tuple(value))
-                self.address.set(next(iter(value)) if len(value) == 1 else "")
-                self.target_changed()
+            elif kind == "bt-record":
+                token, record = value
+                if token == self.bt_scan_id and self.method.get() in (BLE, DFU):
+                    self.bluetooth_record(record)
+            elif kind == "bt-finished":
+                token, error = value
+                if token != self.bt_scan_id:
+                    continue
+                self.bt_scan_active = False
+                self.bt_stop_event = None
+                if error:
+                    self.bt_resume = False
+                    if not self.busy:
+                        self.status.set("Не удалось выполнить поиск Bluetooth.")
+                        self.notice(error)
+                elif not self.busy:
+                    self.status.set(f"Найдено устройств: {len(self.ble) + len(self.dfu)}")
+                self.controls()
+                pending, self.bt_launch_after_scan = self.bt_launch_after_scan, None
+                if not error and not self.busy and pending is not None:
+                    op, transport, target, path, board = pending
+                    if ((transport, target) == (self.method.get(), self.target())
+                            and (op != "update" or self.file.get() == path
+                                 and (transport != DFU or BOARD_NAMES.get(self.board.get()) == board))):
+                        self.launch(*pending)
+                    elif op == "update":
+                        self.notice("Устройство или файл изменились. Подтвердите прошивку заново.")
+                if not error and not self.busy:
+                    self.queue_device_check()
             elif kind == "device":
                 self.checked = value
                 self.update_summary()
@@ -934,9 +1094,13 @@ class Flasher:
                 self.pending_library = value
             elif kind == "file":
                 self.file.set(value)
-            elif kind == "scan-unavailable":
-                self.status.set(value)
-                self.notice(value)
+            elif kind == "unconfirmed":
+                self.busy = False
+                self.checked = self.auto_checked = None
+                self.finish_progress(False)
+                self.status.set("Результат не подтверждён. Проверьте устройство, не повторяйте прошивку.")
+                self.save_operation_log(value, self.status.get(), self.log.get("1.0", "end-1c"))
+                self.controls()
             elif kind == "done":
                 success, operation = value
                 self.busy = False
@@ -956,6 +1120,9 @@ class Flasher:
                     pending, self.pending_update = self.pending_update, None
                     if success and pending == (self.method.get(), self.target(), self.file.get()):
                         self.start("update")
+                    if self.bt_resume and not self.busy:
+                        self.bt_resume = False
+                        self.root.after_idle(lambda: self.start_bluetooth_scan(resume=True))
                 if self.pending_catalog is not None:
                     catalog, self.pending_catalog = self.pending_catalog, None
                     self.show_catalog(catalog)
@@ -1096,6 +1263,14 @@ class Flasher:
             box.current(0)
             selectors.append(box)
         version, model, role = selectors
+        device = self.selected_device()
+        board_id = (device.get("board", 0) if device else
+                    firmware_library.BOARD_IDS.get(self.nrf_detected_board(), 0))
+        role_id = device.get("role", 0) if device else ROLE_NAMES.get(self.role.get())
+        if isinstance(role_id, str):
+            role_id = firmware_library.ROLE_IDS.get(role_id, 0)
+        model.current(next((i for i, (key, _) in enumerate(boards) if int(key) == board_id), 0))
+        role.current(next((i for i, (key, _) in enumerate(roles) if key == role_id), 0))
         summary = tk.StringVar()
         ttk.Label(panel, textvariable=summary, style="Surface.TLabel").pack(anchor="w", pady=(px(3), px(12)))
         footer = ttk.Frame(panel, style="Surface.TFrame")
@@ -1129,9 +1304,6 @@ class Flasher:
 
     def show_catalog(self, catalog):
         assets = catalog["assets"]
-        if not assets:
-            self.notice(catalog.get("message") or "В выпусках GitHub нет файлов для этой платы, роли и сборки.")
-            return
         dialog = tk.Toplevel(self.root)
         dialog.title("Прошивки из GitHub")
         dialog.transient(self.root)
@@ -1145,16 +1317,27 @@ class Flasher:
             dialog.geometry(f"{max(width, dialog.winfo_width()) if dialog.winfo_ismapped() else width}x"
                             f"{min(dialog.winfo_reqheight(), max_height)}")
 
-        summary = catalog["device"]["summary"]
-        self.appearance.header(dialog, "Прошивки из GitHub", firmware_catalog.SOURCE_LABELS.get(catalog.get("source"), "MeshCore-RS")).pack(fill="x")
+        source = firmware_catalog.SOURCE_LABELS.get(catalog.get("source"), "MeshCore-RS")
+        self.appearance.header(dialog, "Прошивки из GitHub", source).pack(fill="x")
         frame = ttk.Frame(dialog, style="Screen.TFrame", padding=px(16))
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text=summary, wraplength=width - px(34), style="Screen.TLabel").pack(anchor="w", pady=(0, px(10)))
-        recommended = catalog["recommended"]
+        ttk.Label(frame, text=catalog["device"]["summary"], wraplength=width - px(34),
+                  style="Screen.TLabel").pack(anchor="w", pady=(0, px(10)))
 
-        def download(index):
-            asset = assets[index]
-            if asset["issue"] and not messagebox.askyesno("Скачать из архива", asset["issue"] + ". Скачать файл?", parent=dialog):
+        channels = ttk.Frame(frame, style="Screen.TFrame")
+        channels.pack(fill="x", pady=(0, px(12)))
+        channels.columnconfigure((0, 1), weight=1, uniform="channel")
+        buttons = []
+        for column, label in enumerate(("Релизные", "Тестовые")):
+            button = ttk.Button(channels, text=label, command=lambda test=bool(column): render(test))
+            button.grid(row=0, column=column, sticky="ew", padx=(0, px(4) if not column else 0))
+            buttons.append(button)
+        content = ttk.Frame(frame, style="Screen.TFrame")
+        content.pack(fill="both", expand=True)
+
+        def download(asset):
+            if self.busy or (asset["issue"] and not messagebox.askyesno(
+                    "Скачать из архива", asset["issue"] + ". Скачать файл?", parent=dialog)):
                 return
             dialog.destroy()
             self.launch("download", self.method.get(), asset, "")
@@ -1168,93 +1351,113 @@ class Flasher:
             size = asset["size"]
             return f"{size / 1024:.1f} КиБ" if size >= 1024 else f"{size} Б"
 
-        if recommended is None:
-            ttk.Label(frame, text="Подходящих обновлений для этой сборки нет.",
-                      style="Screen.TLabel", wraplength=width - px(34)).pack(anchor="w", pady=(0, px(6)))
-        else:
-            choice = assets[recommended]
-            featured = ttk.Frame(frame, style="Recommendation.TFrame", padding=px(14))
-            featured.pack(fill="x")
-            featured.columnconfigure(0, weight=1)
-            ttk.Label(featured, text="Подходит для вашего устройства", style="RecommendTitle.TLabel").grid(
-                row=0, column=0, sticky="w")
-            ttk.Label(featured, text=choice["tag"], style="RecommendBuild.TLabel", wraplength=width - px(72)).grid(
-                row=1, column=0, sticky="w", pady=(px(4), 0))
-            details = f"{file_kind(choice)} · {file_size(choice)}"
-            if choice["prerelease"]:
-                details += " · предварительный выпуск"
-            ttk.Label(featured, text=details, style="Recommend.TLabel", wraplength=width - px(72)).grid(
-                row=2, column=0, sticky="w", pady=(px(4), px(10)))
-            ttk.Button(featured, text="Скачать", style="RecommendAction.TButton",
-                       command=lambda: download(recommended)).grid(row=3, column=0, sticky="ew")
-
-        footer = ttk.Frame(frame, style="Screen.TFrame")
-        footer.pack(side="bottom", fill="x", pady=(px(10), 0))
-        ttk.Button(footer, text="Закрыть", style="Page.TButton", command=dialog.destroy).pack(side="right")
-        other_assets = [(index, asset) for index, asset in enumerate(assets) if index != recommended]
-        if other_assets:
-            archive = ttk.Frame(frame, style="Screen.TFrame")
-            archive.columnconfigure(0, weight=1)
-            archive.rowconfigure(0, weight=1)
-            columns = ("release", "format", "size", "status")
-            tree = ttk.Treeview(archive, columns=columns, show="headings", selectmode="browse", style="Mesh.Treeview",
-                                height=4 if self.root.winfo_screenheight() < px(650) else 6)
-            tree.grid(row=0, column=0, sticky="nsew")
-            scrollbar = ttk.Scrollbar(archive, orient="vertical", style="Mesh.Vertical.TScrollbar", command=tree.yview)
-            scrollbar.grid(row=0, column=1, sticky="ns")
-            across = ttk.Scrollbar(archive, orient="horizontal", command=tree.xview)
-            across.grid(row=1, column=0, sticky="ew")
-            tree.configure(yscrollcommand=scrollbar.set, xscrollcommand=across.set)
-            for name, label, col_width in zip(columns, ("Выпуск", "Формат", "Размер", "Состояние"), (150, 155, 80, 275)):
-                tree.heading(name, text=label)
-                tree.column(name, width=px(col_width), minwidth=px(col_width), stretch=name == "status")
-            for index, asset in other_assets:
-                state = asset["issue"] or ("Подходит · предварительный" if asset["prerelease"] else "Подходит")
-                tree.insert("", "end", iid=str(index), values=(asset["tag"], file_kind(asset), file_size(asset), state))
-
-            def download_selected(_=None):
-                selection = tree.selection()
-                if selection:
-                    download(int(selection[0]))
-
-            archive_download = ttk.Button(footer, text="Скачать выбранное", style="Page.TButton", command=download_selected)
-            archive_download.state(["disabled"])
-            tree.bind("<<TreeviewSelect>>", lambda _: archive_download.state(["!disabled"] if tree.selection() else ["disabled"]))
-            tree.bind("<Return>", download_selected)
-            tree.bind("<Double-1>", lambda event: tree.identify_row(event.y) and download_selected())
-
-            def toggle_archive():
-                if archive.winfo_manager():
-                    archive.pack_forget()
-                    archive_download.pack_forget()
-                    toggle.configure(text=f"Другие файлы ({len(other_assets)})")
-                else:
-                    archive.pack(fill="both", expand=True, pady=(px(10), 0))
-                    archive_download.pack(side="right")
-                    if recommended is not None:
-                        toggle.configure(text="Скрыть список")
-                resize()
-
+        def render(test):
+            for mode, button in enumerate(buttons):
+                button.configure(style="Primary.TButton" if bool(mode) == test else "Secondary.TButton")
+            for child in content.winfo_children():
+                child.destroy()
+            matches = [asset for asset in assets if bool(asset.get("prerelease")) == test]
+            recommended = next((i for i, asset in enumerate(matches) if not asset["issue"]), None)
             if recommended is None:
-                toggle_archive()
+                if not matches:
+                    message = ("Для этой модели и роли нет тестовых файлов." if test else
+                               "Для этой модели и роли нет релизных файлов.")
+                    if catalog.get("latest_installed"):
+                        message = "Установлена последняя версия.\n" + message
+                else:
+                    message = ("Установлена последняя версия." if catalog.get("latest_installed") else
+                               "Подходящих обновлений для этой сборки нет.")
+                ttk.Label(content, text=message, style="Screen.TLabel", wraplength=width - px(34)).pack(
+                    anchor="w", pady=(0, px(6)))
             else:
-                toggle = ttk.Button(footer, text=f"Другие файлы ({len(other_assets)})", style="Page.TButton",
-                                    command=toggle_archive)
+                choice = matches[recommended]
+                featured = ttk.Frame(content, style="Recommendation.TFrame", padding=px(14))
+                featured.pack(fill="x")
+                featured.columnconfigure(0, weight=1)
+                ttk.Label(featured, text="Подходит для вашего устройства", style="RecommendTitle.TLabel").grid(
+                    row=0, column=0, sticky="w")
+                ttk.Label(featured, text=choice["tag"], style="RecommendBuild.TLabel", wraplength=width - px(72)).grid(
+                    row=1, column=0, sticky="w", pady=(px(4), 0))
+                details = f"{file_kind(choice)} · {file_size(choice)}"
+                if test:
+                    details += " · тестовый выпуск"
+                ttk.Label(featured, text=details, style="Recommend.TLabel", wraplength=width - px(72)).grid(
+                    row=2, column=0, sticky="w", pady=(px(4), px(10)))
+                ttk.Button(featured, text="Скачать", style="RecommendAction.TButton",
+                           command=lambda: download(choice)).grid(row=3, column=0, sticky="ew")
+
+            footer = ttk.Frame(content, style="Screen.TFrame")
+            footer.pack(side="bottom", fill="x", pady=(px(10), 0))
+            ttk.Button(footer, text="Закрыть", style="Page.TButton", command=dialog.destroy).pack(side="right")
+            others = [asset for i, asset in enumerate(matches) if i != recommended]
+            if others:
+                archive = ttk.Frame(content, style="Screen.TFrame")
+                archive.columnconfigure(0, weight=1)
+                archive.rowconfigure(0, weight=1)
+                columns = ("release", "format", "size", "status")
+                tree = ttk.Treeview(archive, columns=columns, show="headings", selectmode="browse", style="Mesh.Treeview",
+                                    height=4 if self.root.winfo_screenheight() < px(650) else 6)
+                tree.grid(row=0, column=0, sticky="nsew")
+                vertical = ttk.Scrollbar(archive, orient="vertical", style="Mesh.Vertical.TScrollbar", command=tree.yview)
+                vertical.grid(row=0, column=1, sticky="ns")
+                across = ttk.Scrollbar(archive, orient="horizontal", command=tree.xview)
+                across.grid(row=1, column=0, sticky="ew")
+                tree.configure(yscrollcommand=vertical.set, xscrollcommand=across.set)
+                for name, label, col in zip(columns, ("Выпуск", "Формат", "Размер", "Состояние"), (150, 155, 80, 275)):
+                    tree.heading(name, text=label)
+                    tree.column(name, width=px(col), minwidth=px(col), stretch=name == "status")
+                for i, asset in enumerate(others):
+                    state = asset["issue"] or "Подходит"
+                    tree.insert("", "end", iid=str(i), values=(asset["tag"], file_kind(asset), file_size(asset), state))
+
+                def download_selected(event=None):
+                    selected = tree.identify_row(event.y) if event and event.type == tk.EventType.ButtonPress else None
+                    if not selected:
+                        selection = tree.selection()
+                        selected = selection[0] if selection else None
+                    if selected:
+                        download(others[int(selected)])
+
+                archive_download = ttk.Button(footer, text="Скачать выбранное", style="Page.TButton", command=download_selected)
+                archive_download.state(["disabled"])
+                tree.bind("<<TreeviewSelect>>", lambda _: archive_download.state(["!disabled"] if tree.selection() else ["disabled"]))
+                tree.bind("<Return>", download_selected)
+                tree.bind("<Double-1>", lambda event: tree.identify_row(event.y) and download_selected(event))
+
+                def toggle_archive():
+                    if archive.winfo_manager():
+                        archive.pack_forget()
+                        archive_download.pack_forget()
+                        toggle.configure(text=f"Другие файлы ({len(others)})")
+                    else:
+                        archive.pack(fill="both", expand=True, pady=(px(10), 0))
+                        archive_download.pack(side="right")
+                        toggle.configure(text="Скрыть список")
+                    resize()
+
+                toggle = ttk.Button(footer, text=f"Другие файлы ({len(others)})", style="Page.TButton", command=toggle_archive)
                 toggle.pack(side="left")
+                if recommended is None:
+                    toggle_archive()
+            resize()
 
         dialog.bind("<Escape>", lambda _: dialog.destroy())
-        dialog.minsize(min(px(420), width), px(200))
-        resize()
+        dialog.minsize(min(px(420), width), px(220))
+        render(False)
         dialog.update_idletasks()
         dialog.grab_set()
 
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
+    frozen_dir = getattr(sys, "_MEIPASS", None)
+    fonts_dir = (pathlib.Path(frozen_dir) / "fonts" if frozen_dir else
+                 pathlib.Path(__file__).resolve().parent.parent / "android-flasher" / "assets" / "fonts")
+    register_noto(fonts_dir)
     root = tk.Tk()
     ui = Flasher(root)
     if "--smoke-test" in sys.argv:
-        assert ui.method.get() == USB and set(ui.buttons) == {"update", "usb", "new", "export"}
+        assert ui.method.get() == USB and set(ui.buttons) == {"update", "recovery", "export"}
         assert (usb_flash.ROOT / "t3s3.csv").is_file()
         ui.layout_cards(Namespace(width=ui.appearance.px(490)))
         assert ui.side_by_side is False and ui.firmware.grid_info()["row"] == 1
@@ -1272,16 +1475,18 @@ if __name__ == "__main__":
         ui.percent.set("")
         ui.finish_progress(success=True)
         assert not ui.progress.winfo_manager()
-        ui.method.current(2)
-        ui.changed()
+        assert tuple(ui.mode_buttons) == (USB, TCP, BLE)
+        ui.mode_buttons[TCP].invoke()
         assert ".bin" not in file_formats(ui.method.get())
         ui.toggle_journal()
         assert ui.log_area.winfo_manager() == "grid"
         ui.toggle_journal()
         assert not ui.log_area.winfo_manager()
-        ui.method.current(3)
-        ui.changed()
+        ui.mode_buttons[BLE].invoke()
+        ui.bluetooth_record({"kind": "dfu", "address": "test-address", "name": "T114 OTA", "board": "heltec-t114"})
+        assert ui.method.get() == DFU and ui.target() == "test-address"
         assert file_formats(ui.method.get()) == (".uf2",)
+        assert ui.buttons["export"].winfo_manager() == "grid"
         ui.show_catalog({"device": {"summary": "Heltec T114 · Компаньон"}, "recommended": 0,
                          "assets": [{"tag": "v0.9.0-r194", "format": ".uf2", "base": 0,
                                      "size": 549888, "issue": "", "prerelease": False}]})
@@ -1301,6 +1506,28 @@ if __name__ == "__main__":
                 labels.append(widget.cget("text"))
         assert "v0.9.0-dev.22-r194" in labels
         assert any("Дельта: r192 → r194 · .mcfd" in label for label in labels)
+        dialog.destroy()
+        ui.show_catalog({"device": {"summary": "Heltec T114 · Компаньон"}, "latest_installed": True,
+                         "assets": [{"tag": "preview-r195", "format": ".mcfd", "base": 194, "build": 195,
+                                     "size": 54218, "issue": "", "prerelease": True}]})
+        dialog = root.grab_current()
+        pending = [dialog]
+        channel = None
+        while pending:
+            widget = pending.pop()
+            pending.extend(widget.winfo_children())
+            if isinstance(widget, ttk.Button) and widget.cget("text") == "Тестовые":
+                channel = widget
+        assert channel is not None
+        channel.invoke()
+        pending = [dialog]
+        while pending:
+            widget = pending.pop()
+            pending.extend(widget.winfo_children())
+            if isinstance(widget, ttk.Label) and widget.cget("text") == "preview-r195":
+                break
+        else:
+            raise AssertionError("Тестовый выпуск не появился в выбранном списке.")
         dialog.destroy()
         root.destroy()
     else:

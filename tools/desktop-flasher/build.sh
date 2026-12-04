@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 python -m pip install -r requirements.txt "pyinstaller>=6.12,<7" pillow
+python -m unittest discover -q
 python -m PyInstaller --clean --noconfirm MeshCore.spec
 mkdir -p out
 if [[ "$(uname -s)" == Darwin ]]; then

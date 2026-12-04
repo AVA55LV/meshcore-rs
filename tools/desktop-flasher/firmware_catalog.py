@@ -173,8 +173,9 @@ def parse(releases, device, source=MESHCORE_RS):
     board, role = device["board"], device["role"]
     if board not in BOARDS or role not in ROLES:
         raise ValueError("Плата не сообщила поддерживаемую модель или роль прошивки.")
-    prefix = f"{BOARDS[board]}-{ROLES[role]}"
     assets = []
+    newest = 0
+    unknown_build = False
     for release in releases:
         tag = release["tag_name"]
         if release.get("draft") or not RELEASE_TAG.fullmatch(tag):
@@ -186,13 +187,6 @@ def parse(releases, device, source=MESHCORE_RS):
             base = build_number(DELTA_BASE, name)
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}", name) or not 0 < size <= MAX_SIZE:
                 continue
-            if device.get("uf2"):
-                if name != prefix + ".uf2" and not (source == OMCASM and name == omcasm_uf2_name(board, role)):
-                    continue
-            elif not name.startswith((prefix + "-", prefix + ".")) or not (
-                extension == ".mcfw" or (extension == ".mcfd" and base and base == device["build"])
-            ):
-                continue
             asset = dict(name=name, url=metadata["browser_download_url"], digest=metadata.get("digest") or "",
                          tag=tag, size=size, build=build_number(BUILD_NUMBER, tag), board=board, role=role,
                          base=base, prerelease=bool(release.get("prerelease")), format=extension, source=source)
@@ -200,12 +194,21 @@ def parse(releases, device, source=MESHCORE_RS):
                 asset_url(asset)
             except ValueError:
                 continue
+            if not device.get("uf2"):
+                newest = max(newest, asset["build"])
+                unknown_build |= not asset["build"]
+                if extension == ".uf2" or extension == ".mcfd" and base != device["build"]:
+                    continue
+            elif extension != ".uf2":
+                continue
             asset["issue"] = update_issue(device, asset)
             assets.append(asset)
     assets.sort(key=lambda asset: (-asset["build"], asset["format"] != ".mcfd"))
     compatible = [i for i, asset in enumerate(assets) if not asset["issue"]]
     recommended = next((i for i in compatible if not assets[i]["prerelease"]), compatible[0] if compatible else None)
-    return dict(device=device, assets=assets, recommended=recommended)
+    return dict(device=device, assets=assets, recommended=recommended,
+                latest_installed=not device.get("uf2") and newest > 0
+                and newest == device["build"] and not unknown_build)
 
 
 def omcasm_uf2_name(board, role):

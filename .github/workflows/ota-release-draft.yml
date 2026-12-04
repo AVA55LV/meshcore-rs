@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: ota-app-release-draft-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   draft:
@@ -28,6 +28,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Create or validate a private draft for this commit
         id: draft
         env:
@@ -52,6 +53,18 @@ jobs:
             echo "Refusing to edit a published release." >&2
             exit 1
           fi
+          metadata=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish,assets)
+          [[ "$(jq -r '.isDraft' <<< "$metadata")" == true ]]
+          previous=$(jq -r '.targetCommitish' <<< "$metadata")
+          if [[ "$previous" != "$GITHUB_SHA" ]]; then
+            # A user-requested follow-up may advance an empty draft, but never a public release
+            # or a draft that already contains binaries from another commit.
+            [[ "$previous" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$(jq '.assets | length' <<< "$metadata")" == 0 ]]
+            git merge-base --is-ancestor "$previous" "$GITHUB_SHA"
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft \
+              --target "$GITHUB_SHA" --notes-file "$notes"
+          fi
           expected="true $GITHUB_SHA"
           actual=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish \
             --jq '[.isDraft,.targetCommitish] | join(" ")')
@@ -66,8 +79,41 @@ jobs:
     needs: draft
     uses: ./.github/workflows/android-apk.yml
 
+  attach-desktop:
+    needs: [draft, desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release-files
+      - name: Attach desktop packages without waiting for the Android key
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.draft.outputs.version }}
+          TAG: ${{ needs.draft.outputs.tag }}
+        run: |
+          set -euo pipefail
+          actual=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish \
+            --jq '[.isDraft,.targetCommitish] | join(" ")')
+          [[ "$actual" == "true $GITHUB_SHA" ]]
+          cd release-files
+          artifacts=()
+          for platform in Windows-x86-x64.exe macOS-Apple-Silicon.zip Linux-PC-x86_64.tar.gz \
+              Linux-Raspberry-Pi-ARM64.tar.gz Linux-Raspberry-Pi-ARMv7-32bit.tar.gz; do
+            file="ota-app-$VERSION-$platform"
+            test -s "$file"
+            artifacts+=("$file")
+          done
+          gh release upload "$TAG" "${artifacts[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+
   attach:
-    needs: [draft, desktop, android]
+    needs: [draft, attach-desktop, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -101,5 +147,5 @@ jobs:
             artifacts+=("$file")
           done
           sha256sum "${artifacts[@]}" > SHA256SUMS.txt
-          gh release upload "$TAG" "${artifacts[@]}" SHA256SUMS.txt \
+          gh release upload "$TAG" "ota-app-$VERSION-Android.apk" SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --clobber

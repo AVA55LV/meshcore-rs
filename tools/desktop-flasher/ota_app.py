@@ -34,6 +34,7 @@ import argparse
 import asyncio
 import base64
 import contextlib
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -46,6 +47,7 @@ import zlib
 import firmware_catalog
 import firmware_library
 from ble_scan import BluetoothScanUnavailable, discover_ble
+from desktop_connections import scan_bluetooth
 
 from meshcore_ota import (  # noqa: E402
     DEFAULT_DELTA_TOOL, ERRORS, REPO, cli_progress, describe_device, describe_envelope, envelope_pieces, find_base,
@@ -114,7 +116,8 @@ class Link:
                 reply = await asyncio.wait_for(self.frames.get(), left)
             except asyncio.TimeoutError:
                 break
-            if reply[0] == frame[0] or (frame[0] == CMD_DEVICE_QUERY and reply[0] == RESP_DEVICE_INFO):
+            expected = {CMD_DEVICE_QUERY: RESP_DEVICE_INFO, 1: 5}.get(frame[0], frame[0])
+            if reply and reply[0] == expected:
                 return reply[1:]
         raise RuntimeError(f"no reply to 0x{frame[0]:02X}")
 
@@ -369,6 +372,87 @@ async def probe(args):
         await link.close()
 
 
+class OtaVerificationUnconfirmed(OSError):
+    """The write was attempted, but the live firmware result was not proven."""
+
+    def __init__(self, state):
+        self.state = state
+        message = {
+            "different_build": "Плата сообщила другую сборку после перезапуска.",
+            "wrong_target": "После перезапуска ответило другое устройство или другая роль.",
+            "unknown": "Не удалось подтвердить установленную прошивку после перезапуска.",
+        }[state]
+        super().__init__(message+" Не повторяйте прошивку автоматически. Проверьте устройство.")
+
+
+@dataclass(frozen=True)
+class ExpectedFirmware:
+    board: int
+    role: int
+    build: int
+    size: int
+    hash8: str
+    identity: bytes | None
+
+    def compare(self, device, identity):
+        if not self.board or not self.role or not device["board"] or not device["role"]:
+            return "unknown"
+        if (self.board, self.role) != (device["board"], device["role"]):
+            return "wrong_target"
+        if self.identity is not None:
+            if identity is None:
+                return "unknown"
+            if self.identity != identity:
+                return "wrong_target"
+        if not self.build or not device["build"]:
+            return "unknown"
+        if self.build != device["build"]:
+            return "different_build"
+        if device["running_size"] == self.size and self.hash8 == device["base_hash"] and self.hash8 != "0000000000000000":
+            return "confirmed"
+        return "unknown"
+
+
+async def companion_identity(link):
+    with contextlib.suppress(OSError, RuntimeError, asyncio.TimeoutError):
+        response = await link.request(bytes([1, 3, 0, 0, 0, 0, 0, 0]), timeout=1.5)
+        if len(response) >= 35 and any(response[3:35]):
+            return response[3:35]
+    return None
+
+
+async def observe_reboot(args, require_identity):
+    link = await open_link(args)
+    try:
+        device, _ = await read_device(link)
+        key = await companion_identity(link) if require_identity and device["role"] == 2 else None
+        return device, key
+    finally:
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(link.close(), timeout=1.5)
+
+
+async def verify_after_reboot(args, expected, *, timeout=32, delay=1.2, observe=observe_reboot):
+    """Read only: a slow reboot may temporarily report the old build, never send a second write."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    state = "unknown"
+    while (remaining := deadline - loop.time()) > 0:
+        await asyncio.sleep(min(delay, remaining))
+        if (remaining := deadline - loop.time()) <= 0:
+            break
+        try:
+            device, identity = await asyncio.wait_for(
+                observe(args, expected.identity is not None), timeout=min(remaining, 7))
+        except (OSError, RuntimeError, ValueError, asyncio.TimeoutError):
+            continue
+        new_state = expected.compare(device, identity)
+        if new_state in ("confirmed", "wrong_target"):
+            return new_state
+        state = new_state
+    return state
+
+
 async def running_sha8(args):
     """The start of the SHA-256 of the image the device runs, asked again after its reboot."""
     for _ in range(6):
@@ -432,6 +516,7 @@ async def main(argv=None, *, progress=None):
     mode.add_argument("--info", action="store_true", help="only show the device and the image it runs")
     mode.add_argument("--list", action="store_true", help="list the serial ports and the MeshCore devices on BLE")
     mode.add_argument("--scan-ble", action="store_true", help="scan for MeshCore devices on BLE")
+    mode.add_argument("--scan-ble-combined", action="store_true", help="stream MeshCore and Nordic DFU discovery as JSON lines")
     mode.add_argument("--device-json", action="store_true", help="show the device information as JSON")
     mode.add_argument("--catalog", action="store_true", help="show releases for the selected device as JSON")
     mode.add_argument("--download-release", help="download a catalog asset (base64-encoded JSON)")
@@ -445,6 +530,8 @@ async def main(argv=None, *, progress=None):
         return await list_devices()
     if args.scan_ble:
         return await list_ble_devices()
+    if args.scan_ble_combined:
+        return await scan_bluetooth(lambda row: print(json.dumps(row, ensure_ascii=False), flush=True))
     if args.download_release:
         if not args.download_dir:
             ap.error("--download-release requires --download-dir")
@@ -527,6 +614,11 @@ async def main(argv=None, *, progress=None):
             sys.exit("the device already runs this image")
         if args.tcp and not envelope:
             sys.exit("Через Wi-Fi / TCP нужен подписанный выпуск .mcfw или .mcfd.")
+        expected = None
+        if envelope and pathlib.Path(args.image).suffix.lower() in (".mcfw", ".mcfd"):
+            build, size = struct.unpack_from("<II", envelope, 8)
+            identity = await companion_identity(link) if device["role"] == 2 else None
+            expected = ExpectedFirmware(device["board"], device["role"], build, size, sha[:8].hex(), identity)
         if envelope:
             log(describe_envelope(envelope))
         elif roots:
@@ -614,6 +706,23 @@ async def main(argv=None, *, progress=None):
         except Exception as e:  # rebuilding the image stalls the device; a BLE link may drop meanwhile
             log(f"no answer to the commit ({e or type(e).__name__})")
             reply = None
+        if reply == b"":
+            reply = None
+        if reply and reply[0]:
+            sys.exit(f"commit failed: {ERRORS.get(reply[0], reply[0])}")
+        if expected is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(link.close(), timeout=2)
+            link = None
+            log("Проверяем сборку после перезапуска…")
+            state = await verify_after_reboot(args, expected)
+            print(f"OTA_VERIFY_STATUS {state}", flush=True)
+            if state != "confirmed":
+                raise OtaVerificationUnconfirmed(state)
+            log(f"Обновлено до r{expected.build}. Плата запустила нужную прошивку.")
+            if not is_delta:
+                store_image(images, image)
+            return
         if reply is None:
             with contextlib.suppress(Exception):
                 await link.close()
@@ -632,8 +741,6 @@ async def main(argv=None, *, progress=None):
                 store_image(images, image)
             log(f"the device runs the new image ({after})")
             return
-        if reply[0]:
-            sys.exit(f"commit failed: {ERRORS.get(reply[0], reply[0])}")
         if not is_delta:
             store_image(images, image)
         log(f"image verified; the device reboots into it ({after})")
@@ -645,6 +752,6 @@ async def main(argv=None, *, progress=None):
 if __name__ == "__main__":
     try:
         asyncio.run(main(progress=cli_progress()))
-    except (BluetoothLinkError, BluetoothScanUnavailable) as exc:
+    except (BluetoothLinkError, BluetoothScanUnavailable, OtaVerificationUnconfirmed) as exc:
         sys.exit(str(exc))
 

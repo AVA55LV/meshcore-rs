@@ -6,6 +6,44 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 $appDirectory = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'ommesh.ico')) { $PSScriptRoot } else { Split-Path -Parent $PSScriptRoot }
 $exe = Join-Path $appDirectory 'engine\python.exe'
+$fontFamily = 'Segoe UI'
+$headingFamily = 'Segoe UI Semibold'
+$headingStyle = [Drawing.FontStyle]::Regular
+$registeredFonts = New-Object 'System.Collections.Generic.List[string]'
+$fontPaths = @('NotoSans-Regular.ttf','NotoSans-Bold.ttf') | ForEach-Object {
+    Join-Path $appDirectory ("engine\fonts\" + $_)
+}
+if (@($fontPaths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }).Count -eq 2) {
+    try {
+        if (-not ('OtaAppFontResources' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class OtaAppFontResources {
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern int AddFontResourceExW(string path, uint flags, IntPtr reserved);
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern bool RemoveFontResourceExW(string path, uint flags, IntPtr reserved);
+}
+'@
+        }
+        foreach ($path in $fontPaths) {
+            if ([OtaAppFontResources]::AddFontResourceExW($path, 0x10, [IntPtr]::Zero) -gt 0) {
+                $registeredFonts.Add($path)
+            }
+        }
+        if ($registeredFonts.Count -eq 2) {
+            $candidate = [Drawing.Font]::new('Noto Sans', 10)
+            try {
+                if ($candidate.Name -eq 'Noto Sans') {
+                    $fontFamily = 'Noto Sans'
+                    $headingFamily = 'Noto Sans'
+                    $headingStyle = [Drawing.FontStyle]::Bold
+                }
+            } finally { $candidate.Dispose() }
+        }
+    } catch { } # Fonts are cosmetic; retain Segoe UI if unavailable.
+}
 $form = New-Object Windows.Forms.Form
 $form.Icon = [Drawing.Icon]::new((Join-Path $appDirectory 'ommesh.ico'))
 $form.Text = 'ota-app 1.4.0 · MeshCore'
@@ -14,7 +52,8 @@ $form.AutoScaleMode = 'Dpi'
 $form.ClientSize = [Drawing.Size]::new(820, 690)
 $form.MinimumSize = [Drawing.Size]::new(682, 470)
 $form.StartPosition = 'CenterScreen'
-$form.Font = [Drawing.Font]::new('Segoe UI', 10)
+$uiFont = [Drawing.Font]::new($fontFamily, 10)
+$form.Font = $uiFont
 $palette = @{
     Screen = [Drawing.ColorTranslator]::FromHtml('#EDF4F1')
     Surface = [Drawing.Color]::White
@@ -32,10 +71,10 @@ $palette = @{
 }
 $form.BackColor = $palette.Screen
 $form.ForeColor = $palette.Ink
-$sectionFont = [Drawing.Font]::new('Segoe UI Semibold', 15)
-$buttonFont = [Drawing.Font]::new('Segoe UI Semibold', 10)
-$smallFont = [Drawing.Font]::new('Segoe UI', 9)
-$titleFont = [Drawing.Font]::new('Segoe UI Semibold', 18)
+$sectionFont = [Drawing.Font]::new($headingFamily, 15, $headingStyle)
+$buttonFont = [Drawing.Font]::new($headingFamily, 10, $headingStyle)
+$smallFont = [Drawing.Font]::new($fontFamily, 9)
+$titleFont = [Drawing.Font]::new($headingFamily, 18, $headingStyle)
 $logFont = [Drawing.Font]::new('Consolas', 10)
 $newline = [Environment]::NewLine
 
@@ -151,33 +190,48 @@ function Add-Card([int]$top, [int]$height, [string]$caption) {
     return $card
 }
 
-$connection = Add-Card 12 230 'Подключение'
-$methodLabel = Add-Control Label 'Способ подключения' 16 45 256 18 $connection
-$methodLabel.Font = $smallFont
-$methodLabel.ForeColor = $palette.Muted
-$targetLabel = Add-Control Label 'Устройство' 287 45 475 18 $connection
+$connection = Add-Card 12 264 'Подключение'
+$methodTiles = Add-Control TableLayoutPanel '' 16 48 756 40 $connection
+$methodTiles.Anchor = 'Top, Left, Right'
+$methodTiles.ColumnCount = 3
+$methodTiles.RowCount = 1
+foreach ($column in 1..3) {
+    $null = $methodTiles.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 100 / 3))
+}
+$transportButtons = @()
+foreach ($item in @(@('USB',0),@('Wi-Fi / TCP',2),@('Bluetooth',1))) {
+    $tile = Add-Control Button $item[0] 0 0 240 40 $methodTiles
+    $tile.Margin = [Windows.Forms.Padding]::new(0,0,6,0)
+    $tile.Dock = 'Fill'
+    $tile.Tag.Mode = [int]$item[1]
+    $transportButtons += $tile
+}
+$transportButtons[2].Margin = [Windows.Forms.Padding]::new(0)
+$targetLabel = Add-Control Label 'Устройство' 16 94 266 18 $connection
 $targetLabel.Font = $smallFont
 $targetLabel.ForeColor = $palette.Muted
-$method = Add-Control ComboBox '' 16 66 255 29 $connection
-$method.DropDownStyle = 'DropDownList'
-$method.Items.AddRange(@('USB','Обновление по Bluetooth','Wi-Fi / TCP','Загрузчик nRF52 (UF2)'))
-$address = Add-Control ComboBox '' 287 66 485 29 $connection
+# Hidden logical mode state: 0=USB, 1=MeshCore BLE, 2=TCP, 3=Nordic Legacy DFU over BLE.
+$method = Add-Control ComboBox '' 0 0 1 1 $connection
+$method.Visible = $false
+$method.TabStop = $false
+$method.Items.AddRange(@('USB','Bluetooth','Wi-Fi / TCP','Bluetooth · загрузчик nRF52'))
+$address = Add-Control ComboBox '' 16 114 756 29 $connection
 $address.Anchor = 'Top, Left, Right'
 $address.DropDownWidth = 470
-$addressLabel = Add-Control Label '' 287 96 485 24 $connection
+$addressLabel = Add-Control Label '' 287 145 485 24 $connection
 $addressLabel.Anchor = 'Top, Left, Right'
 $addressLabel.Font = $smallFont
 $addressLabel.ForeColor = $palette.Muted
-$pinLabel = Add-Control Label 'PIN Bluetooth' 16 103 115 21 $connection
+$pinLabel = Add-Control Label 'PIN Bluetooth' 16 153 115 21 $connection
 $pinLabel.ForeColor = $palette.Muted
 $pinLabel.Font = $smallFont
-$pin = Add-Control TextBox '' 136 99 70 24 $connection
+$pin = Add-Control TextBox '' 136 149 70 24 $connection
 $pin.UseSystemPasswordChar = $true
 $pin.MaxLength = 6
-$modelLabel = Add-Control Label 'Модель платы' 16 103 104 22 $connection
+$modelLabel = Add-Control Label 'Модель платы' 16 153 104 22 $connection
 $modelLabel.ForeColor = $palette.Muted
 $modelLabel.Font = $smallFont
-$model = Add-Control ComboBox '' 120 99 151 26 $connection
+$model = Add-Control ComboBox '' 120 149 151 26 $connection
 $model.DropDownWidth = 225
 $model.DropDownStyle = 'DropDownList'
 $boards = [ordered]@{
@@ -189,20 +243,20 @@ $boards = [ordered]@{
 }
 $model.Items.AddRange([object[]]@($boards.Keys))
 $model.SelectedIndex = 0
-$diskButton = Add-Control Button 'USB-диск UF2…' 16 97 163 29 $connection
-$deviceDetails = Add-Control Label 'Подключите устройство и проверьте его.' 16 132 756 44 $connection
+$diskButton = Add-Control Button 'USB-диск UF2…' 16 147 163 29 $connection
+$deviceDetails = Add-Control Label 'Подключите устройство и проверьте его.' 16 179 756 39 $connection
 $deviceDetails.Anchor = 'Top, Left, Right'
 $deviceDetails.BackColor = $palette.Field
 $deviceDetails.Padding = [Windows.Forms.Padding]::new(10, 3, 10, 3)
 $deviceDetails.TextAlign = 'MiddleLeft'
 $deviceDetails.AutoEllipsis = $true
 Set-Rounded $deviceDetails 8
-$find = Add-Control Button 'Найти устройства' 16 185 179 34 $connection
-$help = Add-Control Button 'ИНСТРУКЦИЯ' 203 185 130 34 $connection 'Quiet'
-$info = Add-Control Button 'Проверить устройство' 572 185 200 34 $connection 'Quiet'
+$find = Add-Control Button 'Найти устройства' 16 224 220 32 $connection
+$help = Add-Control Button 'ИНСТРУКЦИЯ' 244 224 130 32 $connection 'Quiet'
+$info = Add-Control Button 'Проверить устройство' 572 224 200 32 $connection 'Quiet'
 $info.Anchor = 'Top, Right'
 
-$firmwareCard = Add-Card 254 214 'Прошивка'
+$firmwareCard = Add-Card 288 214 'Прошивка'
 $fileField = Add-Control Panel '' 16 43 708 33 $firmwareCard
 $fileField.BackColor = $palette.Field
 $fileField.Anchor = 'Top, Left, Right'
@@ -236,8 +290,7 @@ $fileFit.Anchor = 'Top, Left, Right'
 $fileFit.Visible = $false
 $update = Add-Control Button 'Обновить прошивку' 16 124 756 42 $firmwareCard 'Primary'
 $update.Anchor = 'Top, Left, Right'
-$usbFlash = Add-Control Button 'Прошить через USB' 16 173 171 33 $firmwareCard 'Quiet'
-$newNode = Add-Control Button 'Новая нода со сбросом…' 195 173 220 33 $firmwareCard 'Quiet'
+$usbFlash = Add-Control Button 'Установка с нуля / восстановление…' 16 173 338 33 $firmwareCard 'Quiet'
 $exportDfu = Add-Control Button 'Сохранить DFU ZIP' 16 173 171 33 $firmwareCard 'Quiet'
 
 $journal = Add-ShellPanel 2 $palette.Surface
@@ -293,13 +346,14 @@ $log.Visible = $false
 $ports = @{ Values = @() }
 $state = @{
     Process = $null; Output = $null; Errors = $null; Mode = ''; Text = ''
-    Drive = $null; PendingRoot = ''; DfuDevices = @{}; DeviceKey = ''; Device = $null
+    Drive = $null; PendingRoot = ''; BleDevices = @{}; DeviceKey = ''; Device = $null
+    BleModeChanging = $false; UpdatingBleRows = $false; ActiveBleKey = ''; ScanSelection = ''; ScanStoppedForSelection = $false; Verification = ''
     AutoCheckKey = ''; QueuedDeviceKey = ''; PendingUpdate = $null
     JournalOpen = $false; JournalHeight = 320; JournalDrag = $null
     ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; LibrarySource = 'cm4ker/meshcore-rs'
 }
 $transferModes = @('Download','LibrarySync','Update','USBFlash','NewNode','DfuWrite','Uf2Write')
-$structuredModes = @('Info','Catalog','Download','Uf2Info','DfuList','Library','LibraryIndex','LibrarySync','LibraryCheck')
+$structuredModes = @('Info','Catalog','Download','Uf2Info','BleScan','Library','LibraryIndex','LibrarySync','LibraryCheck')
 $operationTitles = @{
     Download = 'Загрузка прошивки из GitHub'
     Library = 'Чтение сохранённых прошивок'
@@ -314,16 +368,15 @@ $operationTitles = @{
     Info = 'Проверка устройства'
     Uf2Info = 'Проверка диска загрузчика UF2'
     List = 'Поиск устройств Bluetooth'
-    DfuList = 'Поиск загрузчиков nRF52'
+    BleScan = 'Поиск устройств и загрузчиков Bluetooth'
     Catalog = 'Загрузка каталога GitHub'
     Export = 'Сохранение DFU-пакета'
 }
-$controls = @($method,$address,$pin,$model,$find,$browse,$info,$update,$usbFlash,$newNode,$diskButton,$exportDfu,$catalog,$offline,$clearFile)
+$controls = @($pin,$model,$find,$browse,$info,$update,$usbFlash,$diskButton,$exportDfu,$catalog,$offline,$clearFile) + $transportButtons
 $tips = New-Object Windows.Forms.ToolTip
 $tips.AutoPopDelay = 15000
 $tips.SetToolTip($pin, 'Введите шестизначный PIN, который показывает устройство.')
-$tips.SetToolTip($newNode, 'Прошивка ESP по USB с удалением ключа, настроек, контактов и каналов обеих ролей.')
-$tips.SetToolTip($usbFlash, 'Установить образ приложения через загрузчик ESP.')
+$tips.SetToolTip($usbFlash, 'Установка через загрузчик ESP отдельно от обычного обновления.')
 $tips.SetToolTip($info, 'Читает модель устройства и установленную сборку.')
 $tips.SetToolTip($catalog, 'Показывает выпуски для модели и роли устройства.')
 $tips.SetToolTip($offline, 'Скачайте набор заранее или выберите уже сохранённую прошивку.')
@@ -419,8 +472,8 @@ function Queue-DeviceCheck {
 
 function Get-Board {
     if ($method.SelectedIndex -eq 3) {
-        $detected = $state.DfuDevices[(Get-Target)]
-        if ($detected -and $detected.board) { return $detected.board }
+        $detected = $state.BleDevices[(Get-Target)]
+        if ($detected -and $detected.kind -eq 'dfu' -and $detected.board) { return $detected.board }
     } elseif ($state.Drive -and $state.Drive.board) { return $state.Drive.board }
     return $boards[$model.Text]
 }
@@ -432,7 +485,16 @@ function Set-Controls {
     $dfu = $method.SelectedIndex -eq 3
     $drive = Uses-Uf2Drive
     $targetLabel.Text = if ($method.SelectedIndex -eq 2) { 'Адрес платы' } elseif ($dfu) { 'Загрузчик' } elseif ($drive) { 'Диск загрузчика' } else { 'Устройство' }
-    $address.Enabled = -not $busy -and -not ($drive -and $state.Drive)
+    $scanning = $busy -and $state.Mode -eq 'BleScan' -and -not $state.ScanStoppedForSelection
+    $address.Enabled = (-not $busy -or ($scanning -and $address.Items.Count -gt 0)) -and -not ($drive -and $state.Drive)
+    foreach ($tile in $transportButtons) {
+        $active = $tile.Tag.Mode -eq $method.SelectedIndex -or ($tile.Tag.Mode -eq 1 -and $dfu)
+        $tile.Tag.Fill = if ($active) { $palette.Accent } else { $palette.AccentLight }
+        $tile.Tag.Text = if ($active) { $palette.Surface } else { $palette.Accent }
+        $tile.BackColor = if ($tile.Enabled) { $tile.Tag.Fill } else { $tile.Tag.Disabled }
+        $tile.ForeColor = if ($tile.Enabled) { $tile.Tag.Text } else { $tile.Tag.Muted }
+        $tile.AccessibleDescription = if ($active) { 'Выбранный способ подключения' } else { 'Выбрать способ подключения' }
+    }
     $ble = $method.SelectedIndex -eq 1
     $pinLabel.Visible = $ble
     $pin.Visible = $ble
@@ -441,39 +503,46 @@ function Set-Controls {
     $model.Visible = $showModel
     $modelLabel.Visible = $showModel
     $known = if ($dfu) { $state.DfuDevices[(Get-Target)] } else { $null }
-    if ($known -and $known.board -in $boards.Values) {
+    if ($known -and $known.kind -eq 'dfu' -and $known.board -and $known.board -in $boards.Values) {
         $model.SelectedIndex = [array]::IndexOf(@($boards.Values),$known.board)
         $model.Enabled = $false
     }
     $find.Enabled = -not $busy -and $method.SelectedIndex -ne 2
     $find.Visible = $method.SelectedIndex -ne 2
     $help.Left = if ($method.SelectedIndex -eq 2) { $find.Left } else { $find.Right + $find.Left / 2 }
-    $find.Text = if ($dfu) { 'Найти загрузчик' } else { 'Найти устройства' }
+    $find.Text = if ($ble -or $dfu) { 'Найти Bluetooth-устройства' } else { 'Найти устройства' }
     $showUsbTools = $usb -and -not $drive
     $usbFlash.Visible = $showUsbTools
-    $newNode.Visible = $showUsbTools
     $usbFlash.Enabled = -not $busy -and (Get-FirmwareExtension) -ne '.mcfd'
-    $newNode.Enabled = $usbFlash.Enabled
     $info.Visible = -not $dfu
-    $exportDfu.Visible = $dfu
+    $exportDfu.Visible = $dfu -or $drive
     $exportDfu.Enabled = -not $busy -and (Get-FirmwareExtension) -eq '.uf2'
-    $update.Text = if ($dfu) { 'Начать' } elseif ($drive) { 'Прошить UF2 по USB' } else { 'Обновить прошивку' }
+    $update.Text = if ($dfu) { 'Установить UF2 по Bluetooth' } elseif ($drive) { 'Прошить UF2 по USB' } else { 'Обновить прошивку' }
     $fit = Get-FirmwareFit
     $fileFit.Text = $fit.Text
     $fileFit.ForeColor = if ($fit.Blocked) { $palette.Error } else { $palette.Muted }
     $fileFit.Visible = [bool]$fit
-    $update.Enabled = -not $busy -and -not $fit.Blocked
+    $seen = if ($ble -or $dfu) { $state.BleDevices[(Get-Target)] } else { $null }
+    $invalidSelection = $seen.kind -eq 'ambiguous' -or ($dfu -and $seen.kind -ne 'dfu') -or
+        ($ble -and $seen.kind -eq 'dfu')
+    $update.Enabled = -not $busy -and -not $fit.Blocked -and -not $invalidSelection
+    if ($invalidSelection) {
+        $catalog.Enabled = $false
+        $info.Enabled = $false
+    }
     $gap = [int][Math]::Round(8 * $firmwareCard.DeviceDpi / 96)
     $update.Top = if ($fit) { $fileFit.Bottom + $gap } else { $sources.Bottom + $gap }
-    foreach ($button in @($usbFlash,$newNode,$exportDfu)) { $button.Top = $update.Bottom + $gap }
-    $actionsBottom = if ($showUsbTools -or $dfu) { $usbFlash.Bottom } else { $update.Bottom }
+    foreach ($button in @($usbFlash,$exportDfu)) { $button.Top = $update.Bottom + $gap }
+    $actionsBottom = if ($showUsbTools -or $dfu -or $drive) { $exportDfu.Bottom } else { $update.Bottom }
     $firmwareCard.Height = $actionsBottom + $update.Left
     $page.Height = $firmwareCard.Bottom + $connection.Top
     $clearFile.Enabled = -not $busy -and [bool]$firmware.Text
     if ($drive -and $state.Drive) {
         $deviceDetails.Text = (($state.Drive.model, "UF2-загрузчик $($state.Drive.version) · $($state.Drive.softdevice)") -join $newline)
-    } elseif ($dfu -and $known) {
+    } elseif ($dfu -and $known -and $known.kind -eq 'dfu') {
         $deviceDetails.Text = if ($known.board) { "Загрузчик распознан · $($model.Text)" } else { 'Загрузчик обнаружен. Выберите модель платы.' }
+    } elseif ($seen.kind -eq 'ambiguous' -or $invalidSelection) {
+        $deviceDetails.Text = 'Режим устройства не подтверждён. Повторите поиск и выберите устройство.'
     } elseif ($state.Device -and $state.DeviceKey -eq (Get-ContextKey)) {
         $deviceDetails.Text = $state.Device.summary
     } else {
@@ -521,16 +590,16 @@ function Show-DetailsDialog([string]$title,[string]$message) {
 
 $help.Add_Click({
     $modeIntro = switch ($method.SelectedIndex) {
-        0 { 'Подключите плату кабелем с передачей данных. Выберите COM-порт. Если порт один, программа подставит его сама.', '', 'Для первой установки MeshCore-RS выберите .mcfw для своей платы и нажмите «Новая нода со сбросом…». Программа сама войдёт в загрузчик и очистит память после подтверждения.', '', 'Для установки .uf2 переведите плату в USB-загрузчик. Нажмите «USB-диск UF2…», выберите диск и файл для своей платы и нажмите «Прошить UF2 по USB».', '', 'Полный *-merged.bin для ESP32-S3 и ESP32-C6 записывается через «Прошить через USB». Для Heltec V3 со штатной разметкой MeshCore подходит обычный Heltec_v3_*.bin с flasher.meshcore.io.' }
-        1 { 'Включите Bluetooth и откройте окно обновления на плате. Для репитера MeshCore-RS его можно открыть командой fw ble в консоли.', '', 'Нажмите «Найти устройства» и выберите плату. Если устройство показывает PIN, введите его.' }
-        2 { 'Подключите компьютер и плату к одной сети. Введите адрес устройства. Если порт отличается от 5000, добавьте его через двоеточие.', '', 'Для Wi-Fi / TCP нужен подписанный .mcfw или .mcfd.' }
-        3 { 'Переведите плату в BLE OTA и нажмите «Найти загрузчик». Если модель не распозналась, укажите её вручную.', '', 'Нажмите «Из GitHub» и выберите роль или откройте локальный .uf2 для вашей платы. Нажмите «Начать» и подтвердите запись. «Сохранить DFU ZIP» сохраняет пакет для отдельного прошивальщика.' }
+        0 { 'Подключите плату кабелем с передачей данных. Выберите COM-порт. Если порт один, программа подставит его сама.', '', 'Для первой установки или восстановления ESP выберите полный образ и откройте «Установка с нуля / восстановление…». Стирание удаляет ключ, настройки, каналы, контакты и сопряжения.', '', 'Для UF2 переведите nRF52 в USB-загрузчик. Нажмите «USB-диск UF2…», выберите его диск и файл для точной модели и роли.' }
+        1 { 'Включите Bluetooth и откройте окно обновления на плате. Для репитера MeshCore-RS его можно открыть командой fw ble в консоли.', '', 'Нажмите «Найти Bluetooth-устройства» и выберите MeshCore для обычного обновления или загрузчик nRF52 для UF2. Проверка MeshCore начнётся при выборе. Если устройство показывает PIN, введите его.' }
+        2 { 'Подключите компьютер и плату к одной сети. Введите адрес устройства. Если порт отличается от 5000, добавьте его через двоеточие.', '', 'Для Wi-Fi / TCP нужен подписанный .mcfw или .mcfd; плата должна доверять ключу выпуска.' }
+        3 { 'Переведите плату в BLE OTA, нажмите «Найти Bluetooth-устройства» и выберите загрузчик nRF52. Если модель не распозналась, укажите её вручную.', '', 'Нажмите «Из GitHub» и выберите роль или откройте локальный .uf2. Нажмите «Установить UF2 по Bluetooth» и подтвердите запись. Кнопка «Сохранить DFU ZIP» сохраняет пакет для отдельного прошивальщика и не записывает плату.' }
     }
-    $steps = @($modeIntro)
+    $steps = @('Все действия по прошивке вы выполняете на свой страх и риск. Сохраните нужные данные и не отключайте питание во время записи.', '') + @($modeIntro)
     if ($method.SelectedIndex -ne 3 -and -not (Uses-Uf2Drive)) {
-        $steps += '', '1. Нажмите «Проверить устройство». Появятся модель, версия и номер сборки.', '2. Нажмите «Из GitHub» для подбора файла или «Выбрать файл». Дельта .mcfd должна подходить к установленной сборке.', '3. Нажмите «Обновить прошивку», сверьте файл и запустите запись. После перезапуска снова проверьте устройство.'
+        $steps += '', '1. Проверьте устройство. Появятся модель, версия и сборка.', '2. В «Из GitHub» выберите MeshCore-RS или OMCASM, затем «Релизные» или «Тестовые». Дельта .mcfd подходит только для указанной исходной сборки и образа.', '3. Нажмите «Обновить прошивку», сверьте файл и подтвердите запись. Если новая сборка не подтвердилась после перезапуска, проверьте устройство, не повторяя запись.'
     }
-    $steps += '', 'Нажмите «Развернуть» для просмотра журнала. Потяните полоску над журналом вверх, чтобы увеличить его.'
+    $steps += '', 'Перед работой без интернета сохраните набор в «Офлайн». «Развернуть» открывает журнал.'
     Show-DetailsDialog $method.Text ($steps -join $newline)
 })
 
@@ -707,29 +776,108 @@ function Set-Firmware([string]$path) {
     Refresh-Ports
 }
 
+function Add-BleScanRecord($device) {
+    if (!$device -or $device.address -notmatch '^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$' -or
+        $device.kind -notin @('meshcore','dfu','ambiguous')) { return }
+    $id = $device.address
+    $state.BleDevices[$id] = $device
+    $safeName = ([string]$device.name -replace '[\p{C}]',' ').Trim()
+    if (!$safeName) { $safeName = 'Bluetooth' }
+    $kind = switch ($device.kind) {
+        'meshcore' { 'MeshCore' }
+        'dfu' { 'загрузчик nRF52' }
+        'ambiguous' { 'тип не подтверждён' }
+    }
+    $label = "$safeName · $kind ($id)"
+    $state.UpdatingBleRows = $true
+    try {
+        $row = -1
+        for ($i=0; $i -lt $address.Items.Count; $i++) {
+            if ($address.Items[$i].EndsWith("($id)",[StringComparison]::OrdinalIgnoreCase)) { $row=$i; break }
+        }
+        if ($row -lt 0) { $null = $address.Items.Add($label) }
+        elseif ($address.Items[$row] -ne $label) { $address.Items[$row] = $label }
+    } finally { $state.UpdatingBleRows = $false }
+    $status.Text = "Найдено устройств Bluetooth: $($address.Items.Count). Можно выбрать в списке."
+    Set-Controls
+}
+
+function Select-BleTarget([switch]$Manual) {
+    if ($state.UpdatingBleRows -or $method.SelectedIndex -notin @(1,3)) { return }
+    $key = Get-Target
+    if ($key -notmatch '^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$') { return }
+    $entry = $state.BleDevices[$key]
+    if ($entry.kind -eq 'ambiguous') {
+        $status.Text = 'Режим устройства не подтверждён. Повторите поиск Bluetooth.'
+        Set-Controls
+        return
+    }
+    if ($state.Process) {
+        if ($state.Mode -ne 'BleScan' -or !$entry) { return }
+        # The selected row is already shown. Release the WinRT watcher before opening GATT.
+        $state.ScanSelection = $key
+        $state.ScanStoppedForSelection = $true
+        try { if (!$state.Process.HasExited) { $state.Process.Kill() } } catch {}
+        Set-Controls
+        return
+    }
+    if (!$entry -and !$Manual) { return }
+    $next = if ($entry.kind -eq 'dfu') { 3 } else { 1 }
+    if ($state.ActiveBleKey -ne $key) {
+        $state.ActiveBleKey = $key
+        $state.Device = $null
+        $state.AutoCheckKey = ''
+        $state.PendingUpdate = $null
+        $model.SelectedIndex = 0
+    }
+    $state.BleModeChanging = $true
+    try { $method.SelectedIndex = $next }
+    finally { $state.BleModeChanging = $false }
+    Set-Controls
+    if ($next -eq 1) { Queue-DeviceCheck }
+}
+
 $method.Add_SelectedIndexChanged({
     Set-OperationProgress ''
     $state.Drive = $null
     $state.Device = $null
     $state.AutoCheckKey = ''
-    $state.DfuDevices = @{}
     $model.SelectedIndex = 0
-    $address.Items.Clear()
-    $address.Text = ''
-    $pin.Clear()
-    $addressLabel.Text = @('Выберите COM-порт или USB-диск UF2','Выберите устройство или введите адрес BLE','Адрес платы, например 192.168.1.50:5000','Переведите плату в BLE OTA и найдите загрузчик')[$method.SelectedIndex]
+    if (!$state.BleModeChanging) {
+        $state.ActiveBleKey = ''
+        $state.BleDevices = @{}
+        $address.Items.Clear()
+        $address.Text = ''
+        $pin.Clear()
+    }
+    $addressLabel.Text = @('Выберите COM-порт или USB-диск UF2',
+        'Выберите устройство или введите адрес Bluetooth','Адрес платы, например 192.168.1.50:5000',
+        'Выбран загрузчик Bluetooth. Проверьте модель платы.')[$method.SelectedIndex]
     $extension = Get-FirmwareExtension
     if ($extension -and $extension -notin @(Get-Formats)) { $firmware.Clear() }
     Set-Controls
     Refresh-Ports
 })
-$address.Add_TextChanged({ if ($method.SelectedIndex -ge 0) { Set-Controls } })
-$address.Add_SelectionChangeCommitted({ Queue-DeviceCheck })
+foreach ($tile in $transportButtons) {
+    $tile.Add_Click({
+        param($sender,$eventArgs)
+        if ($sender.Tag.Mode -eq 1 -and $method.SelectedIndex -eq 3) { return }
+        $method.SelectedIndex = $sender.Tag.Mode
+    })
+}
+$address.Add_TextChanged({
+    if ($method.SelectedIndex -ge 0 -and !$state.UpdatingBleRows) { Set-Controls }
+})
+$address.Add_SelectionChangeCommitted({
+    if ($method.SelectedIndex -in @(1,3)) { Select-BleTarget }
+    else { Queue-DeviceCheck }
+})
 $address.Add_KeyDown({
     param($sender,$eventArgs)
-    if ($eventArgs.KeyCode -eq 'Enter' -and $method.SelectedIndex -in @(1,2)) {
+    if ($eventArgs.KeyCode -eq 'Enter' -and $method.SelectedIndex -in @(1,2,3)) {
         $eventArgs.SuppressKeyPress = $true
-        Queue-DeviceCheck
+        if ($method.SelectedIndex -eq 2) { Queue-DeviceCheck }
+        else { Select-BleTarget -Manual }
     }
 })
 $method.SelectedIndex = 0
@@ -795,6 +943,10 @@ function Get-AssetDetails($asset) {
     return $details
 }
 
+function Get-CatalogChannel($items, [bool]$testChannel) {
+    $items | Where-Object { [bool]$_.prerelease -eq $testChannel }
+}
+
 function Show-Catalog($data) {
     $items = @($data.assets | Where-Object { $null -ne $_ })
     $dialog = New-Object Windows.Forms.Form
@@ -807,7 +959,7 @@ function Show-Catalog($data) {
         $dialog.AutoScaleMode = 'Dpi'
         $dialog.BackColor = $palette.Surface
         $dialog.FormBorderStyle = 'FixedDialog'
-        $dialog.ClientSize = [Drawing.Size]::new(680,269)
+        $dialog.ClientSize = [Drawing.Size]::new(680,317)
         $dialog.MinimizeBox = $false
         $dialog.MaximizeBox = $false
         $summary = if ($data.device.summary) { $data.device.summary } else { "Загрузчик UF2 · $($model.Text)" }
@@ -816,77 +968,105 @@ function Show-Catalog($data) {
         $heading.ForeColor = $palette.Ink
         $summaryLabel = Add-Control Label $summary 18 51 644 41 $dialog
         $summaryLabel.ForeColor = $palette.Muted
-        $pick = @{ Asset = $null; Open = $false }
-        $recommended = $null
-        if ($null -ne $data.recommended -and [int]$data.recommended -ge 0 -and [int]$data.recommended -lt $items.Count) {
-            $recommended = $items[[int]$data.recommended]
+        $channels = Add-Control Panel '' 18 95 644 35 $dialog
+        $released = Add-Control RadioButton 'Релизные' 0 0 318 35 $channels
+        $testing = Add-Control RadioButton 'Тестовые' 326 0 318 35 $channels
+        foreach ($choice in @($released,$testing)) {
+            $choice.Appearance = 'Button'
+            $choice.TextAlign = 'MiddleCenter'
+            $choice.FlatStyle = 'Flat'
+            $choice.FlatAppearance.BorderSize = 0
+            $choice.FlatAppearance.CheckedBackColor = $palette.Accent
+            $choice.UseVisualStyleBackColor = $false
+            $choice.BackColor = $palette.AccentLight
         }
-        $card = Add-Control Panel '' 18 94 644 82 $dialog
+        $released.Checked = $true
+        $pick = @{ Asset = $null; Open = $false; Recommended = $null; Others = @(); Refreshing = $false }
+        $card = Add-Control Panel '' 18 141 644 82 $dialog
         Set-Rounded $card 10
-        $card.BackColor = $palette.Field
         $cardTitle = Add-Control Label '' 14 9 615 25 $card
         $cardTitle.Font = $dialog.Font
         $cardTitle.ForeColor = $palette.Accent
         $cardDetail = Add-Control Label '' 14 37 615 40 $card
         $cardDetail.ForeColor = $palette.Ink
-        if ($recommended) {
-            $cardTitle.Text = "Рекомендуем · $($recommended.tag)"
-            $cardDetail.Text = Get-AssetDetails $recommended
-            $card.BackColor = $palette.AccentLight
-            $pick.Asset = $recommended
-        } elseif (!$items.Count) {
-            $cardTitle.Text = if ($data.message) { $data.message } else { 'В каталоге нет файлов для этой модели и роли.' }
-        } elseif ($data.device.build -and -not ($items | Where-Object { $_.build -eq 0 -or $_.build -gt $data.device.build })) {
-            $cardTitle.Text = "В каталоге нет сборки новее №$($data.device.build)."
-        } else {
-            $cardTitle.Text = 'Подходящего обновления нет'
-            $cardDetail.Text = 'Откройте другие файлы, чтобы посмотреть причины.'
-        }
-        $others = @($items | Where-Object { $_ -ne $recommended })
-        $more = Add-Control Button "Другие файлы ($($others.Count))" 18 187 198 36 $dialog
-        $more.Enabled = [bool]$others.Count
-        $primary = Add-Control Button 'Скачать' 470 187 192 36 $dialog 'Primary'
-        $primary.Enabled = $null -ne $recommended
+        $more = Add-Control Button 'Другие файлы' 18 235 198 36 $dialog
+        $primary = Add-Control Button 'Скачать' 470 235 192 36 $dialog 'Primary'
         $primary.DialogResult = 'OK'
-        $close = Add-Control Button 'Закрыть' 542 229 120 32 $dialog 'Quiet'
+        $close = Add-Control Button 'Закрыть' 542 277 120 32 $dialog 'Quiet'
         foreach ($button in @($more,$primary,$close)) { $button.Font = $dialog.Font }
         $close.Anchor = 'Bottom, Right'
         $close.DialogResult = 'Cancel'
         $dialog.CancelButton = $close
-        $list = Add-Control ListBox '' 18 236 644 181 $dialog
+        $list = Add-Control ListBox '' 18 284 644 181 $dialog
         $list.Visible = $false
-        $detail = Add-Control Label '' 18 426 644 52 $dialog
+        $detail = Add-Control Label '' 18 474 644 52 $dialog
         $detail.ForeColor = $palette.Muted
         $detail.Visible = $false
-        foreach ($asset in $others) {
-            $badge = if ($asset.issue) { ' · архив' } elseif ($asset.prerelease) { ' · предварительный' } else { '' }
-            $null = $list.Items.Add("$($asset.tag) · $($asset.format)$badge")
-        }
         $list.Add_SelectedIndexChanged({
-            if ($list.SelectedIndex -ge 0) {
-                $pick.Asset = $others[$list.SelectedIndex]
+            if (!$pick.Refreshing -and $list.SelectedIndex -ge 0 -and $list.SelectedIndex -lt $pick.Others.Count) {
+                $pick.Asset = $pick.Others[$list.SelectedIndex]
                 $detail.Text = Get-AssetDetails $pick.Asset
                 $primary.Enabled = $true
             }
         })
-        $more.Add_Click({
-            $pick.Open = -not $pick.Open
+        $toggleMore = {
             $list.Visible = $pick.Open
             $detail.Visible = $pick.Open
             $scale = $dialog.DeviceDpi / 96
             if ($pick.Open) {
-                $dialog.ClientSize = [Drawing.Size]::new($dialog.ClientSize.Width, [Math]::Round(521 * $scale))
+                $dialog.ClientSize = [Drawing.Size]::new($dialog.ClientSize.Width, [Math]::Round(569 * $scale))
                 $more.Text = 'Скрыть другие файлы'
                 if ($list.SelectedIndex -lt 0 -and $list.Items.Count) { $list.SelectedIndex = 0 }
-                $pick.Asset = $others[$list.SelectedIndex]
-                $primary.Enabled = $null -ne $pick.Asset
+                $pick.Asset = if ($list.SelectedIndex -ge 0) { $pick.Others[$list.SelectedIndex] } else { $null }
             } else {
-                $dialog.ClientSize = [Drawing.Size]::new($dialog.ClientSize.Width, [Math]::Round(269 * $scale))
-                $more.Text = "Другие файлы ($($others.Count))"
-                $pick.Asset = $recommended
-                $primary.Enabled = $null -ne $recommended
+                $dialog.ClientSize = [Drawing.Size]::new($dialog.ClientSize.Width, [Math]::Round(317 * $scale))
+                $more.Text = "Другие файлы ($($pick.Others.Count))"
+                $pick.Asset = $pick.Recommended
             }
-        })
+            $primary.Enabled = $null -ne $pick.Asset
+        }
+        $refreshChannel = {
+            $pick.Refreshing = $true
+            try {
+                foreach ($choice in @($released,$testing)) {
+                    $choice.ForeColor = if ($choice.Checked) { $palette.Surface } else { $palette.Accent }
+                }
+                $channelItems = @(Get-CatalogChannel $items $testing.Checked)
+                $recommended = $channelItems | Where-Object { !$_.issue } | Select-Object -First 1
+                $card.BackColor = $palette.Field
+                $cardDetail.Text = ''
+                if ($recommended) {
+                    $cardTitle.Text = "Рекомендуем · $($recommended.tag)"
+                    $cardDetail.Text = Get-AssetDetails $recommended
+                    $card.BackColor = $palette.AccentLight
+                } elseif ($data.latest_installed) {
+                    $cardTitle.Text = 'Установлена последняя версия'
+                    if (!$channelItems.Count) {
+                        $cardDetail.Text = if ($testing.Checked) { 'Тестовых файлов нет.' } else { 'Релизных файлов нет.' }
+                    }
+                } elseif (!$channelItems.Count) {
+                    $cardTitle.Text = if ($testing.Checked) { 'Тестовых файлов для этой модели и роли нет.' } else { 'Релизных файлов для этой модели и роли нет.' }
+                } else {
+                    $cardTitle.Text = 'Подходящего обновления нет'
+                    $cardDetail.Text = 'Откройте другие файлы, чтобы посмотреть причины.'
+                }
+                $pick.Recommended = $recommended
+                $pick.Others = @($channelItems | Where-Object { $_ -ne $recommended })
+                $list.Items.Clear()
+                $detail.Text = ''
+                foreach ($asset in $pick.Others) {
+                    $badge = if ($asset.issue) { ' · архив' } else { '' }
+                    $null = $list.Items.Add("$($asset.tag) · $($asset.format)$badge")
+                }
+                $more.Enabled = [bool]$pick.Others.Count
+                $pick.Open = $false
+                & $toggleMore
+            } finally { $pick.Refreshing = $false }
+        }
+        $released.Add_CheckedChanged({ if ($released.Checked) { & $refreshChannel } })
+        $testing.Add_CheckedChanged({ if ($testing.Checked) { & $refreshChannel } })
+        $more.Add_Click({ $pick.Open = -not $pick.Open; & $toggleMore })
+        & $refreshChannel
         if ($dialog.ShowDialog($form) -eq 'OK' -and $pick.Asset) {
             return $pick.Asset
         }
@@ -925,6 +1105,7 @@ function Start-Engine([string]$mode,[string]$scriptName,[string[]]$arguments) {
 function Start-EngineProcess([string]$mode, [Diagnostics.ProcessStartInfo]$start) {
     $log.Clear()
     $state.BluetoothErrorText = ''
+    $state.Verification = ''
     $tips.SetToolTip($status, '')
     Set-OperationProgress $operationTitles[$mode]
     try { $state.Process = [Diagnostics.Process]::Start($start) }
@@ -1111,6 +1292,10 @@ function Show-LibraryIndex($data) {
         $close.DialogResult = 'Cancel'
         $dialog.CancelButton = $close
         $version.SelectedIndex = $boardPick.SelectedIndex = $rolePick.SelectedIndex = 0
+        if ($state.Device -and $state.DeviceKey -eq (Get-ContextKey)) {
+            $boardPick.SelectedIndex = [Math]::Max(0,[array]::IndexOf($boardIds,[int]$state.Device.board))
+            $rolePick.SelectedIndex = [Math]::Max(0,[array]::IndexOf($roleIds,[int]$state.Device.role))
+        }
         $refresh = {
             $boardId = $boardIds[$boardPick.SelectedIndex]
             $roleId = $roleIds[$rolePick.SelectedIndex]
@@ -1170,7 +1355,7 @@ function Start-Catalog($arguments, [string]$source) {
 
 function Confirm-Flash([string]$text,[switch]$Warning) {
     $icon = if ($Warning) { 'Warning' } else { 'Question' }
-    $text += [Environment]::NewLine + [Environment]::NewLine + 'Все действия выполняются на свой страх и риск. Скорректируйте выбор файла при сомнениях. Не отключайте плату во время записи.'
+    $text += $newline + $newline + 'Все действия по прошивке вы выполняете на свой страх и риск. Возможны потеря данных и неработоспособность платы. Результат и сохранность данных не гарантируются. Сделайте резервную копию и обеспечьте стабильное питание.'
     return [Windows.Forms.MessageBox]::Show($form,$text,$form.Text,'YesNo',$icon,'Button2') -eq 'Yes'
 }
 
@@ -1188,17 +1373,31 @@ function Start-Ota([string]$mode) {
                 $status.Text = "Найдено COM-портов: $($ports.Values.Count)."
                 Save-OperationJournal 'Поиск USB-устройств' $status.Text $log.Text
             }
-            1 {
+            { $_ -in @(1,3) } {
+                $method.SelectedIndex = 1
                 $state.AutoCheckKey = ''
                 $state.Device = $null
-                Start-Engine 'List' 'ota_app.py' @('--scan-ble')
+                $state.ActiveBleKey = ''
+                $state.BleDevices = @{}
+                $state.ScanSelection = ''
+                $state.ScanStoppedForSelection = $false
+                $address.Items.Clear()
+                $address.Text = ''
+                Start-Engine 'BleScan' 'ota_app.py' @('--scan-ble-combined')
             }
-            3 { Start-Engine 'DfuList' 'nrf_flash.py' @('scan') }
         }
         return
     }
     $target = Get-Target
     $drive = Uses-Uf2Drive
+    if ($transport -in @(1,3) -and $mode -ne 'Export') {
+        $observed = $state.BleDevices[$target]
+        if ($observed.kind -eq 'ambiguous' -or ($transport -eq 3 -and $observed.kind -ne 'dfu') -or
+            ($transport -eq 1 -and $observed.kind -eq 'dfu')) {
+            Show-Notice 'Найдите и выберите устройство нужного типа в списке Bluetooth.'
+            return
+        }
+    }
     if ($mode -eq 'Info' -and $drive) { Select-Uf2Disk; return }
     if ($mode -eq 'Catalog') {
         $catalogSource = Select-FirmwareSource
@@ -1325,11 +1524,19 @@ function Start-Ota([string]$mode) {
 
 function Finish-Engine([int]$exitCode) {
     if ($exitCode -ne 0) {
+        if ($state.Mode -eq 'Update' -and $state.Verification -in @('unknown','different_build','wrong_target')) {
+            $state.Device = $null
+            $state.AutoCheckKey = ''
+            $status.Text = 'Результат не подтверждён. Проверьте устройство, не повторяйте прошивку.'
+            $log.AppendText($status.Text + $newline)
+            $tips.SetToolTip($status,$status.Text)
+            return
+        }
         $status.Text = if ($state.BluetoothErrorText) { $state.BluetoothErrorText } else {
             "Ошибка операции (код $exitCode). Подробности в журнале."
         }
         $tips.SetToolTip($status,$status.Text)
-        if ($state.Mode -in @('List','DfuList') -and $state.BluetoothErrorText) { Show-Notice $state.BluetoothErrorText }
+        if ($state.Mode -eq 'BleScan' -and $state.BluetoothErrorText) { Show-Notice $state.BluetoothErrorText }
         return
     }
     switch ($state.Mode) {
@@ -1394,35 +1601,26 @@ function Finish-Engine([int]$exitCode) {
             $status.Text = 'Диск UF2 проверен.'
             $log.AppendText("$($state.Drive.model) · UF2 $($state.Drive.version)" + $newline)
         }
-        'DfuList' {
-            $state.DfuDevices = @{}
-            $address.Items.Clear()
-            $address.Text = ''
-            $model.SelectedIndex = 0
-            foreach ($device in (ConvertFrom-Json $state.Text)) {
-                if (!$device -or !$device.address) { continue }
-                $state.DfuDevices[$device.address] = $device
-                $label = "$($device.name) ($($device.address))"
-                $null = $address.Items.Add($label)
-                $log.AppendText($label + $newline)
+        'BleScan' {
+            $count = $address.Items.Count
+            $status.Text = "Найдено устройств Bluetooth: $count."
+            if ($state.ScanSelection) {
+                if ((Get-Target) -eq $state.ScanSelection) { Select-BleTarget }
+            } elseif ($count -eq 1) {
+                $address.SelectedIndex = 0
+                Select-BleTarget
             }
-            if ($address.Items.Count -eq 1) { $address.SelectedIndex = 0 }
-            $status.Text = "Найдено загрузчиков: $($address.Items.Count)."
-        }
-        'List' {
-            $address.Items.Clear()
-            foreach ($item in [regex]::Matches($state.Text,'(?im)^\s*((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\s+(.+?)\s+RSSI\s+[-0-9]+\s*$')) {
-                $null = $address.Items.Add("$($item.Groups[2].Value) ($($item.Groups[1].Value))")
-            }
-            if ($address.Items.Count -eq 1) { $address.SelectedIndex = 0; Queue-DeviceCheck }
-            $status.Text = "Найдено устройств Bluetooth: $($address.Items.Count)."
+            $state.ScanSelection = ''
+            $state.ScanStoppedForSelection = $false
         }
         'Export' { $status.Text = 'DFU-пакет сохранён.' }
         default {
             $state.Device = $null
             if ($state.Mode -eq 'Uf2Write') { $state.Drive = $null; $address.Text = '' }
             Set-Firmware ''
-            $status.Text = 'Утилита завершила запись. Дождитесь перезагрузки платы.'
+            $status.Text = if ($state.Mode -eq 'Update' -and $state.Verification -eq 'confirmed') {
+                'Запись завершена. Новая сборка подтверждена после перезапуска.'
+            } else { 'Запись закончена. Дождитесь перезапуска и проверьте устройство.' }
         }
     }
 }
@@ -1436,6 +1634,16 @@ $portTimer.Add_Tick({ if (-not $state.Process) { Refresh-Ports } })
 function Receive-EngineLine([string]$stream, [string]$line) {
     if ($stream -eq 'Errors' -and $line.StartsWith('Bluetooth. ', [StringComparison]::Ordinal)) {
         $state.BluetoothErrorText = $line
+    }
+    if ($stream -eq 'Output' -and $state.Mode -eq 'BleScan') {
+        try { Add-BleScanRecord (ConvertFrom-Json $line -ErrorAction Stop) }
+        catch { $log.AppendText($line + $newline) }
+        return
+    }
+    if ($stream -eq 'Output' -and $state.Mode -eq 'Update' -and
+        $line -cmatch '^OTA_VERIFY_STATUS (confirmed|unknown|different_build|wrong_target)$') {
+        $state.Verification = $Matches[1]
+        return
     }
     if ($line.StartsWith('OTA_PROGRESS ', [StringComparison]::Ordinal)) {
         if ($state.Mode -in $transferModes -and $line -cmatch '\AOTA_PROGRESS ([0-9]{1,19}) ([0-9]{1,19})\z') {
@@ -1454,7 +1662,7 @@ function Receive-EngineLine([string]$stream, [string]$line) {
         }
         return
     }
-    if ($stream -eq 'Output' -and ($state.Mode -in $structuredModes -or $state.Mode -eq 'List')) {
+    if ($stream -eq 'Output' -and $state.Mode -in $structuredModes) {
         $state.Text += $line + $newline
     }
     if ($stream -eq 'Errors' -or $state.Mode -notin $structuredModes) {
@@ -1477,6 +1685,7 @@ function Receive-EngineOutput {
     if ($state.Output -or $state.Errors -or -not $state.Process.HasExited) { return }
     $timer.Stop()
     $exitCode = $state.Process.ExitCode
+    if ($state.Mode -eq 'BleScan' -and $state.ScanStoppedForSelection) { $exitCode = 0 }
     $state.Process.Dispose()
     $state.Process = $null
     $mode = $state.Mode
@@ -1484,7 +1693,10 @@ function Receive-EngineOutput {
     $result = if ($exitCode -eq 0) { 'Операция завершена.' } else { "Ошибка операции (код $exitCode)." }
     $transfer = $mode -in $transferModes
     try {
-        if ($exitCode -ne 0) { Set-OperationProgress 'Операция прервана' $state.ProgressPercent -Failed }
+        if ($mode -eq 'Update' -and $state.Verification -in @('unknown','different_build','wrong_target')) {
+            Set-OperationProgress 'Результат записи не подтверждён' $state.ProgressPercent
+            $result = 'Результат не подтверждён.'
+        } elseif ($exitCode -ne 0) { Set-OperationProgress 'Операция прервана' $state.ProgressPercent -Failed }
         elseif (-not $transfer) { Set-OperationProgress '' }
         Finish-Engine $exitCode
         if ($exitCode -eq 0 -and $transfer) {
@@ -1511,8 +1723,37 @@ function Receive-EngineOutput {
 }
 $timer.Add_Tick({ Receive-EngineOutput })
 
-$newNode.Add_Click({ Start-Ota 'NewNode' })
-$usbFlash.Add_Click({ Start-Ota 'USBFlash' })
+function Show-UsbRecovery {
+    if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
+    $dialog = New-Object Windows.Forms.Form
+    try {
+        $dialog.Text = 'Установка с нуля / восстановление'
+        $dialog.Icon = $form.Icon
+        $dialog.Font = $form.Font
+        $dialog.StartPosition = 'CenterParent'
+        $dialog.AutoScaleDimensions = [Drawing.SizeF]::new(96,96)
+        $dialog.AutoScaleMode = 'Dpi'
+        $dialog.BackColor = $palette.Surface
+        $dialog.FormBorderStyle = 'FixedDialog'
+        $dialog.ClientSize = [Drawing.Size]::new(500,171)
+        $dialog.MinimizeBox = $false
+        $dialog.MaximizeBox = $false
+        $restore = Add-Control Button 'Восстановить без полной очистки' 16 15 468 40 $dialog
+        $restore.DialogResult = 'Yes'
+        $erase = Add-Control Button 'Установить со стиранием данных…' 16 65 468 40 $dialog
+        $erase.DialogResult = 'No'
+        $close = Add-Control Button 'Отмена' 360 120 124 35 $dialog 'Quiet'
+        $close.DialogResult = 'Cancel'
+        $dialog.ActiveControl = $close
+        $dialog.CancelButton = $close
+        switch ($dialog.ShowDialog($form)) {
+            'Yes' { Start-Ota 'USBFlash' }
+            'No' { Start-Ota 'NewNode' }
+        }
+    } finally { $dialog.Dispose() }
+}
+
+$usbFlash.Add_Click({ Show-UsbRecovery })
 $find.Add_Click({ Start-Ota 'List' })
 $info.Add_Click({ Start-Ota 'Info' })
 $update.Add_Click({ Start-Ota 'Update' })
@@ -1583,9 +1824,22 @@ function Test-OperationProgress {
             throw 'The Bluetooth failure and its instruction must be shown.'
         }
 
-        Start-ProgressFixture 'List' @('print("02:00:00:12:34:56 Test device RSSI -45")')
-        Wait-ProgressFixture { !$state.Process } 'Device discovery did not finish'
-        if ($address.Items.Count -ne 1 -or $state.ProgressTitle) { throw 'Discovery must preserve its results and clear the progress area' }
+        Start-ProgressFixture 'Update' @('import sys', 'print("OTA_PROGRESS 100 100")', 'print("OTA_VERIFY_STATUS unknown")', 'sys.exit(1)')
+        Wait-ProgressFixture { !$state.Process } 'Unverified update did not finish'
+        if ($state.Verification -ne 'unknown' -or $firmware.Text -ne 'smoke.uf2' -or
+            $status.Text -notlike 'Результат не подтверждён*' -or $log.Text -like '*OTA_VERIFY_STATUS*') {
+            throw 'An unverified reboot must not be reported as a failed write or discard the selected file.'
+        }
+
+        $method.SelectedIndex = 1
+        Start-ProgressFixture 'BleScan' @('import json',
+            'print(json.dumps({"kind":"dfu","name":"loader fixture","address":"02:00:00:12:34:56","board":"heltec-t114"})); input()')
+        Wait-ProgressFixture { $address.Items.Count -eq 1 } 'Device discovery did not stream a result before scan exit'
+        $address.SelectedIndex = 0
+        Select-BleTarget
+        Wait-ProgressFixture { !$state.Process } 'Selected device did not interrupt the read-only discovery'
+        if ($method.SelectedIndex -ne 3 -or (Get-Board) -ne 'heltec-t114' -or !$state.BleDevices[(Get-Target)] -or
+            $state.ProgressTitle) { throw 'Combined discovery must retain and route the selected loader.' }
     } finally {
         if ($state.Process) {
             $timer.Stop()
@@ -1598,19 +1852,22 @@ function Test-OperationProgress {
 
 try {
     if ($SmokeTest -or $PreviewPath) {
-        if ($method.Items.Count -ne 4 -or $form.Icon -eq $null) { throw 'Windows UI failed to initialize' }
+        if ($transportButtons.Count -ne 3 -or $form.Icon -eq $null) { throw 'Windows UI failed to initialize' }
+        $releaseItems = @(@{ tag='r1'; prerelease=$false }, @{ tag='t2'; prerelease=$true })
+        if (@(Get-CatalogChannel $releaseItems $false).tag -ne 'r1' -or
+            @(Get-CatalogChannel $releaseItems $true).tag -ne 't2') { throw 'Catalog release channels are not separate.' }
         $deltaLabel = Get-AssetDetails @{ format = '.mcfd'; base = 192; build = 194; size = 24576 }
         if ($deltaLabel -notlike '*r192 → r194*') { throw 'Firmware delta must identify both builds.' }
         $firmware.Text = 'test.bin'
         $method.SelectedIndex = 2
         $address.Text = '192.168.1.50'
         if ($firmware.Text -or '.bin' -in @(Get-Formats) -or (Get-Target) -ne '192.168.1.50:5000') { throw 'TCP firmware selection failed' }
-        $method.SelectedIndex = 3
-        if ($update.Text -ne 'Начать' -or '.uf2' -notin @(Get-Formats)) { throw 'DFU mode failed' }
-        $state.Mode = 'DfuList'
-        $state.Text = '[{"name":"HT-n5262-OTA","address":"02:00:00:12:34:56","board":"heltec-t114"}]'
+        $method.SelectedIndex = 1
+        $state.Mode = 'BleScan'
+        Receive-EngineLine 'Output' '{"kind":"dfu","name":"HT-n5262-OTA","address":"02:00:00:12:34:56","board":"heltec-t114"}'
         Finish-Engine 0
-        if ((Get-Board) -ne 'heltec-t114' -or (Get-Target) -ne '02:00:00:12:34:56') { throw 'DFU selection failed' }
+        if ($method.SelectedIndex -ne 3 -or $update.Text -ne 'Установить UF2 по Bluetooth' -or '.uf2' -notin @(Get-Formats) -or
+            (Get-Board) -ne 'heltec-t114' -or (Get-Target) -ne '02:00:00:12:34:56') { throw 'DFU routing and selection failed' }
         $clientSize = $form.ClientSize
         Switch-Journal
         if (!$state.JournalOpen -or $journalToggle.Text -ne 'Свернуть') { throw 'Journal expansion failed' }
@@ -1674,5 +1931,8 @@ try {
     $timer.Dispose()
     $brandIcon.Image.Dispose()
     $form.Dispose()
-    foreach ($font in @($sectionFont, $buttonFont, $smallFont, $titleFont, $logFont)) { $font.Dispose() }
+    foreach ($font in @($uiFont, $sectionFont, $buttonFont, $smallFont, $titleFont, $logFont)) { $font.Dispose() }
+    foreach ($path in $registeredFonts) {
+        $null = [OtaAppFontResources]::RemoveFontResourceExW($path, 0x10, [IntPtr]::Zero)
+    }
 }
