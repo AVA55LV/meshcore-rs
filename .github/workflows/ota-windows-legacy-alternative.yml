@@ -1,0 +1,110 @@
+name: Verify and publish the Windows Legacy alternative
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: [.github/workflows/ota-windows-legacy-alternative.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ota-release-1.4.0-write
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build and verify Legacy x86
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = 'tools/desktop-flasher/windows-legacy'
+          $fast = 'tools/desktop-flasher/windows-fast-release'
+          $base = 'tools/desktop-flasher'
+          $work = 'legacy-out'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $embed = "$work/python38-win32.zip"
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.8.10/python-3.8.10-embed-win32.zip' -OutFile $embed
+          if ((Get-FileHash $embed -Algorithm SHA256).Hash.ToLowerInvariant() -ne '760dc79bcb434ee80b1001a30bb6f798287881851bac6d8137867894d40ef1fc') { throw 'CPython hash mismatch' }
+          python -m pip download --only-binary=:all: --no-deps --platform win32 --python-version 3.8 --implementation cp --abi cp38 --dest "$work/wh" pyserial==3.5 pyserial-asyncio-fast==0.14 bitstring==4.2.3 bitarray==2.9.3 ecdsa==0.19.1 intelhex==2.3.0 PyYAML==6.0.2 reedsolo==1.7.0 six==1.17.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip wheel --no-deps --wheel-dir "$work/wh" esptool==4.8.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python "$src/make_legacy_source.py" $base $fast "$work/generated"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python "$src/package_legacy.py" $base "$work/generated" $work $embed "$work/wh"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir=(Resolve-Path $work).Path
+          $g=(Resolve-Path "$work/generated").Path
+          $exe=Join-Path $dir 'ota-app-1.4.1-Windows-Legacy-x86-x64.exe'
+          $icon=(Resolve-Path "$base/ommesh.ico").Path
+          $ui=Join-Path $g 'MeshCore.ps1'
+          $zip=Join-Path $dir 'bundle.zip'
+          $a=Join-Path $g 'PortableLauncher.cs'
+          $b=Join-Path $g 'CachedEngine.cs'
+          $c=Join-Path $dir 'BundleIdentity.cs'
+          & "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x86 /optimize+ /codepage:65001 "/win32icon:$icon" "/reference:System.Windows.Forms.dll,System.Drawing.dll,System.IO.Compression.dll" "/out:$exe" "/resource:$ui,MeshCore.ps1" "/resource:$zip,bundle.zip" $a $b $c
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "$fast/Test-Windows.ps1" $exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$src/test-engine.ps1"
+          (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -Encoding ascii "$work/verified.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-windows-legacy
+          retention-days: 10
+          path: |
+            legacy-out/ota-app-1.4.1-Windows-Legacy-x86-x64.exe
+            legacy-out/verified.sha256
+          if-no-files-found: error
+  verify:
+    needs: build
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    runs-on: windows-2025
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-windows-legacy
+          path: legacy
+      - name: Verify the exact same EXE on Windows Server 2025
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe = (Resolve-Path 'legacy/ota-app-1.4.1-Windows-Legacy-x86-x64.exe').Path
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne (Get-Content 'legacy/verified.sha256' -Raw).Trim()) { throw 'Artifact mismatch' }
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools/desktop-flasher/windows-fast-release/Test-Windows.ps1 $exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & 'tools/desktop-flasher/windows-legacy/test-engine.ps1'
+  publish:
+    needs: [build, verify]
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-windows-legacy
+          path: legacy
+      - name: Add verified alternative and update compatibility notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exe=legacy/ota-app-1.4.1-Windows-Legacy-x86-x64.exe
+          test "$(sha256sum "$exe" | cut -d' ' -f1)" = "$(tr -d '\r\n' < legacy/verified.sha256)"
+          bash tools/desktop-flasher/windows-legacy/publish-legacy.sh "$exe"
