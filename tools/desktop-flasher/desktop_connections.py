@@ -51,6 +51,20 @@ class Evidence:
 
 async def scan_bluetooth(callback=None, timeout=10, stop_event=None):
     """Report changed rows immediately; a stop event releases the adapter for an early probe."""
+    import win_gatt
+    if win_gatt.selected():
+        if stop_event is not None and stop_event.is_set():
+            return []
+        try:
+            rows = await win_gatt.background(win_gatt.inventory)
+        except OSError as error:
+            raise BluetoothScanUnavailable(str(error)) from error
+        for row in rows:
+            if row["kind"] == "dfu":
+                row["board"] = _advertised_board(row["name"])
+            if callback and (stop_event is None or not stop_event.is_set()):
+                callback(row.copy())
+        return rows
     from bleak import BleakScanner
     from bleak.exc import BleakBluetoothNotAvailableError, BleakBluetoothNotAvailableReason
 

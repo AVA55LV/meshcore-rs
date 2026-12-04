@@ -235,6 +235,11 @@ def write_uf2(path, root, board=None, log=print, *, progress=None):
 
 
 async def scan_dfu(timeout=10):
+    import win_gatt
+    if win_gatt.selected():
+        rows = await win_gatt.background(win_gatt.inventory)
+        return [{"address": row["address"], "name": row["name"], "board": _advertised_board(row["name"])}
+                for row in rows if row["kind"] == "dfu"]
     found = await discover_ble(timeout)
     items = []
     for device, advertisement in found.values():
@@ -314,7 +319,46 @@ async def _transfer_legacy(image, control, packet, notice, log, *, progress=None
     log("Отправлена команда перезагрузки. Проверьте версию после запуска платы.")
 
 
+async def _install_paired_dfu(address, path, board, log, progress):
+    import win_gatt
+    _check_board(path, board, None)
+    _, image = _read_uf2(path)
+    session = win_gatt.Session(address, DFU)
+    try:
+        await win_gatt.background(session.connect)
+        _check_board(path, board, _advertised_board(session.name))
+        ctl, pkt = session.require(CONTROL, PACKET)
+        if not pkt.write_no_response:
+            raise OSError("Nordic DFU: загрузчик не поддерживает передачу пакетов без ответа.")
+        replies = asyncio.Queue()
+        await win_gatt.notifications(session, ctl, replies)
+
+        async def control(data):
+            try:
+                await win_gatt.background(session.write, ctl, data, True)
+            except OSError as exc:
+                if data in (b"\x05", b"\x06"):
+                    raise DfuResetUnconfirmed("Windows не подтвердила перезагрузку. Проверьте плату; не отправляйте эту команду повторно вслепую.") from exc
+                raise
+
+        async def packet(data):
+            await win_gatt.background(session.write, pkt, data, False)
+
+        async def notice():
+            try:
+                return await asyncio.wait_for(replies.get(), 60)
+            except asyncio.TimeoutError as exc:
+                raise OSError("Истекло время ожидания ответа DFU. Проверьте, осталась ли плата в BLE OTA.") from exc
+
+        await _transfer_legacy(image, control, packet, notice, log, progress=progress)
+    finally:
+        await win_gatt.background(session.close)
+
+
 async def install_dfu(address, path, board, log=print, *, progress=None):
+    import win_gatt
+    if win_gatt.selected():
+        return await _install_paired_dfu(address, path, board, log, progress)
     from bleak import BleakClient, BleakScanner
     from bleak.exc import BleakError
 
@@ -380,6 +424,20 @@ class DfuResetUnconfirmed(OSError):
 
 async def reset_dfu(address, log=print, *, timeout=10):
     """Send only Legacy Reset System, never Start, Activate or an image packet."""
+    import win_gatt
+    if win_gatt.selected():
+        session = win_gatt.Session(address, DFU)
+        try:
+            await win_gatt.background(session.connect)
+            ch, _ = session.require(CONTROL, PACKET, notify=False)
+            try:
+                await win_gatt.background(session.write, ch, b"\x06", True)
+            except OSError as exc:
+                raise DfuResetUnconfirmed("Связь или подтверждение команды потеряны. Проверьте плату перед повтором.") from exc
+            log("Загрузчик принял команду перезагрузки. Проверьте, запустилась ли рабочая прошивка.")
+            return "still_connected"
+        finally:
+            await win_gatt.background(session.close)
     from bleak import BleakClient, BleakScanner
     from bleak.exc import BleakError
 

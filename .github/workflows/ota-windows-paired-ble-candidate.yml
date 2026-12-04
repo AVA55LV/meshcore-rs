@@ -1,0 +1,62 @@
+name: Build test-only OTA Windows EXE with paired BLE
+on:
+  push:
+    branches: [ota-windows-paired-ble-candidate]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test GATT ABI, transport and DFU against local fixtures
+        working-directory: tools/desktop-flasher
+        run: python -m unittest -v test_win_gatt test_ota_size
+      - name: Build and verify both bundled modes
+        shell: pwsh
+        run: |
+          & tools/desktop-flasher/windows-unified/build-unified.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Exercise GATT using the packaged x86 compatibility runtime
+        shell: pwsh
+        run: |
+          $cache=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ota-app/engine-cache'
+          $bundle=Get-ChildItem -LiteralPath $cache -Directory -Filter 'unified-legacy-v1-*'
+          if (@($bundle).Count -ne 1) { throw 'Expected one legacy cache directory' }
+          $engine=Join-Path $bundle.FullName 'engine'
+          $fixture=(Resolve-Path 'tools/desktop-flasher/test_win_gatt.py').Path
+          & (Join-Path $engine 'python.exe') -X utf8 -c "import runpy,sys; f,engine=sys.argv[1:]; sys.path.insert(0,engine); import win_gatt; assert win_gatt.selected(); sys.argv=[f]; runpy.run_path(f,run_name='__main__')" $fixture $engine
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ota-windows-paired-ble-TEST
+          retention-days: 14
+          path: |
+            unified-out/ota-app-1.4.0-Windows-x86-x64.exe
+            unified-out/verified.sha256
+          if-no-files-found: error
+  verify:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ota-windows-paired-ble-TEST
+          path: candidate
+      - name: Verify the exact same candidate on Server 2025
+        shell: pwsh
+        run: |
+          $exe=(Resolve-Path 'candidate/ota-app-1.4.0-Windows-x86-x64.exe').Path
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne (Get-Content 'candidate/verified.sha256' -Raw).Trim()) { throw 'Artifact mismatch' }
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools/desktop-flasher/windows-unified/Test-Unified.ps1 $exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

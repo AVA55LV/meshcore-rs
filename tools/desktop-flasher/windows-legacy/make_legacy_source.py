@@ -5,11 +5,14 @@ from pathlib import Path
 import shutil
 import re
 
-base, single, target = map(Path, sys.argv[1:])
+base, single, target = map(Path, sys.argv[1:4])
+paired_gatt = sys.argv[4:] == ["--paired-gatt"]
+if sys.argv[4:] and not paired_gatt:
+    raise SystemExit("Unknown option")
 target.mkdir(parents=True, exist_ok=True)
 engine=target/'engine'
 engine.mkdir(exist_ok=True)
-names='usb_flash.py ota_app.py meshcore_ota.py firmware_catalog.py firmware_library.py nrf_flash.py ble_scan.py desktop_connections.py'.split()
+names='usb_flash.py ota_app.py meshcore_ota.py firmware_catalog.py firmware_library.py nrf_flash.py ble_scan.py desktop_connections.py win_gatt.py'.split()
 for name in names:
     text=(base/name).read_text(encoding="utf-8-sig")
     body=ast.parse(text).body
@@ -51,20 +54,21 @@ for name in ('PortableLauncher.cs','CachedEngine.cs','MeshCore.ps1'):
     shutil.copyfile(single/name,target/name)
 p=target/'MeshCore.ps1'
 replace(p,"$form.Text = 'ota-app 1.4.1 · MeshCore'","$form.Text = 'ota-app · MeshCore Legacy (Windows 7 / 8.x)'")
-replace(p,'''        $tile.Tag.Fill = if ($active)''','''        if ($tile.Tag.Mode -eq 1) {
+if not paired_gatt:
+    replace(p,'''        $tile.Tag.Fill = if ($active)''','''        if ($tile.Tag.Mode -eq 1) {
             $tile.Enabled = $false
             $tile.AccessibleDescription = 'Bluetooth LE недоступен в Legacy. Используйте USB или Wi-Fi.'
         }
         $tile.Tag.Fill = if ($active)''')
-replace(p,'''        if ($sender.Tag.Mode -eq 1 -and $method.SelectedIndex -eq 3) { return }''','''        if ($sender.Tag.Mode -eq 1) { return }''')
-replace(p,'''    $transport = $method.SelectedIndex
+    replace(p,'''        if ($sender.Tag.Mode -eq 1 -and $method.SelectedIndex -eq 3) { return }''','''        if ($sender.Tag.Mode -eq 1) { return }''')
+    replace(p,'''    $transport = $method.SelectedIndex
     if ($mode -eq 'List')''','''    $transport = $method.SelectedIndex
     if ($transport -in @(1,3)) {
         Show-Notice 'Bluetooth LE недоступен в Legacy. Используйте USB или Wi-Fi.'
         return
     }
     if ($mode -eq 'List')''')
-replace(p,"$status = Add-Control Label 'Готово к работе'", "$status = Add-Control Label 'Legacy: USB и Wi-Fi, без Bluetooth LE'")
+    replace(p,"$status = Add-Control Label 'Готово к работе'", "$status = Add-Control Label 'Legacy: USB и Wi-Fi, без Bluetooth LE'")
 p=target/'PortableLauncher.cs'
 replace(p,'[assembly: AssemblyInformationalVersion("1.4.1")]','[assembly: AssemblyInformationalVersion("1.4.1-legacy-test")]')
 p=target/'CachedEngine.cs'
@@ -73,18 +77,19 @@ replace(p,'"engine/python311.zip"','"engine/python38.zip"')
 replace(p,'"v1-" + BundleIdentity','"legacy-v1-" + BundleIdentity')
 # CLI rejection is independent of the disabled GUI button. No scan or GATT
 # method is selected on the legacy build, even when called by hand.
-p=engine/'ota_app.py'
-replace(p,'''    try:
+if not paired_gatt:
+    p=engine/'ota_app.py'
+    replace(p,'''    try:
         await list_ble_devices()
     except Exception as e:  # no adapter, or Bluetooth off
         log(f"no BLE: {e or type(e).__name__}")''','''    log("Bluetooth LE недоступен в Legacy. Используйте USB или Wi-Fi.")''')
-replace(p,'''    if args.list:
+    replace(p,'''    if args.list:
         return await list_devices()''','''    if args.ble or args.scan_ble or args.scan_ble_combined:
         ap.error("Bluetooth LE недоступен в Legacy. Используйте USB или Wi-Fi.")
     if args.list:
         return await list_devices()''')
-p=engine/'nrf_flash.py'
-replace(p,'''    args = parser.parse_args()
+    p=engine/'nrf_flash.py'
+    replace(p,'''    args = parser.parse_args()
     progress = cli_progress()''','''    args = parser.parse_args()
     if args.command in ("scan", "dfu", "dfu-reset"):
         parser.error("Bluetooth LE недоступен в Legacy. При наличии USB-загрузчика используйте UF2.")

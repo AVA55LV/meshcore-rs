@@ -7,9 +7,9 @@ def require_replace(src,a,b,n=1):
     assert src.count(a)==n,(a,src.count(a))
     return src.replace(a,b)
 s=(fast/'PortableLauncher.cs').read_text(encoding="utf-8-sig")
-s=require_replace(s,'AssemblyVersion("1.4.1.0")','AssemblyVersion("1.4.2.0")')
-s=require_replace(s,'AssemblyFileVersion("1.4.1.0")','AssemblyFileVersion("1.4.2.0")')
-s=require_replace(s,'AssemblyInformationalVersion("1.4.1")','AssemblyInformationalVersion("1.4.2")')
+s=require_replace(s,'AssemblyVersion("1.4.1.0")','AssemblyVersion("1.4.3.0")')
+s=require_replace(s,'AssemblyFileVersion("1.4.1.0")','AssemblyFileVersion("1.4.3.0")')
+s=require_replace(s,'AssemblyInformationalVersion("1.4.1")','AssemblyInformationalVersion("1.4.3-test")')
 s=require_replace(s,'        bool verify = Array.IndexOf(args, "--verify-package") >= 0;', '''        bool verify = Array.IndexOf(args, "--verify-package") >= 0;
         bool legacyCheck = Array.IndexOf(args, "--legacy-check") >= 0;''')
 s=require_replace(s,'''            WriteLog(log, "launcher " + Environment.Version + " " + Environment.OSVersion.Version);
@@ -50,8 +50,11 @@ s=s[:start]+s[end:]
 s=require_replace(s,'            File.WriteAllText(Path.Combine(staging, ".ready"), BundleSha);','''            TestEmbeddedPython(staging);
             File.WriteAllText(Path.Combine(staging, ".ready"), BundleSha);''')
 (out/'CachedEngine.cs').write_text(s,encoding="utf-8")
-m=(fast/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app 1.4.1 · MeshCore','ota-app 1.4.2 · MeshCore')
-l=(legacy/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app · MeshCore Legacy (Windows 7 / 8.x)','ota-app 1.4.2 · MeshCore (режим совместимости)').replace('Legacy: USB и Wi-Fi, без Bluetooth LE','Режим совместимости: USB и Wi-Fi, без Bluetooth LE')
+m=(fast/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app 1.4.1 · MeshCore','ota-app 1.4.3-test · MeshCore')
+l=(legacy/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app · MeshCore Legacy (Windows 7 / 8.x)','ota-app 1.4.3-test · MeshCore (режим совместимости)').replace('Готово к работе', 'Готово · BLE: сначала сопрягите плату в Windows', 1)
+l=l.replace("$pinLabel.Visible = $ble", "$pinLabel.Visible = $false").replace("$pin.Visible = $ble", "$pin.Visible = $false")
+l=l.replace("Если устройство показывает PIN, введите его.", "Если плата запрашивает PIN, выполните сопряжение в настройках Bluetooth Windows.")
+l=l.replace("Переведите плату в BLE OTA, нажмите", "Переведите плату в BLE OTA, выполните сопряжение загрузчика в настройках Windows, нажмите")
 (out/'MeshCore.ps1').write_text(m,encoding='utf-8-sig')
 (out/'MeshCore.Legacy.ps1').write_text(l,encoding='utf-8-sig')
 (out/'BundleIdentity.cs').write_text('''internal static class BundleIdentity {

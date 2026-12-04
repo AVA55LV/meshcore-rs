@@ -326,10 +326,46 @@ class BleLink(Link):
         await self.client.disconnect()
 
 
+class PairedBleLink(Link):
+    @classmethod
+    async def open(cls, address):
+        import win_gatt
+        link = cls()
+        try:
+            link.session = win_gatt.Session(address, NUS_SERVICE)
+            await win_gatt.background(link.session.connect)
+            link.rx = link.session.chars.get(NUS_RX)
+            tx = link.session.chars.get(NUS_TX)
+            if link.rx is None or not link.rx.write or tx is None:
+                raise OSError("Не найдены обязательные характеристики MeshCore UART.")
+            await win_gatt.notifications(link.session, tx, link.frames)
+            return link
+        except (ValueError, OSError) as exc:
+            if hasattr(link, "session"):
+                await win_gatt.background(link.session.close)
+            raise BluetoothLinkError(str(exc)) from exc
+
+    async def send(self, frame, confirm=True):
+        import win_gatt
+        try:
+            await win_gatt.background(self.session.write, self.rx, frame, confirm)
+        except (OSError, ValueError) as exc:
+            raise BluetoothLinkError(str(exc)) from exc
+
+    async def close(self):
+        import win_gatt
+        await win_gatt.background(self.session.close)
+
+
 async def open_link(args):
     if args.port:
         return await SerialLink.open(args.port)
     if args.ble:
+        import win_gatt
+        if win_gatt.selected():
+            if args.pin:
+                raise BluetoothLinkError("В этой версии Windows введите PIN при сопряжении в настройках Bluetooth, затем очистите поле PIN в программе.")
+            return await PairedBleLink.open(args.ble)
         if args.pin and not getattr(args, "paired", False):
             if sys.platform != "win32":
                 sys.exit("--pin pairs on Windows only. On macOS leave it out: the system asks for the PIN when it "
@@ -488,6 +524,12 @@ async def list_devices():
 
 
 async def list_ble_devices():
+    import win_gatt
+    if win_gatt.selected():
+        for row in await scan_bluetooth():
+            if row["kind"] == "meshcore":
+                print(f'{row["address"]}  {row["name"]}  (сопряжено)')
+        return
     log("MeshCore devices advertising over BLE (--ble), 10 s:")
     found = await discover_ble()
     devices = sorted(((adv.rssi, d.address, adv.local_name or d.name or "") for d, adv in found.values()

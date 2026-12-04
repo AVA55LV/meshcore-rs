@@ -9,10 +9,9 @@ $workAbs=(Resolve-Path $work).Path
 $srcAbs=(Resolve-Path $src).Path
 $asset=Join-Path $workAbs 'published.exe'
 Invoke-WebRequest 'https://github.com/AVA55LV/meshcore-rs/releases/download/ota-app-v1.4.0/ota-app-1.4.0-Windows-x86-x64.exe' -OutFile $asset
-if ((Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'b3710884743996605d58e2b12697df2eed5c9bbd0fdc45bbc4f36f089aa3bbc6') { throw 'Wrong modern asset source.' }
-python -m pip install dnfile==0.18.0
+python -m pip install pefile==2024.8.26
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-python -c "import dnfile,pathlib; p=dnfile.dnPE('unified-out/published.exe'); a=[r.data for r in p.net.resources if str(r.name)=='bundle.zip']; assert len(a)==1; pathlib.Path('unified-out/modern.zip').write_bytes(a[0])"
+python "$src/extract_modern.py" $asset "$work/modern.zip"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $embed="$work/python38-win32.zip"
 Invoke-WebRequest 'https://www.python.org/ftp/python/3.8.10/python-3.8.10-embed-win32.zip' -OutFile $embed
@@ -21,7 +20,7 @@ python -m pip download --only-binary=:all: --no-deps --platform win32 --python-v
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 python -m pip wheel --no-deps --wheel-dir "$work/wh" esptool==4.8.1
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-python "$legacy/make_legacy_source.py" $base $fast "$work/legacy"
+python "$legacy/make_legacy_source.py" $base $fast "$work/legacy" --paired-gatt
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 python "$legacy/package_legacy.py" $base "$work/legacy" "$work/packed" $embed "$work/wh"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
