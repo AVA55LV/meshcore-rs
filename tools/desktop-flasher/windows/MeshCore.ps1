@@ -815,16 +815,22 @@ function Add-BleScanRecord($device) {
     }
     $label = "$safeName · $kind ($id)"
     $state.UpdatingBleRows = $true
+    $refreshSelected = $false
     try {
         $row = -1
         for ($i=0; $i -lt $address.Items.Count; $i++) {
             if ($address.Items[$i].EndsWith("($id)",[StringComparison]::OrdinalIgnoreCase)) { $row=$i; break }
         }
         if ($row -lt 0) { $null = $address.Items.Add($label) }
-        elseif ($address.Items[$row] -ne $label) { $address.Items[$row] = $label }
+        elseif ($address.Items[$row] -ne $label) {
+            $refreshSelected = $row -eq $address.SelectedIndex -and !$state.BleTextEdited
+            $address.Items[$row] = $label
+            if ($refreshSelected) { $address.SelectedIndex = $row }
+        }
     } finally { $state.UpdatingBleRows = $false }
     $status.Text = "Найдено устройств Bluetooth: $($address.Items.Count). Можно выбрать в списке."
     Set-Controls
+    if ($refreshSelected -and !$address.DroppedDown) { Commit-BleRow }
 }
 
 function Select-BleTarget([switch]$Manual) {
