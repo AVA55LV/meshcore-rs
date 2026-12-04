@@ -1,0 +1,56 @@
+name: Move the Android warning to the top of ota-app 1.4.0
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: ['.github/workflows/ota-note-android-140.yml']
+permissions: {}
+jobs:
+  update:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app-android-draft-140' && github.event.before == '7fa4a44414d51b9dc19fc7c4c6dd7600d98bc431'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Move the existing Android paragraph and verify that nothing else changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          api=/repos/AVA55LV/meshcore-rs/releases/468743761
+          gh api "$api" > before.json
+          python3 - <<'PY'
+          import json, pathlib, re
+          before = json.loads(pathlib.Path("before.json").read_text())
+          assert before["id"] == 468743761 and before["tag_name"] == "ota-app-v1.4.0"
+          assert before["name"] == "ota-app 1.4.0" and not before["draft"]
+          body = before["body"]
+          cs = "\r\n" if "\r\n" in body else "\n"
+          plain = body.replace("\r\n", "\n")
+          rx = r"(?m)^Если старая Android-версия подписана другим ключом,[\s\S]*?Тестовые APK не входят в этот выпуск\.[ \t]*(?=\n|$)"
+          matches = list(re.finditer(rx, plain))
+          assert len(matches) == 1
+          m = matches[0]
+          assert "официальный подписанный APK" in m[0] and "офлайн-файлы" in m[0]
+          heading = "## Что нового\n"
+          assert plain.count(heading) == 1 and plain.index(heading) < m.start()
+          prefix, rest = plain.split(heading, 1)
+          assert prefix.strip() in ("", "# ota-app 1.4.0"), repr(prefix)
+          warning = "## Важно для Android\n\n" + m[0].strip() + "\n\n"
+          remaining = plain[:m.start()].rstrip("\n") + "\n\n" + plain[m.end():].lstrip("\n")
+          updated = remaining.replace(heading, warning + heading, 1).replace("\n", cs)
+          pathlib.Path("patch.json").write_text(json.dumps({"body": updated}))
+          PY
+          gh api --method PATCH "$api" --input patch.json > after.json
+          python3 - <<'PY'
+          import json, pathlib
+          def read(name):
+              return json.loads(pathlib.Path(name + ".json").read_text())
+          before, patch, after = map(read, ("before", "patch", "after"))
+          assert after["body"] == patch["body"]
+          for key in ("id", "name", "tag_name", "target_commitish", "draft", "prerelease", "published_at"):
+              assert before[key] == after[key], key
+          fields = lambda rel: sorted((a["id"], a["name"], a.get("digest")) for a in rel["assets"])
+          assert fields(before) == fields(after)
+          print(after["html_url"])
+          PY
