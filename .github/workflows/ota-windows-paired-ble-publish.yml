@@ -1,0 +1,24 @@
+name: Publish verified Windows BLE candidate in existing OTA release
+on:
+  push:
+    branches: [ota-windows-paired-ble-candidate]
+    paths: [.github/workflows/ota-windows-paired-ble-publish.yml]
+concurrency:
+  group: ota-release-1.4.0-write
+  cancel-in-progress: false
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-windows-paired-ble-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish only the previously verified Windows executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/desktop-flasher/windows-unified/publish-paired-ble.sh
