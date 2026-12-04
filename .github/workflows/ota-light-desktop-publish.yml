@@ -1,0 +1,31 @@
+name: Publish verified lightweight Linux packages
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: [.github/workflows/ota-light-desktop-publish.yml]
+
+concurrency:
+  group: ota-release-1.4.0-write
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app-android-draft-140'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the exact candidate run and replace the selected Unix assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The full set is the default. Change to '1' for the explicitly authorized Linux-only fallback.
+          PUBLISH_LINUX_ONLY: '1'
+          MAC_ALT_RUN: '47378904256'
+          MAC_ALT_SHA: '51a080a9828d698d8b097f7a029f024c4d517138'
+        run: bash tools/desktop-flasher/publish-light-desktop.sh
