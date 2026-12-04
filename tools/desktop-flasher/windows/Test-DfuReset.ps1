@@ -17,7 +17,7 @@ foreach ($name in @('Get-Target','Get-BleObservation','Get-SelectedDfuResetTarge
 $mac = '02:00:00:12:34:56'
 $entry = @{ kind='dfu'; name="Loader`nName"; address=$mac }
 $state = @{ Process=$null; ActiveBleKey=$mac; BleDevices=@{ $mac=$entry }; Calls=0; Prompts=0; Notices=0 }
-$address = @{ Text="Loader ($mac)"; SelectedIndex=0 }
+$address = @{ Text="Loader ($mac)"; SelectedItem="Loader ($mac)"; SelectedIndex=0 }
 $method = @{ SelectedIndex=3 }
 $test = @{ Answer=$true; Switch=$false; Sent=$null }
 function Show-Notice($message) { $state.Notices++ }
