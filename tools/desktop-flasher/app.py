@@ -1,8 +1,6 @@
 """Русский интерфейс прошивальщика для macOS и Linux."""
-import asyncio
 import contextlib
 import io
-import multiprocessing
 import pathlib
 import queue
 import re
@@ -17,13 +15,15 @@ from serial.tools import list_ports
 
 import firmware_catalog
 import firmware_library
-import nrf_flash
 import operation_log
-import ota_app
-import usb_flash
-from desktop_connections import scan_bluetooth
 from desktop_fonts import register_noto
 from meshcore_ota import is_direct_esp_file, is_merged_esp_file
+
+
+async def scan_bluetooth(*args, **kwargs):
+    # Discovery stays import-free until the user actually chooses to scan.
+    from desktop_connections import scan_bluetooth as scan
+    return await scan(*args, **kwargs)
 
 
 USB = "USB"
@@ -198,6 +198,9 @@ class Flasher:
         self.events = queue.Queue()
         self.busy = False
         self.labels = {}
+        self.port_generation = 0
+        self.port_search = None
+        self.port_show_result = False
         self.ble = {}
         self.dfu = {}
         self.bt_scan_id = 0
@@ -512,18 +515,58 @@ class Flasher:
         else:
             self.preview.grid()
 
-    def ports(self):
-        if self.disk:
+    def ports(self, show_result=False):
+        if self.disk or self.method.get() != USB:
             return
+        self.port_show_result |= show_result
+        if show_result:
+            self.status.set("Поиск USB-портов…")
+        if self.port_search is not None:
+            return
+        token = self.port_generation
+        self.port_search = token
+
+        def run():
+            try:
+                ports = sorted(list_ports.comports())
+                labels = {f"{port.description} ({port.device})": port.device for port in ports}
+            except Exception as exc:
+                self.events.put(("ports", (token, None, str(exc) or type(exc).__name__)))
+            else:
+                self.events.put(("ports", (token, labels, None)))
+
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except RuntimeError as exc:
+            self.ports_finished(token, None, str(exc))
+
+    def ports_finished(self, token, labels, error):
+        self.port_search = None
+        if self.busy or self.disk or self.method.get() != USB:
+            return
+        if token != self.port_generation:
+            self.ports()
+            return
+        report, self.port_show_result = self.port_show_result, False
+        if error is not None:
+            if report and not self.busy:
+                self.status.set("Не удалось прочитать список USB-портов.")
+                self.save_operation_log("scan", self.status.get(), error)
+            return
+        # Do not restyle/revalidate the form while probing an unchanged list.
         current = self.labels.get(self.address.get(), self.address.get())
-        self.labels = {f"{port.description} ({port.device})": port.device for port in sorted(list_ports.comports())}
-        self.address.configure(values=tuple(self.labels))
-        selected = next((label for label, device in self.labels.items() if device == current), "")
-        if not selected and len(self.labels) == 1:
-            selected = next(iter(self.labels))
-        if selected != self.address.get():
-            self.address.set(selected)
-            self.queue_device_check()
+        if labels != self.labels or tuple(self.address["values"]) != tuple(labels):
+            self.labels = labels
+            self.address.configure(values=tuple(self.labels))
+            selected = next((label for label, device in self.labels.items() if device == current), "")
+            if not selected and len(self.labels) == 1:
+                selected = next(iter(self.labels))
+            if selected != self.address.get():
+                self.address.set(selected)
+                self.queue_device_check()
+        if report and not self.busy:
+            self.status.set(f"Портов найдено: {len(self.labels)}")
+            self.save_operation_log("scan", self.status.get(), "\n".join(self.labels))
 
     def target(self):
         transport, value = self.method.get(), self.address.get().strip()
@@ -553,6 +596,8 @@ class Flasher:
         self.changed()
 
     def changed(self, event=None):
+        self.port_generation += 1
+        self.port_show_result = False
         self.disk = None
         self.checked = None
         self.auto_checked = None
@@ -611,6 +656,7 @@ class Flasher:
         def run_scan():
             error = None
             try:
+                import asyncio
                 asyncio.run(scan_bluetooth(
                     lambda record: self.events.put(("bt-record", (token, record.copy()))),
                     timeout=time_left, stop_event=stop))
@@ -813,6 +859,7 @@ class Flasher:
 
     def pick_disk(self, select_only=False):
         if self.disk and not select_only:
+            self.port_generation += 1
             self.disk = None
             self.address.set("")
             self.ports()
@@ -822,10 +869,13 @@ class Flasher:
         if not path:
             return False
         try:
-            info = nrf_flash.inspect_uf2_drive(path)
+            from nrf_flash import inspect_uf2_drive
+            info = inspect_uf2_drive(path)
         except (OSError, ValueError) as exc:
             self.notice(str(exc))
             return False
+        self.port_generation += 1
+        self.port_show_result = False
         self.disk = (path, info)
         self.address.set(info.get("model") or path)
         self.target_changed()
@@ -856,9 +906,7 @@ class Flasher:
             if self.disk:
                 self.update_summary()
             else:
-                self.ports()
-                self.status.set(f"Портов найдено: {len(self.labels)}")
-                self.save_operation_log(op, self.status.get(), "\n".join(self.labels))
+                self.ports(show_result=True)
             return
         if op == "scan" and transport in (BLE, DFU):
             self.start_bluetooth_scan()
@@ -891,7 +939,8 @@ class Flasher:
         board = BOARD_NAMES.get(self.board.get())
         if op == "info" and self.disk:
             try:
-                self.disk = (target, nrf_flash.inspect_uf2_drive(target))
+                from nrf_flash import inspect_uf2_drive
+                self.disk = (target, inspect_uf2_drive(target))
                 self.target_changed()
             except (OSError, ValueError) as exc:
                 self.notice(str(exc))
@@ -937,8 +986,9 @@ class Flasher:
             if op == "new" and pathlib.Path(path).suffix.lower() == ".mcfw":
                 try:
                     with pathlib.Path(path).open("rb") as stream:
+                        import usb_flash
                         esp_board, role = usb_flash.factory_target(stream.read(7))
-                except (OSError, ValueError) as exc:
+                except (OSError, ValueError, ImportError) as exc:
                     self.notice(str(exc))
                     return
                 message += f"\n\n{usb_flash.BOARD_TITLES[esp_board]} · {role}. Сверьте маркировку платы."
@@ -1023,6 +1073,7 @@ class Flasher:
         def progress(done, total):
             self.events.put(("progress", (done, total)))
 
+        reset_unconfirmed = ota_unconfirmed = ()
         try:
             with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
                 if op == "catalog-uf2":
@@ -1041,20 +1092,31 @@ class Flasher:
                 elif op == "library-check":
                     self.events.put(("file", str(firmware_library.verify(target["path"], target["digest"]))))
                 elif op == "export":
+                    import nrf_flash
                     nrf_flash.export_dfu_zip(path, target)
                 elif op == "update" and disk:
+                    import nrf_flash
                     nrf_flash.write_uf2(path, disk, board, progress=progress)
                 elif op == "dfu-reset" and transport == DFU:
+                    import asyncio
+                    import nrf_flash
+                    reset_unconfirmed = nrf_flash.DfuResetUnconfirmed
                     asyncio.run(nrf_flash.reset_dfu(target))
                 elif op == "update" and transport == DFU:
+                    import asyncio
+                    import nrf_flash
                     asyncio.run(nrf_flash.install_dfu(target, path, board, progress=progress))
                 elif op in ("usb", "new"):
+                    import usb_flash
                     image = pathlib.Path(path)
                     factory = op == "new" and image.suffix.lower() == ".mcfw"
                     args = Namespace(port=target, image=image, check=False, factory=factory,
                                      new_node=op == "new" and not factory)
                     usb_flash.install(args, progress=progress)
                 else:
+                    import asyncio
+                    import ota_app
+                    ota_unconfirmed = ota_app.OtaVerificationUnconfirmed
                     flag = {USB: "port", BLE: "ble", TCP: "tcp"}[transport]
                     if op in ("info", "catalog"):
                         args = dict(port=None, ble=None, tcp=None, pin=None)
@@ -1067,10 +1129,10 @@ class Flasher:
                     else:
                         asyncio.run(ota_app.main(["--" + flag, target, path], progress=progress))
             self.events.put(("done", (True, op)))
-        except nrf_flash.DfuResetUnconfirmed as exc:
+        except reset_unconfirmed as exc:
             self.events.put(("log", f"\n{exc}\n"))
             self.events.put(("dfu-reset-unconfirmed", str(exc)))
-        except ota_app.OtaVerificationUnconfirmed as exc:
+        except ota_unconfirmed as exc:
             self.events.put(("log", f"\n{exc}\n"))
             self.events.put(("unconfirmed", op))
         except (Exception, SystemExit) as exc:
@@ -1089,7 +1151,9 @@ class Flasher:
     def poll(self):
         while not self.events.empty():
             kind, value = self.events.get_nowait()
-            if kind == "log":
+            if kind == "ports":
+                self.ports_finished(*value)
+            elif kind == "log":
                 following = self.log.yview()[1] >= 0.999
                 self.log.configure(state="normal")
                 self.log.insert("end", value)
@@ -1191,7 +1255,7 @@ class Flasher:
                         self.show_library(data)
                     else:
                         self.show_library_index(data)
-        self.root.after(100, self.poll)
+        self.root.after(100 if self.busy or self.bt_scan_active or self.port_search is not None else 400, self.poll)
 
     def show_progress(self, done, total):
         if not total or not self.busy:
@@ -1507,7 +1571,9 @@ class Flasher:
 
 
 if __name__ == "__main__":
-    multiprocessing.freeze_support()
+    if getattr(sys, "frozen", False):
+        from multiprocessing import freeze_support
+        freeze_support()
     frozen_dir = getattr(sys, "_MEIPASS", None)
     fonts_dir = (pathlib.Path(frozen_dir) / "fonts" if frozen_dir else
                  pathlib.Path(__file__).resolve().parent.parent / "android-flasher" / "assets" / "fonts")
@@ -1516,7 +1582,7 @@ if __name__ == "__main__":
     ui = Flasher(root)
     if "--smoke-test" in sys.argv:
         assert ui.method.get() == USB and set(ui.buttons) == {"update", "recovery", "export"}
-        assert (usb_flash.ROOT / "t3s3.csv").is_file()
+        assert (pathlib.Path(__file__).parent / "t3s3.csv").is_file()
         ui.layout_cards(Namespace(width=ui.appearance.px(490)))
         assert ui.side_by_side is False and ui.firmware.grid_info()["row"] == 1
         ui.layout_cards(Namespace(width=ui.appearance.px(900)))

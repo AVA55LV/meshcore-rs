@@ -1,0 +1,84 @@
+name: Build and verify the lightweight desktop candidates
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: [.github/workflows/ota-light-desktop-candidates.yml]
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: tools/desktop-flasher
+jobs:
+  candidates:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15-intel, arch: universal2, package: macOS-Apple-Silicon.zip}
+          - {os: ubuntu-22.04, arch: x86_64, package: Linux-PC-x86_64.tar.gz}
+          - {os: ubuntu-22.04-arm, arch: aarch64, package: Linux-Raspberry-Pi-ARM64.tar.gz}
+          - {os: ubuntu-24.04-arm, arch: armv7l, package: Linux-Raspberry-Pi-ARMv7-32bit.tar.gz}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Linux' && matrix.arch != 'armv7l'
+        with:
+          python-version: "3.11"
+          architecture: ${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}
+      - if: runner.os == 'Linux' && matrix.arch != 'armv7l'
+        run: sudo apt-get update -qq && sudo apt-get install -y xvfb xauth python3-tk libtk8.6
+      - if: runner.os == 'Linux' && matrix.arch != 'armv7l'
+        run: bash build.sh ${{ matrix.arch }}
+      - if: runner.os == 'macOS'
+        run: bash build-macos-universal.sh
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.arch == 'armv7l'
+        with:
+          platforms: arm
+      - if: matrix.arch == 'armv7l'
+        run: |
+          docker run --rm --platform linux/arm/v7 -v "$(dirname "$PWD"):/tools" -w /tools/desktop-flasher arm32v7/debian:bookworm bash -ec '
+            apt-get update -qq && apt-get install -y python3-venv python3-dev python3-tk build-essential binutils zlib1g-dev xvfb xauth libffi-dev libssl-dev python3-cryptography python3-pil python3-cffi python3-yaml
+            python3 -m venv --system-site-packages /tmp/venv
+            . /tmp/venv/bin/activate
+            sed "s/cryptography==43.0.3/cryptography>=38,<=43.0.3/" requirements.txt > /tmp/arm-req.txt
+            sed "s/-r requirements.txt/-r \/tmp\/arm-req.txt/" build.sh | bash -s armv7l'
+      - if: runner.os == 'Linux'
+        name: Validate archive layout
+        run: |
+          p="out/MeshCore-${{ matrix.package }}"
+          tar -tzf "$p" > /tmp/meshcore-archive.txt
+          grep -Fx 'MeshCore' /tmp/meshcore-archive.txt
+          grep -q '^_internal/' /tmp/meshcore-archive.txt
+          sha256sum "$p"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: light-desktop-${{ matrix.arch }}
+          retention-days: 10
+          path: tools/desktop-flasher/out/MeshCore-${{ matrix.package }}
+          if-no-files-found: error
+  verify_mac_arm:
+    needs: candidates
+    timeout-minutes: 12
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: light-desktop-universal2
+          path: mac-check
+      - name: Smoke-test the same exact universal archive on Apple Silicon
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          mkdir unpacked
+          ditto -x -k mac-check/MeshCore-macOS-Apple-Silicon.zip unpacked
+          lipo unpacked/MeshCore.app/Contents/MacOS/MeshCore -verify_arch arm64 x86_64
+          arch -arm64 unpacked/MeshCore.app/Contents/MacOS/MeshCore --smoke-test

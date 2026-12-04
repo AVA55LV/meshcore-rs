@@ -53,8 +53,9 @@ for distribution in importlib.metadata.distributions():
                 path.write_bytes(fat.read_bytes())
 PY
 
-sed 's/name="MeshCore",console/target_arch="universal2",name="MeshCore",console/' MeshCore.spec > Universal.spec
-python -m PyInstaller --clean --noconfirm Universal.spec
+export OTA_ONEDIR=1
+export OTA_MAC_TARGET_ARCH=universal2
+python -m PyInstaller --clean --noconfirm MeshCore.spec
 lipo dist/MeshCore.app/Contents/MacOS/MeshCore -verify_arch arm64 x86_64
 dist/MeshCore.app/Contents/MacOS/MeshCore --smoke-test
 mkdir -p out
