@@ -1,0 +1,29 @@
+name: Publish verified lightweight macOS package
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: [.github/workflows/ota-light-desktop-mac-finder-publish.yml]
+
+concurrency:
+  group: ota-release-1.4.0-write
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app-android-draft-140'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the exact candidate run and replace the macOS archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAC_ALT_RUN: '47389936896'
+          MAC_ALT_SHA: '986ecc5d4d4728d61695bd82ddcd0be835040ea0'
+        run: bash tools/desktop-flasher/publish-light-mac-finder.sh
