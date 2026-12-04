@@ -470,9 +470,16 @@ function Queue-DeviceCheck {
     $deviceTimer.Start()
 }
 
+function Get-BleObservation([string]$key = (Get-Target)) {
+    if ($key -and $state.BleDevices -and $state.BleDevices.ContainsKey($key)) {
+        return $state.BleDevices[$key]
+    }
+    return $null
+}
+
 function Get-Board {
     if ($method.SelectedIndex -eq 3) {
-        $detected = $state.BleDevices[(Get-Target)]
+        $detected = Get-BleObservation
         if ($detected -and $detected.kind -eq 'dfu' -and $detected.board) { return $detected.board }
     } elseif ($state.Drive -and $state.Drive.board) { return $state.Drive.board }
     return $boards[$model.Text]
@@ -502,7 +509,8 @@ function Set-Controls {
     $showModel = $dfu -or ($drive -and $state.Drive -and -not $state.Drive.board)
     $model.Visible = $showModel
     $modelLabel.Visible = $showModel
-    $known = if ($dfu) { $state.DfuDevices[(Get-Target)] } else { $null }
+    $seen = if ($ble -or $dfu) { Get-BleObservation } else { $null }
+    $known = if ($dfu -and $seen.kind -eq 'dfu') { $seen } else { $null }
     if ($known -and $known.kind -eq 'dfu' -and $known.board -and $known.board -in $boards.Values) {
         $model.SelectedIndex = [array]::IndexOf(@($boards.Values),$known.board)
         $model.Enabled = $false
@@ -522,7 +530,6 @@ function Set-Controls {
     $fileFit.Text = $fit.Text
     $fileFit.ForeColor = if ($fit.Blocked) { $palette.Error } else { $palette.Muted }
     $fileFit.Visible = [bool]$fit
-    $seen = if ($ble -or $dfu) { $state.BleDevices[(Get-Target)] } else { $null }
     $invalidSelection = $seen.kind -eq 'ambiguous' -or ($dfu -and $seen.kind -ne 'dfu') -or
         ($ble -and $seen.kind -eq 'dfu')
     $update.Enabled = -not $busy -and -not $fit.Blocked -and -not $invalidSelection
@@ -806,7 +813,7 @@ function Select-BleTarget([switch]$Manual) {
     if ($state.UpdatingBleRows -or $method.SelectedIndex -notin @(1,3)) { return }
     $key = Get-Target
     if ($key -notmatch '^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$') { return }
-    $entry = $state.BleDevices[$key]
+    $entry = Get-BleObservation $key
     if ($entry.kind -eq 'ambiguous') {
         $status.Text = 'Режим устройства не подтверждён. Повторите поиск Bluetooth.'
         Set-Controls
@@ -1391,7 +1398,7 @@ function Start-Ota([string]$mode) {
     $target = Get-Target
     $drive = Uses-Uf2Drive
     if ($transport -in @(1,3) -and $mode -ne 'Export') {
-        $observed = $state.BleDevices[$target]
+        $observed = Get-BleObservation $target
         if ($observed.kind -eq 'ambiguous' -or ($transport -eq 3 -and $observed.kind -ne 'dfu') -or
             ($transport -eq 1 -and $observed.kind -eq 'dfu')) {
             Show-Notice 'Найдите и выберите устройство нужного типа в списке Bluetooth.'
