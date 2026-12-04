@@ -1,0 +1,89 @@
+name: Audit the published Windows OTA executable
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: [.github/workflows/ota-windows-compat-audit.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        windows: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.windows }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x86
+      - name: Run exact published exe then test its shipped components
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $download = Join-Path (Get-Location) 'audited.exe'
+          Invoke-WebRequest 'https://github.com/AVA55LV/meshcore-rs/releases/download/ota-app-v1.4.0/ota-app-1.4.0-Windows-x86-x64.exe' -OutFile $download
+          if ((Get-FileHash $download -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'b3710884743996605d58e2b12697df2eed5c9bbd0fdc45bbc4f36f089aa3bbc6') { throw 'Wrong published asset' }
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools/desktop-flasher/windows-fast-release/Test-Windows.ps1 $download
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install dnfile==0.18.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c "import dnfile,zipfile,io; p=dnfile.dnPE('audited.exe'); a=[r.data for r in p.net.resources if str(r.name)=='bundle.zip']; assert len(a)==1; zipfile.ZipFile(io.BytesIO(a[0])).extractall('audited')"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $shipped = (Resolve-Path 'audited/engine').Path
+          $suite = (Resolve-Path 'tools/desktop-flasher').Path
+          $extra = (Resolve-Path 'tools/desktop-flasher/windows-audit').Path
+          $env:PYTHONPATH = "$shipped;$suite;$extra"
+          python -c "import pathlib,ota_app,nrf_flash,usb_flash,bleak,serial; r=pathlib.Path('audited/engine').resolve(); assert all(pathlib.Path(m.__file__).resolve().is_relative_to(r) for m in [ota_app,nrf_flash,usb_flash,bleak,serial])"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest -v check_transports test_bluetooth_link test_desktop_parity test_dfu_reset test_firmware_library test_flash_confirmation test_omcasm_catalog test_ota_size
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+  notes:
+    needs: verify
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Record verified compatibility without replacing any asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: AVA55LV/meshcore-rs
+        run: |
+          set -euo pipefail
+          tag=ota-app-v1.4.0
+          file=ota-app-1.4.0-Windows-x86-x64.exe
+          sha=b3710884743996605d58e2b12697df2eed5c9bbd0fdc45bbc4f36f089aa3bbc6
+          gh api "repos/$GH_REPO/releases/468743761" > before.json
+          jq -e --arg tag "$tag" --arg file "$file" --arg digest "sha256:$sha" '.tag_name==$tag and .draft==false and ([.assets[]|select(.name==$file and .digest==$digest)]|length)==1' before.json >/dev/null
+          python - <<'PY'
+          import json,os,pathlib
+          before=json.loads(pathlib.Path('before.json').read_text())
+          notes=before['body']
+          key='## Что нового'
+          assert notes.count(key)==1 and '## Важно для Android' in notes and '### Проверка совместимости' not in notes
+          run=f"https://github.com/AVA55LV/meshcore-rs/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          block=f"""### Проверка совместимости
+
+          Опубликованный EXE проверен на Windows Server 2022 и 2025: запуск с чистым кэшем
+          и из кэша, окно и основные сценарии интерфейса. USB/COM, Wi-Fi/TCP, Bluetooth,
+          Nordic DFU, UF2 и каталоги проверены на программных стендах. Эти проверки
+          не заменяют прошивку физических плат и не доказывают работу на всех клиентских
+          Windows. [Протокол CI]({run}).
+
+          Windows 7 SP1, 8 и 8.1 не подтверждены. Legacy-сборка для USB и Wi-Fi
+          без Bluetooth LE в этот выпуск не входит.
+
+          """
+          pathlib.Path('notes.md').write_text(notes.replace(key,block+key,1), encoding='utf-8')
+          PY
+          gh release edit "$tag" --notes-file notes.md
+          gh api "repos/$GH_REPO/releases/468743761" > after.json
+          diff -u <(jq -S '.assets|map({id,name,digest})|sort_by(.name)' before.json) <(jq -S '.assets|map({id,name,digest})|sort_by(.name)' after.json)
+          jq -e '.body|contains("### Проверка совместимости") and contains("## Важно для Android")' after.json >/dev/null
