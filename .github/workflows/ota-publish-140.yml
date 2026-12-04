@@ -1,0 +1,63 @@
+name: Publish verified MeshCore OTA 1.4.0
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: ['.github/workflows/ota-publish-140.yml']
+permissions: {}
+concurrency:
+  group: ota-140-draft-assets
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == '6a6e36acf6084fe11fbb08dce11dfd89e17fb067'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Verify the seven pinned assets and publish the existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PY'
+          import json, subprocess
+          repo = "AVA55LV/meshcore-rs"
+          rid = 468743761
+          tag = "ota-app-v1.4.0"
+          target = "fd0c1e83d08dd44481b3e0b49260ac0eed128b41"
+          path = f"/repos/{repo}/releases/{rid}"
+          expected = json.loads("{\"SHA256SUMS.txt\":\"sha256:22354f7f428cf07d92f56544d703f5c0f472443930118ec2e6ea3bba7968ef67\",\"ota-app-1.4.0-Android.apk\":\"sha256:0a97570ad2689da55d108cc39eca844f7b4bc7085c1cde44e625d62e2f0a75ee\",\"ota-app-1.4.0-Linux-PC-x86_64.tar.gz\":\"sha256:a12cf3c2ec54e6ae6027d905e9431fe77af84b4e5c9c4224544e475982ca2694\",\"ota-app-1.4.0-Linux-Raspberry-Pi-ARM64.tar.gz\":\"sha256:d93ac9abc5e5eda275b54edd0f4be02f291c659ffc3c412ff53d8892a7be4bb1\",\"ota-app-1.4.0-Linux-Raspberry-Pi-ARMv7-32bit.tar.gz\":\"sha256:afd3181956abda77b87bf69f1f8cbee477b26e5dc69f0ba5fd91f464d5b9e071\",\"ota-app-1.4.0-Windows-x86-x64.exe\":\"sha256:226754a6a11ce47430da4be6173154f6674ae5c79c081a7d5c9eedcd604bba1e\",\"ota-app-1.4.0-macOS-Apple-Silicon.zip\":\"sha256:1ff6a708ef6cebb90000d64880e320a87cfe3f7ae01960de9e0999775f39d894\"}")
+          def gh(path, method="GET", body=None):
+              cmd = ["gh","api","--method",method,path]
+              if body is not None: cmd += ["--input","-"]
+              return json.loads(subprocess.check_output(cmd,input=None if body is None else json.dumps(body).encode()))
+          def verify(r):
+              assert (r["id"],r["tag_name"],r["name"]) == (rid,tag,"ota-app 1.4.0")
+              assert not r["prerelease"]
+              assert len(r["assets"]) == len(expected)
+              assert {a["name"]: a["digest"] for a in r["assets"]} == expected
+              assert all(a["state"]=="uploaded" and a["size"]>0 for a in r["assets"])
+          ref = gh(f"/repos/{repo}/git/ref/tags/{tag}")["object"]
+          assert ref["type"]=="commit" and ref["sha"]==target, ref
+          draft = gh(path)
+          verify(draft)
+          body = draft.get("body") or ""
+          lead = body[:950].casefold()
+          has_notice = "android" in lead and ("подпис" in lead or "signature" in lead) and ("удал" in lead or "uninstall" in lead)
+          payload = {"draft": False, "make_latest": "true"}
+          if not has_notice:
+              payload["body"] = ("> [!IMPORTANT]\n"
+                "> **Android:** Из-за смены подписи APK версия 1.4.0 может не установиться поверх предыдущей. "
+                "Если Android отклоняет обновление, сначала сохраните нужные данные и настройки, затем удалите старую версию и установите новый APK. "
+                "Удаление приложения может стереть его локальные данные.\n\n"+body)
+          if draft["draft"]:
+              published=gh(path,"PATCH",payload)
+          else:
+              published=draft
+          verify(published)
+          assert not published["draft"] and published["published_at"]
+          assert published["body"] == payload.get("body",body) and published["target_commitish"] == draft["target_commitish"]
+          assert published["html_url"] == f"https://github.com/{repo}/releases/tag/{tag}"
+          print(json.dumps({"url":published["html_url"],"published_at":published["published_at"],"asset_count":len(expected),"android_notice_checked":True}))
+          PY
