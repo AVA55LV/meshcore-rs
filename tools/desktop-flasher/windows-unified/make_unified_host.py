@@ -34,7 +34,7 @@ s=require_replace(s,'''        var automation = Assembly.Load("System.Management
         }''')
 s=require_replace(s,'var detail = error.InnerException ?? error;', 'var detail = error is TargetInvocationException && error.InnerException != null ? error.InnerException : error;')
 (out/'Launcher.cs').write_text(s,encoding="utf-8")
-s=(fast/'CachedEngine.cs').read_text()
+s=(fast/'CachedEngine.cs').read_text(encoding='utf-8-sig')
 s=require_replace(s,'    static readonly string[] Required = {','    static readonly string[] CommonRequired = {')
 s=require_replace(s,'''        "ommesh.ico", "ommesh.png", "engine/python.exe", "engine/python311.dll",
         "engine/python311.zip", "engine/ota_app.py", "engine/nrf_flash.py",''','''        "ommesh.ico", "ommesh.png", "engine/python.exe", "engine/ota_app.py", "engine/nrf_flash.py",''')
