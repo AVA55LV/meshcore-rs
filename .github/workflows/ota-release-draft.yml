@@ -17,8 +17,7 @@ concurrency:
 jobs:
   draft:
     if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app'
-      && !(github.event_name == 'push' && (github.event.before == '066fa3706c1874831750ed824078257a378ab629'
-      || github.event.before == '7eaa9700160a16b6ea4c2b8f27b726956d56d60c'))
+      && !(github.event_name == 'push' && github.event.before == 'cfd448cda597186210082e9f25fe1ef1a2c04fa8')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -155,7 +154,7 @@ jobs:
   # One-time migration of the existing 1.4.0 draft. Never create or publish a release.
   refresh-140:
     if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app'
-      && github.event_name == 'push' && github.event.before == '066fa3706c1874831750ed824078257a378ab629'
+      && github.event_name == 'push' && github.event.before == 'cfd448cda597186210082e9f25fe1ef1a2c04fa8'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -170,14 +169,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE: 066fa3706c1874831750ed824078257a378ab629
+          EXPECTED_PARENT: cfd448cda597186210082e9f25fe1ef1a2c04fa8
+          RELEASE_ID: "468743761"
           OLD_TARGET: a492f2e3856d68cf2a439fe61e7c8bd3468094db
           SOURCE_RUN: "47295993145"
           TAG: ota-app-v1.4.0
-          DRAFT_URL: https://github.com/AVA55LV/meshcore-rs/releases/tag/untagged-abb49410ad2bbb635ee7
+          DRAFT_URL: https://github.com/AVA55LV/meshcore-rs/releases/tag/untagged-ed3dcb23461328a0c09f
         run: |
           set -Eeuo pipefail
           repo="$GITHUB_REPOSITORY"
-          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_PARENT"
+          git merge-base --is-ancestor "$SOURCE" "$EXPECTED_PARENT"
           test "$(git diff --name-only "$SOURCE" "$GITHUB_SHA")" = .github/workflows/ota-release-draft.yml
           git merge-base --is-ancestor "$OLD_TARGET" "$SOURCE"
           [[ -z "$(git ls-remote --tags origin "refs/tags/$TAG")" ]]
@@ -218,17 +220,16 @@ jobs:
             sizes[i]=$(stat --format=%s "$tmp/$name")
           done
 
-          gh api --paginate "/repos/$repo/releases?per_page=100" --jq '.[]' |
-            jq -sce --arg tag "$TAG" --arg url "$DRAFT_URL" --arg old "$OLD_TARGET" '
-              map(select(.tag_name == $tag)) | if length == 1 and
-                .[0].draft == true and .[0].html_url == $url and .[0].target_commitish == $old
-              then .[0] else error("expected existing private draft not found") end' > "$tmp/release"
-          release_id=$(jq -r '.id' "$tmp/release")
+          release_id="$RELEASE_ID"
           release="/repos/$repo/releases/$release_id"
           assets="/repos/$repo/releases/assets"
+          gh api "$release" > "$tmp/release"
+          jq -e --argjson releaseId "$release_id" --arg target "$OLD_TARGET" --arg tag "$TAG" --arg url "$DRAFT_URL" '
+            .id == $releaseId and .draft == true and .tag_name == $tag and
+              .html_url == $url and .target_commitish == $target' "$tmp/release" > /dev/null
           verify_draft() {
-            gh api "$release" | jq -e --arg target "$1" --arg tag "$TAG" --arg url "$DRAFT_URL" '
-              .draft == true and .tag_name == $tag and .html_url == $url and .target_commitish == $target' > /dev/null
+            gh api "$release" | jq -e --argjson releaseId "$release_id" --arg target "$1" --arg tag "$TAG" '
+              .id == $releaseId and .draft == true and .tag_name == $tag and .target_commitish == $target' > /dev/null
           }
           jq -e '.assets | length == 5' "$tmp/release" > /dev/null
           for i in "${!files[@]}"; do
@@ -274,7 +275,7 @@ jobs:
             verify_draft "$OLD_TARGET"
             name="${files[i]}"
             stage="$token-new-$name"
-            created=$(gh api --method POST -H 'Content-Type: application/octet-stream'               "https://uploads.github.com/repos/$repo/releases/$release_id/assets?name=$stage"               --input "$tmp/$name")
+            created=$(curl --fail-with-body --silent --show-error --request POST -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' -H 'Accept: application/vnd.github+json' --data-binary "@$tmp/$name" "https://uploads.github.com/repos/$repo/releases/$release_id/assets?name=$stage")
             stage_ids[i]=$(jq -er '.id' <<< "$created")
             verify_asset "${stage_ids[i]}" "$stage" "${hashes[i]}" "${sizes[i]}"
           done
@@ -294,26 +295,8 @@ jobs:
             verify_asset "${stage_ids[i]}" "${files[i]}" "${hashes[i]}" "${sizes[i]}"
             gh api --method DELETE "$assets/${old_ids[i]}"
           done
-          gh api "$release" --jq '.assets | length' | grep -Fx 5
+          gh api "$release" | jq -e --rawfile notes "$notes" '
+            (.assets | length) == 5 and .body == $notes and .draft == true' > /dev/null
+          gh api "$release" | jq -c '{id,draft,tag_name,target_commitish,html_url,
+            assets:[.assets[]|{name,state,size,digest}]}'
           echo "Refreshed all five desktop packages; the release is still a draft. No Android APK added."
-
-  diagnose-140:
-    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app'
-      && github.event_name == 'push' && github.event.before == '7eaa9700160a16b6ea4c2b8f27b726956d56d60c'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - name: Read identity and asset names of the expected release only
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          echo "GitHub CLI tag lookup:"
-          gh release view ota-app-v1.4.0 --repo "$GITHUB_REPOSITORY" --json isDraft,tagName,targetCommitish,url,assets             --jq '{isDraft,tagName,targetCommitish,url,assets:[.assets[]|{id,name,size}]}' || true
-          echo "REST release candidates:"
-          gh api --paginate "/repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
-            .[] | select(.tag_name == "ota-app-v1.4.0" or .html_url ==
-            "https://github.com/AVA55LV/meshcore-rs/releases/tag/untagged-abb49410ad2bbb635ee7" or .name == "ota-app 1.4.0")
-            | {id,draft,tag_name,target_commitish,html_url,assets:[.assets[]|{id,name,state,size,digest}]}'
