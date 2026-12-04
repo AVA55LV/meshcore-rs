@@ -1,0 +1,52 @@
+name: Publish the verified ota-app 1.4.0 release
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: ['.github/workflows/ota-publish-android-140.yml']
+permissions: {}
+jobs:
+  publish:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app-android-draft-140' && github.event.before == 'bc430aca7a496115dcae8e262aec344011cb4795'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publish only the approved draft after verifying all seven files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          repo=AVA55LV/meshcore-rs
+          id=468743761
+          tag=ota-app-v1.4.0
+          target=fd0c1e83d08dd44481b3e0b49260ac0eed128b41
+          api="/repos/$repo/releases/$id"
+          expected='[{"name":"ota-app-1.4.0-Android.apk","size":789736,"digest":"sha256:0a97570ad2689da55d108cc39eca844f7b4bc7085c1cde44e625d62e2f0a75ee"},{"name":"ota-app-1.4.0-Linux-PC-x86_64.tar.gz","size":26106780,"digest":"sha256:677b5b7f5e0acbb31a4a254eb581309ba59901bed271e59231ad137296e503f8"},{"name":"ota-app-1.4.0-Linux-Raspberry-Pi-ARM64.tar.gz","size":25273006,"digest":"sha256:d3eb50ae677749f3c49d799c512a577917496e9d73621fec0153e5253c83ed0f"},{"name":"ota-app-1.4.0-Linux-Raspberry-Pi-ARMv7-32bit.tar.gz","size":14104273,"digest":"sha256:aadeebc8dc0780a1918c37d0661e65825548bc98eb463f5c530e9e9580961f59"},{"name":"ota-app-1.4.0-macOS-Apple-Silicon.zip","size":23289534,"digest":"sha256:eccf148cbc7bdd3a6f49a7b89ba5e39c1f3b4fa440bb98e5dfe8379db637792d"},{"name":"ota-app-1.4.0-Windows-x86-x64.exe","size":16722432,"digest":"sha256:6073462f638a237bba2b56aed091c1b01dab6987c8bb370949dbc67a6ad848ab"},{"name":"SHA256SUMS.txt","size":629,"digest":"sha256:6cd6d099ba340858d6f142a1e3664eca035da1d355598fb6ac514fcfd7653c08"}]'
+          check_assets() {
+            jq -e --argjson expected "$expected" '
+              ([.assets[] | select(.state=="uploaded") | {name,size,digest}] | sort_by(.name))
+              == ($expected | sort_by(.name))
+            ' "$1" >/dev/null
+          }
+          gh api "$api" > before.json
+          jq -e --argjson id "$id" --arg tag "$tag" --arg target "$target" '
+            .id == $id and .draft == true and .tag_name == $tag and .target_commitish == $target
+            and .name == "ota-app 1.4.0" and (.body | length > 0) and (.assets | length == 7)
+          ' before.json >/dev/null
+          check_assets before.json
+          gh api "/repos/$repo/git/matching-refs/tags/$tag" |
+            jq -e --arg ref "refs/tags/$tag" '[.[] | select(.ref==$ref)] | length == 0' >/dev/null
+
+          printf '%s\n' '{"draft":false,"prerelease":false,"make_latest":"false"}' |
+            gh api --method PATCH "$api" --input - > published.json
+
+          gh api "/repos/$repo/releases/tags/$tag" > after.json
+          jq -e --argjson id "$id" --arg tag "$tag" --arg target "$target" '
+            .id == $id and .draft == false and .prerelease == false and .tag_name == $tag
+            and .target_commitish == $target and (.published_at != null) and (.assets | length == 7)
+          ' after.json >/dev/null
+          check_assets after.json
+          gh api "/repos/$repo/git/ref/tags/$tag" |
+            jq -e --arg sha "$target" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+          jq -c '{id,draft,tag_name,target_commitish,published_at,html_url,assets:[.assets[] | {name,digest}]}' after.json
