@@ -1,0 +1,151 @@
+name: Stage the five verified OTA 1.4 desktop packages without publishing
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: ['.github/workflows/ota-stage-desktop-parity.yml']
+permissions: {}
+concurrency:
+  group: ota-140-draft-assets
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == 'a591ffa12ee86bca926bf1fc516965fee8ff032e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Gate on five passing jobs, verify artifacts, and update the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          cd "$(mktemp -d)"
+          python3 - <<'PY'
+          import hashlib, json, os, re, subprocess, time, zipfile
+          from pathlib import Path
+          from urllib.parse import quote
+          
+          repo = 'AVA55LV/meshcore-rs'
+          run = 47321337520
+          sha = 'fb4762872b8fa91e5dc9fffd961c1d5a0ea1facc'
+          branch = 'ota-app-1.4-parity-fix'
+          rid = 468743761
+          release = f'/repos/{repo}/releases/{rid}'
+          apk = 'ota-app-1.4.0-Android.apk'
+          apkhash = '0a97570ad2689da55d108cc39eca844f7b4bc7085c1cde44e625d62e2f0a75ee'
+          packages = {key: 'ota-app-1.4.0-' + value for key, value in {
+              'desktop-x86': 'Windows-x86-x64.exe', 'desktop-arm64': 'macOS-Apple-Silicon.zip',
+              'desktop-x86_64': 'Linux-PC-x86_64.tar.gz', 'desktop-aarch64': 'Linux-Raspberry-Pi-ARM64.tar.gz',
+              'desktop-armv7l': 'Linux-Raspberry-Pi-ARMv7-32bit.tar.gz',
+          }.items()}
+          sums = 'SHA256SUMS.txt'
+          canon = set(packages.values()) | {sums, apk}
+          def gh(path, method='GET', payload=None, binary=False):
+              argv = ['gh', 'api', '--method', method, path]
+              if payload is not None:
+                  argv += ['--input', '-']
+              out = subprocess.check_output(argv, input=None if payload is None else json.dumps(payload).encode())
+              return out if binary else (json.loads(out) if out else None)
+          def digest(data):
+              return 'sha256:' + hashlib.sha256(data).hexdigest()
+          def get_draft():
+              r = gh(release)
+              assert r['id'] == rid and r['draft'] is True and not r.get('immutable', False)
+              assert r['name'] == 'ota-app 1.4.0' and r['tag_name'] == 'ota-app-v1.4.0'
+              return r
+          def assets(r):
+              return {a['name']: a for a in r['assets']}
+          def meta(a):
+              return a['id'], a['size'], a['digest'], a['state']
+          def change(a, name):
+              result = gh(f"/repos/{repo}/releases/assets/{a['id']}", 'PATCH', {'name': name})
+              assert result['name'] == name and meta(result) == meta(a)
+          def delete(a):
+              gh(f"/repos/{repo}/releases/assets/{a['id']}", 'DELETE')
+          
+          for _ in range(80):
+              build = gh(f'/repos/{repo}/actions/runs/{run}')
+              assert build['id'] == run and build['head_sha'] == sha and build['head_branch'] == branch
+              if build['status'] == 'completed':
+                  break
+              time.sleep(10)
+          assert build['status'] == 'completed' and build['conclusion'] == 'success', build['conclusion']
+          jobs = gh(f'/repos/{repo}/actions/runs/{run}/jobs?per_page=30')['jobs']
+          assert len(jobs) == 5 and all(j['conclusion'] == 'success' for j in jobs)
+          for needle in ('Windows-x86-x64.exe','macOS-Apple-Silicon.zip','Linux-PC-x86_64.tar.gz',
+                         'Linux-Raspberry-Pi-ARM64.tar.gz','Linux-Raspberry-Pi-ARMv7-32bit.tar.gz'):
+              assert sum(needle in j['name'] for j in jobs) == 1, needle
+          art = {a['name']: a for a in gh(f'/repos/{repo}/actions/runs/{run}/artifacts?per_page=30')['artifacts']}
+          assert set(art) == set(packages)
+          for akey, fname in packages.items():
+              a = art[akey]
+              assert not a['expired'] and re.fullmatch(r'sha256:[0-9a-f]{64}', a['digest'])
+              archive = gh(f"/repos/{repo}/actions/artifacts/{a['id']}/zip", binary=True)
+              assert digest(archive) == a['digest'], akey
+              Path('artifact.zip').write_bytes(archive)
+              with zipfile.ZipFile('artifact.zip') as z:
+                  assert z.namelist() == [fname] and 1000 < z.getinfo(fname).file_size < 200_000_000, akey
+                  Path(fname).write_bytes(z.read(fname))
+              Path('artifact.zip').unlink()
+          
+          before = get_draft()
+          original = assets(before)
+          assert set(original) == canon and len(before['assets']) == 7
+          assert original[apk]['digest'] == 'sha256:' + apkhash and original[apk]['state'] == 'uploaded'
+          names = sorted(packages.values())
+          digests = {name: digest(Path(name).read_bytes()) for name in names}
+          Path(sums).write_text(''.join(f"{h.removeprefix('sha256:')}  {n}\n" for n,h in sorted((digests | {apk:'sha256:'+apkhash}).items())), encoding='ascii')
+          digests[sums] = digest(Path(sums).read_bytes())
+          names += [sums]
+          staged, backups, renamed = {}, [], []
+          def verify_draft(final):
+              assert final['body'] == before['body'] and final['target_commitish'] == before['target_commitish']
+              current = assets(final)
+              assert meta(current[apk]) == meta(original[apk])
+              for name in names:
+                  assert meta(current[name]) == meta(staged[name]) and current[name]['digest'] == digests[name], name
+              return current
+          try:
+              for name in names:
+                  tmp = f'parity-new-{run}-{name}'
+                  a = json.loads(subprocess.check_output([
+                      'curl','--fail-with-body','--silent','--show-error','--max-time','90',
+                      '--request','POST','--header','Authorization: Bearer ' + os.environ['GH_TOKEN'],
+                      '--header','Content-Type: application/octet-stream','--data-binary','@' + name,
+                      f'https://uploads.github.com/repos/{repo}/releases/{rid}/assets?name=' + quote(tmp)
+                  ]))
+                  staged[name] = a
+                  assert a['name'] == tmp and a['state'] == 'uploaded' and a['digest'] == digests[name]
+              now = assets(get_draft())
+              assert set(now) == canon | {a['name'] for a in staged.values()}
+              assert all(meta(now[n]) == meta(original[n]) for n in canon)
+              for name in names:
+                  backups.append(name)
+                  change(original[name], f'parity-backup-{run}-{name}')
+              for name in names:
+                  renamed.append(name)
+                  change(staged[name], name)
+              verify_draft(get_draft())
+          except Exception:
+              # Never remove the previous packages until all replacements are checked.
+              for name in reversed(renamed):
+                  try:
+                      change(staged[name], staged[name]['name'])
+                  except Exception as e:
+                      print('Rollback of staged file failed:', name, str(e))
+              for name in reversed(backups):
+                  try:
+                      change(original[name], name)
+                  except Exception as e:
+                      print('Rollback of original file failed:', name, str(e))
+              raise
+          for name in names:
+              delete(original[name])
+          after = get_draft()
+          current = verify_draft(after)
+          assert set(current) == canon and len(after['assets']) == 7
+          print(json.dumps({'draft': after['draft'], 'url': after['html_url'], 'run': run,
+                            'assets': {name: current[name]['digest'] for name in sorted(canon)}}))
+          PY
