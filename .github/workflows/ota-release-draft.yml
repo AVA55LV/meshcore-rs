@@ -17,7 +17,8 @@ concurrency:
 jobs:
   draft:
     if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app'
-      && !(github.event_name == 'push' && github.event.before == '066fa3706c1874831750ed824078257a378ab629')
+      && !(github.event_name == 'push' && (github.event.before == '066fa3706c1874831750ed824078257a378ab629'
+      || github.event.before == '7eaa9700160a16b6ea4c2b8f27b726956d56d60c'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -295,3 +296,24 @@ jobs:
           done
           gh api "$release" --jq '.assets | length' | grep -Fx 5
           echo "Refreshed all five desktop packages; the release is still a draft. No Android APK added."
+
+  diagnose-140:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app'
+      && github.event_name == 'push' && github.event.before == '7eaa9700160a16b6ea4c2b8f27b726956d56d60c'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Read identity and asset names of the expected release only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "GitHub CLI tag lookup:"
+          gh release view ota-app-v1.4.0 --repo "$GITHUB_REPOSITORY" --json isDraft,tagName,targetCommitish,url,assets             --jq '{isDraft,tagName,targetCommitish,url,assets:[.assets[]|{id,name,size}]}' || true
+          echo "REST release candidates:"
+          gh api --paginate "/repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+            .[] | select(.tag_name == "ota-app-v1.4.0" or .html_url ==
+            "https://github.com/AVA55LV/meshcore-rs/releases/tag/untagged-abb49410ad2bbb635ee7" or .name == "ota-app 1.4.0")
+            | {id,draft,tag_name,target_commitish,html_url,assets:[.assets[]|{id,name,state,size,digest}]}'
