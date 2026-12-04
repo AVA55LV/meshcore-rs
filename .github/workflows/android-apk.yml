@@ -32,7 +32,8 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Get SDK and pinned compile dependencies
         run: |
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          bash tools/android-flasher/install-ci-sdk.sh "$RUNNER_TEMP/ota-android-sdk" build
+          echo "ANDROID_HOME=$RUNNER_TEMP/ota-android-sdk" >> "$GITHUB_ENV"
           deps="$RUNNER_TEMP/ota-deps"
           mkdir -p "$deps"
           git init -q "$deps/serial"
@@ -62,13 +63,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: tools/android-flasher/sign-release.sh
+          sparse-checkout: |
+            tools/android-flasher/install-ci-sdk.sh
+            tools/android-flasher/sign-release.sh
           sparse-checkout-cone-mode: false
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "21"
-      - run: sdkmanager 'build-tools;35.0.0'
+      - name: Get pinned signing tools
+        run: |
+          bash tools/android-flasher/install-ci-sdk.sh "$RUNNER_TEMP/ota-android-sdk" sign
+          echo "ANDROID_HOME=$RUNNER_TEMP/ota-android-sdk" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: android-unsigned-not-for-install
