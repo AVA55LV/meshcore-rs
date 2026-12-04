@@ -1,0 +1,66 @@
+name: Verify and update the existing OTA 1.4 release
+on:
+  push:
+    branches: [ota-app-wifi-native]
+    paths: [.github/workflows/ota-wifi-native-publish.yml]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: ota-release-1.4.0-write
+  cancel-in-progress: false
+jobs:
+  publish_verified:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    timeout-minutes: 40
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    env:
+      DESKTOP_RUN: '47412419691'
+      DESKTOP_COMMIT: '282a73948882d79a08dac312907f69ad4fa21bb4'
+      ANDROID_RUN: '47412051132'
+      ANDROID_COMMIT: '7319af941552a19fa610e99e7c8d9dda658d0d61'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Fetch pinned Android signature and package verification tools
+        run: |
+          bash tools/android-flasher/install-ci-sdk.sh "$RUNNER_TEMP/ota-release-sdk" sign
+          echo "ANDROID_HOME=$RUNNER_TEMP/ota-release-sdk" >> "$GITHUB_ENV"
+      - name: Wait for the two pinned verification runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in {1..53}; do
+            all_passed=true
+            for key in DESKTOP ANDROID; do
+              runvar="${key}_RUN"; shavar="${key}_COMMIT"
+              run="${!runvar}"; commit="${!shavar}"
+              result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")"
+              jq -e --arg sha "$commit" '.head_sha == $sha and .event == "push"' <<< "$result" > /dev/null
+              if jq -e '.status == "completed"' <<< "$result" > /dev/null; then
+                if ! jq -e '.conclusion == "success"' <<< "$result" > /dev/null; then
+                  echo "Required verification failed: $key GitHub Actions run $run" >&2
+                  exit 1
+                fi
+              else
+                all_passed=false
+              fi
+            done
+            if $all_passed; then exit 0; fi
+            sleep 30
+          done
+          echo 'Timed out before both verification runs passed. Release not modified.' >&2
+          exit 1
+      - name: Update the existing release only after verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/desktop-flasher/publish_native.py
