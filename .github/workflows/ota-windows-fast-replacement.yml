@@ -1,4 +1,5 @@
 name: Verify and replace Windows OTA asset
+# Compile splash worker with explicit generic dispatch on Framework CSC.
 on:
   push:
     branches: [ota-app-android-draft-140]

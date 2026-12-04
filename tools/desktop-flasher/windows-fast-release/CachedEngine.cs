@@ -117,6 +117,7 @@ internal static partial class MeshCoreLauncher
             }
             File.WriteAllText(Path.Combine(staging, ".ready"), BundleIdentity.Sha256);
             if (!IsValid(staging)) throw new InvalidDataException("В кэше не хватает файлов движка.");
+            if (IsValid(root)) return root; // Another process already published a good cache.
             // Don't recursively erase an old directory: it might still be held
             // by another process or contain files not created by this launch.
             if (Directory.Exists(root)) {
@@ -143,7 +144,7 @@ internal static partial class MeshCoreLauncher
             splash.Controls.Add(bar);
             Task<string> work = null;
             splash.Shown += delegate {
-                work = Task.Factory.StartNew(PrepareCache, CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+                work = Task.Factory.StartNew<string>(new Func<string>(PrepareCache), CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
                 timer.Start();
             };
             timer.Interval = 80;
