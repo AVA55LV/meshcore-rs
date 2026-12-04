@@ -1,0 +1,79 @@
+name: Verify and replace with the unified Windows EXE
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: [.github/workflows/ota-windows-unified.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ota-release-1.4.0-write
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    runs-on: windows-2022
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build native front door and verify both bundled modes
+        shell: pwsh
+        run: |
+          & tools/desktop-flasher/windows-unified/build-unified.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-windows-unified
+          retention-days: 10
+          path: |
+            unified-out/ota-app-1.4.0-Windows-x86-x64.exe
+            unified-out/verified.sha256
+          if-no-files-found: error
+  verify:
+    needs: build
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    runs-on: windows-2025
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-windows-unified
+          path: verified
+      - name: Verify the exact same unified EXE on Windows Server 2025
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe = (Resolve-Path 'verified/ota-app-1.4.0-Windows-x86-x64.exe').Path
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne (Get-Content 'verified/verified.sha256' -Raw).Trim()) { throw 'Artifact mismatch' }
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools/desktop-flasher/windows-unified/Test-Unified.ps1 $exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+  publish:
+    needs: [build, verify]
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-windows-unified
+          path: verified
+      - name: Replace Windows EXE and refresh release notes and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exe=verified/ota-app-1.4.0-Windows-x86-x64.exe
+          test "$(sha256sum "$exe" | cut -d' ' -f1)" = "$(tr -d '\r\n' < verified/verified.sha256)"
+          bash tools/desktop-flasher/windows-unified/publish-unified.sh "$exe"
