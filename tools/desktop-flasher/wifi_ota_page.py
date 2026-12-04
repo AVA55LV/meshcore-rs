@@ -72,28 +72,47 @@ def _exchange(host, port, path, data=None, progress=None):
             connection.putheader("Content-Type", "application/octet-stream")
             connection.putheader("Content-Length", str(len(data)))
         connection.endheaders()
-        if data is not None:
+        if data is None:
+            return _read_reply(connection.getresponse())
+        # Listen while sending: the ESP can answer 403 before reading the body.
+        # Keep a reference to this exact socket. Never let HTTPConnection.send()
+        # reopen a socket after an early reply, and never retry a write.
+        from concurrent.futures import ThreadPoolExecutor
+        sock = connection.sock
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(_read_post_reply, sock)
             try:
                 view = memoryview(data)
                 for pos in range(0, len(data), 8192):
+                    if result.done():
+                        break
                     end = min(pos+8192, len(data))
-                    connection.send(view[pos:end])
+                    sock.sendall(view[pos:end])
                     if progress:
                         progress(end, len(data))
             except OSError:
-                # The device can refuse the code before consuming the body.
+                # Read the error if it was delivered; otherwise report unknown.
                 pass
-        result = connection.getresponse()
-        length = result.headers.get_all("Content-Length") or []
-        if (len(length) != 1 or not re.fullmatch(r"[0-9]{1,5}", length[0])
-                or int(length[0]) > 8192 or result.getheader("Transfer-Encoding") is not None):
-            raise OSError("Invalid HTTP response")
-        raw = result.read(int(length[0]))
-        if len(raw) != int(length[0]):
-            raise OSError("Incomplete HTTP response")
-        return result.status, raw.decode("utf-8", "replace")
+            return result.result()
     finally:
         connection.close()
+
+
+def _read_post_reply(sock):
+    with http.client.HTTPResponse(sock) as response:
+        response.begin()
+        return _read_reply(response)
+
+
+def _read_reply(result):
+    length = result.headers.get_all("Content-Length") or []
+    if (len(length) != 1 or not re.fullmatch(r"[0-9]{1,5}", length[0])
+            or int(length[0]) > 8192 or result.getheader("Transfer-Encoding") is not None):
+        raise OSError("Invalid HTTP response")
+    raw = result.read(int(length[0]))
+    if len(raw) != int(length[0]):
+        raise OSError("Incomplete HTTP response")
+    return result.status, raw.decode("utf-8", "replace")
 
 
 def _upload_at(host, port, code, data, progress=None):

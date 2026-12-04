@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import socket
 import struct
 import threading
 from pathlib import Path
@@ -48,6 +49,14 @@ def repeater(state, status, reply, verified_page=True):
             if status == 403:
                 state.append(("POST", self.path))
                 self.respond(403, reply)
+                # Model the device's graceful close after its early response.
+                # A fixture that closes with unread data can emit RST on Windows.
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(1)
+                try:
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                except OSError:
+                    pass
                 return
             data = self.rfile.read(int(self.headers["Content-Length"]))
             state.append(("POST", self.path, self.headers["Content-Type"], data))

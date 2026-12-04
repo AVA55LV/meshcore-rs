@@ -83,14 +83,36 @@ jobs:
           lipo unpacked/MeshCore.app/Contents/MacOS/MeshCore -verify_arch arm64 x86_64
           codesign --verify --deep --strict unpacked/MeshCore.app
           arch -arm64 unpacked/MeshCore.app/Contents/MacOS/MeshCore --smoke-test
-          open -n unpacked/MeshCore.app
-          for i in {1..20}; do
-            windows="$(osascript -e 'tell application "System Events" to count windows of every process whose name is "MeshCore"' 2>/dev/null || true)"
-            if [[ "$windows" =~ [1-9] ]]; then exit 0; fi
-            sleep 1
-          done
-          echo 'Finder/Launch Services did not show a window' >&2
-          exit 1
+          cat > window.swift <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+          import Foundation
+          let url = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
+          let id = Bundle(url: url)?.bundleIdentifier ?? ""
+          guard !id.isEmpty else { exit(2) }
+          for _ in 0..<120 {
+              let apps = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+              let pids = Set(apps.filter { $0.bundleURL?.standardizedFileURL.path == url.path }.map(\.processIdentifier))
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+              if windows.contains(where: {
+                  guard let pid = $0[kCGWindowOwnerPID as String] as? Int32, pids.contains(pid),
+                        let layer = $0[kCGWindowLayer as String] as? Int, layer == 0,
+                        let bounds = $0[kCGWindowBounds as String] as? [String: CGFloat],
+                        let width = bounds["Width"], let height = bounds["Height"] else { return false }
+                  return width >= 300 && height >= 200
+              }) {
+                  print("Visible OTA window for \(url.path)")
+                  apps.filter { pids.contains($0.processIdentifier) }.forEach { _ = $0.terminate() }
+                  exit(0)
+              }
+              Thread.sleep(forTimeInterval: 0.25)
+          }
+          fputs("No visible OTA window for \(url.path)\n", stderr)
+          exit(1)
+          SWIFT
+          swiftc window.swift -o check-window
+          open -n "$PWD/unpacked/MeshCore.app"
+          ./check-window "$PWD/unpacked/MeshCore.app"
   windows_build:
     if: github.repository == 'AVA55LV/meshcore-rs'
     defaults:
