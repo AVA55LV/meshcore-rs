@@ -1,0 +1,31 @@
+name: Return ota-app 1.4.0 to draft
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: ['.github/workflows/ota-return-to-draft.yml']
+permissions: {}
+jobs:
+  unpublish:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == 'a00c2306cb905157ca238ae3cc38fb6a2496ae8e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Change only draft status and verify files and notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          api=/repos/AVA55LV/meshcore-rs/releases/468743761
+          gh api "$api" > before.json
+          jq -e '.id==468743761 and .tag_name=="ota-app-v1.4.0" and .name=="ota-app 1.4.0" and .draft==false and .immutable!=true and (.assets|length)==7' before.json >/dev/null
+          printf '%s\n' '{"draft":true}' | gh api --method PATCH "$api" --input - > result.json
+          gh api "$api" > after.json
+          jq -e --slurpfile before before.json '
+            .draft == true and .id == $before[0].id and .name == $before[0].name and .tag_name == $before[0].tag_name
+            and .body == $before[0].body and .target_commitish == $before[0].target_commitish
+            and ([.assets[] | {id,name,size,digest}] | sort_by(.id)) ==
+                ([$before[0].assets[] | {id,name,size,digest}] | sort_by(.id))
+          ' after.json >/dev/null
+          jq -c '{id,draft,html_url,tag_name,assets:[.assets[].name]}' after.json
