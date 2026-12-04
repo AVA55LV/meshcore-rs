@@ -1,0 +1,67 @@
+name: Recheck the exact OTA 1.4 archive on Apple Silicon
+on:
+  push:
+    branches: [ota-app-wifi-native]
+    paths: [.github/workflows/ota-wifi-native-mac26.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify_exact_archive:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - name: Fetch and verify the exact candidate archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          sw_vers
+          gh api repos/AVA55LV/meshcore-rs/actions/artifacts/15883540022/zip > artifact.zip
+          echo 'ed7c8486938489d874cd318d4673455599f5ec5bd530480dd571f4d180145c55  artifact.zip' | shasum -a 256 -c -
+          unzip -p artifact.zip MeshCore-macOS-Apple-Silicon.zip > exact.zip
+          ditto -x -k exact.zip unpacked
+          lipo unpacked/MeshCore.app/Contents/MacOS/MeshCore -verify_arch arm64 x86_64
+          codesign --verify --deep --strict unpacked/MeshCore.app
+          arch -arm64 unpacked/MeshCore.app/Contents/MacOS/MeshCore --smoke-test
+      - name: Launch the same app through Launch Services and verify its window
+        run: |
+          set -euo pipefail
+          cat > window.swift <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+          import Foundation
+          let url = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
+          let id = Bundle(url: url)?.bundleIdentifier ?? ""
+          guard !id.isEmpty else { exit(2) }
+          for _ in 0..<120 {
+              let apps = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+              let pids = Set(apps.filter { $0.bundleURL?.standardizedFileURL.path == url.path }.map(\.processIdentifier))
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+              if windows.contains(where: {
+                  guard let pid = $0[kCGWindowOwnerPID as String] as? Int32, pids.contains(pid),
+                        let layer = $0[kCGWindowLayer as String] as? Int, layer == 0,
+                        let bounds = $0[kCGWindowBounds as String] as? [String: CGFloat],
+                        let width = bounds["Width"], let height = bounds["Height"] else { return false }
+                  return width >= 300 && height >= 200
+              }) {
+                  print("Visible OTA window for \(url.path)")
+                  apps.filter { pids.contains($0.processIdentifier) }.forEach { _ = $0.terminate() }
+                  exit(0)
+              }
+              Thread.sleep(forTimeInterval: 0.25)
+          }
+          fputs("No visible OTA window for \(url.path)\n", stderr)
+          exit(1)
+          SWIFT
+          swiftc window.swift -o check-window
+          open -n "$PWD/unpacked/MeshCore.app"
+          ./check-window "$PWD/unpacked/MeshCore.app"
+          shasum -a 256 exact.zip | awk '{print $1}' > mac-verified.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac-arm-exact-verification
+          path: mac-verified.sha256
+          if-no-files-found: error
