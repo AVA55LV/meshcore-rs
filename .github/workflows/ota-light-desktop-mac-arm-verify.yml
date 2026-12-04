@@ -1,0 +1,29 @@
+name: Apple Silicon smoke test of the existing desktop candidate
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: [.github/workflows/ota-light-desktop-mac-arm-verify.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify_mac_arm:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47375355783
+          name: light-desktop-universal2
+          path: mac-check
+      - name: Verify the exact universal ZIP on Apple Silicon
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          shasum -a 256 mac-check/MeshCore-macOS-Apple-Silicon.zip
+          mkdir unpacked
+          ditto -x -k mac-check/MeshCore-macOS-Apple-Silicon.zip unpacked
+          lipo unpacked/MeshCore.app/Contents/MacOS/MeshCore -verify_arch arm64 x86_64
+          arch -arm64 unpacked/MeshCore.app/Contents/MacOS/MeshCore --smoke-test
