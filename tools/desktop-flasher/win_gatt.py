@@ -146,6 +146,8 @@ class Api:
             self.destroy = bind(s, "SetupDiDestroyDeviceInfoList", BOOL, PTR)
             self.open_file = bind(k, "CreateFileW", PTR, C.c_wchar_p, LONG, LONG, PTR, LONG, LONG, PTR)
             self.close = bind(k, "CloseHandle", BOOL, PTR)
+            self.radio = bind(b, "BluetoothFindFirstRadio", PTR, P(LONG), P(PTR))
+            self.radio_end = bind(b, "BluetoothFindRadioClose", BOOL, PTR)
             self.services = bind(b, "BluetoothGATTGetServices", HR, PTR, SHORT, P(Service), P(SHORT), LONG)
             self.chars = bind(b, "BluetoothGATTGetCharacteristics", HR, PTR, P(Service), SHORT, P(Characteristic), P(SHORT), LONG)
             self.descs = bind(b, "BluetoothGATTGetDescriptors", HR, PTR, P(Characteristic), SHORT, P(Descriptor), P(SHORT), LONG)
@@ -155,6 +157,19 @@ class Api:
             self.unregister = bind(b, "BluetoothGATTUnregisterEvent", HR, PTR, LONG)
         except (AttributeError, OSError) as exc:
             raise Unavailable("Драйвер/Windows не предоставляет Win32 BLE GATT. На Windows 7 обычного BLE-адаптера недостаточно; используйте USB или Wi-Fi.") from exc
+
+    def radio_present(self):
+        params = LONG(C.sizeof(LONG))
+        radio = PTR()
+        finder = self.radio(C.byref(params), C.byref(radio))
+        if not finder:
+            return False
+        try:
+            return bool(radio.value)
+        finally:
+            if radio.value:
+                self.close(radio)
+            self.radio_end(finder)
 
     def paths(self, what):
         cls = guid(what)
@@ -215,6 +230,8 @@ def inventory(api=None):
             rows[address][kind] = name
     # Prefer the friendly name from the parent device when available.
     if not rows:
+        if not api.radio_present():
+            raise Unavailable("Windows не видит включённый Bluetooth-адаптер. Включите Bluetooth или проверьте драйвер в диспетчере устройств.")
         raise Unavailable("Не найдено сопряжённых нод MeshCore или загрузчиков Nordic DFU. Проверьте драйвер, включите Bluetooth и выполните сопряжение в настройках Windows. При необходимости переведите плату в DFU вручную.")
     names = {address: name for address, _, name in api.paths(DEVICE)}
     result = []

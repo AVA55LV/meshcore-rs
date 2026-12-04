@@ -363,8 +363,8 @@ async def open_link(args):
     if args.ble:
         import win_gatt
         if win_gatt.selected():
-            if args.pin:
-                raise BluetoothLinkError("В этой версии Windows введите PIN при сопряжении в настройках Bluetooth, затем очистите поле PIN в программе.")
+            # A paired device already has its bonding keys. The old Windows
+            # stack accepts a new PIN only through the system pairing UI.
             return await PairedBleLink.open(args.ble)
         if args.pin and not getattr(args, "paired", False):
             if sys.platform != "win32":

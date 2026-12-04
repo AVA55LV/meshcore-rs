@@ -22,6 +22,9 @@ class ApiFixture:
         self.descs = object()
         self.event_receiver = None
 
+    def radio_present(self):
+        return True
+
     def paths(self, interface):
         addr = "01:23:45:67:89:AB"
         if interface == w.DFU:
@@ -78,6 +81,15 @@ class WinGattTest(unittest.TestCase):
         self.assertEqual(w.path_address(r'\\?\BTHLEDevice#{some-service}_Dev_0123456789ab#pnp'), addr)
         self.assertIsNone(w.path_address("Other#NotDev_0123456789ab"))
         self.assertEqual(w.inventory(ApiFixture()), [dict(address=addr, name="Loader", kind="dfu", board=None)])
+
+    def test_explains_no_radio_and_no_pairing_separately(self):
+        api = ApiFixture()
+        with patch.object(api, "paths", return_value=[]):
+            with self.assertRaisesRegex(w.Unavailable, "сопряжённых"):
+                w.inventory(api)
+            with patch.object(api, "radio_present", return_value=False):
+                with self.assertRaisesRegex(w.Unavailable, "не видит"):
+                    w.inventory(api)
 
     def test_selected_loader_notify_and_write(self):
         api = ApiFixture()

@@ -51,10 +51,7 @@ s=require_replace(s,'            File.WriteAllText(Path.Combine(staging, ".ready
             File.WriteAllText(Path.Combine(staging, ".ready"), BundleSha);''')
 (out/'CachedEngine.cs').write_text(s,encoding="utf-8")
 m=(fast/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app 1.4.1 · MeshCore','ota-app 1.4.3-test · MeshCore')
-l=(legacy/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app · MeshCore Legacy (Windows 7 / 8.x)','ota-app 1.4.3-test · MeshCore (режим совместимости)').replace('Готово к работе', 'Готово · BLE: сначала сопрягите плату в Windows', 1)
-l=l.replace("$pinLabel.Visible = $ble", "$pinLabel.Visible = $false").replace("$pin.Visible = $ble", "$pin.Visible = $false")
-l=l.replace("Если устройство показывает PIN, введите его.", "Если плата запрашивает PIN, выполните сопряжение в настройках Bluetooth Windows.")
-l=l.replace("Переведите плату в BLE OTA, нажмите", "Переведите плату в BLE OTA, выполните сопряжение загрузчика в настройках Windows, нажмите")
+l=(legacy/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app · MeshCore Legacy (Windows 7 / 8.x)','ota-app 1.4.3-test · MeshCore')
 (out/'MeshCore.ps1').write_text(m,encoding='utf-8-sig')
 (out/'MeshCore.Legacy.ps1').write_text(l,encoding='utf-8-sig')
 (out/'BundleIdentity.cs').write_text('''internal static class BundleIdentity {

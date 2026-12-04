@@ -58,7 +58,8 @@ async def scan_bluetooth(callback=None, timeout=10, stop_event=None):
         try:
             rows = await win_gatt.background(win_gatt.inventory)
         except OSError as error:
-            raise BluetoothScanUnavailable(str(error)) from error
+            detail = str(error)
+            raise BluetoothScanUnavailable(detail if detail.startswith("Bluetooth. ") else "Bluetooth. " + detail) from error
         for row in rows:
             if row["kind"] == "dfu":
                 row["board"] = _advertised_board(row["name"])
