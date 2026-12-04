@@ -1,0 +1,91 @@
+name: Attach verified Android APK to the existing 1.4.0 draft
+on:
+  push:
+    branches: [ota-app-android-draft-140]
+    paths: ['.github/workflows/ota-attach-android-140.yml']
+permissions: {}
+jobs:
+  attach:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app-android-draft-140' && github.event.before == 'b4c95149e54cb4dfd6344c521df10513e01768a2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the signed artifact and append to the unpublished draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          repo=AVA55LV/meshcore-rs
+          release=468743761
+          target=fd0c1e83d08dd44481b3e0b49260ac0eed128b41
+          source=066fa3706c1874831750ed824078257a378ab629
+          run=47295993150
+          artifact=15831463138
+          zip_digest=4790575d0615a83202fce695e48703a39d767a246d8c962ae70476cd20f17f8e
+          apk=ota-app-1.4.0-Android.apk
+          apk_digest=0a97570ad2689da55d108cc39eca844f7b4bc7085c1cde44e625d62e2f0a75ee
+          api="/repos/$repo/releases/$release"
+
+          temp="$(mktemp -d)"
+          cd "$temp"
+          gh api "/repos/$repo/actions/artifacts/$artifact" > artifact.json
+          jq -e --arg sha "$source" --arg digest "sha256:$zip_digest" --argjson artifact "$artifact" --argjson run "$run" '
+            .id == $artifact and .expired == false and .name == "ota-app-1.4.0-Android-signed"
+            and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $sha
+            and .workflow_run.head_branch == "ota-app"
+          ' artifact.json >/dev/null
+          gh api "/repos/$repo/actions/artifacts/$artifact/zip" > signed.zip
+          echo "$zip_digest  signed.zip" | sha256sum --strict -c -
+          python3 -c 'from zipfile import ZipFile; import sys; from pathlib import Path; z=ZipFile("signed.zip"); n=sys.argv[1]; assert z.namelist()==[n] and z.getinfo(n).file_size==789736; Path(n).write_bytes(z.read(n))' "$apk"
+          echo "$apk_digest  $apk" | sha256sum --strict -c -
+
+          cat > assets <<'ASSETS'
+          Windows-x86-x64.exe 831230664 6073462f638a237bba2b56aed091c1b01dab6987c8bb370949dbc67a6ad848ab
+          macOS-Apple-Silicon.zip 831230771 eccf148cbc7bdd3a6f49a7b89ba5e39c1f3b4fa440bb98e5dfe8379db637792d
+          Linux-PC-x86_64.tar.gz 831231026 677b5b7f5e0acbb31a4a254eb581309ba59901bed271e59231ad137296e503f8
+          Linux-Raspberry-Pi-ARM64.tar.gz 831231176 d3eb50ae677749f3c49d799c512a577917496e9d73621fec0153e5253c83ed0f
+          Linux-Raspberry-Pi-ARMv7-32bit.tar.gz 831231344 aadeebc8dc0780a1918c37d0661e65825548bc98eb463f5c530e9e9580961f59
+          ASSETS
+
+          check_draft() {
+            gh api "$api" > state.json
+            jq -e --arg t "$target" --argjson id "$release" '
+              .id == $id and .draft == true and .tag_name == "ota-app-v1.4.0"
+              and .target_commitish == $t and .name == "ota-app 1.4.0"
+            ' state.json >/dev/null
+          }
+          check_asset() {
+            jq -e --arg name "$1" --arg dg "sha256:$2" --argjson id "$3" '
+              [.assets[] | select(.id == $id and .name == $name and .digest == $dg and .state == "uploaded" and .size > 0)] | length == 1
+            ' state.json >/dev/null
+          }
+          upload_new() {
+            local name="$1" type="$2" digest="$3"
+            check_draft
+            jq -e --arg n "$name" '[.assets[] | select(.name==$n)] | length == 0' state.json >/dev/null
+            curl --fail-with-body --silent --show-error --max-time 60 --request POST \
+              --header "Authorization: Bearer $GH_TOKEN" --header "Content-Type: $type" \
+              --data-binary "@$name" \
+              "https://uploads.github.com/repos/$repo/releases/$release/assets?name=$name" > upload.json
+            local id
+            id="$(jq -er .id upload.json)"
+            check_draft
+            check_asset "$name" "$digest" "$id"
+          }
+
+          check_draft
+          jq -e '.assets | length == 5' state.json >/dev/null
+          while read -r platform id digest; do
+            name="ota-app-1.4.0-$platform"
+            check_asset "$name" "$digest" "$id"
+            printf '%s  %s\n' "$digest" "$name" >> SHA256SUMS.txt
+          done < assets
+          sha256sum "$apk" >> SHA256SUMS.txt
+          upload_new "$apk" application/vnd.android.package-archive "$apk_digest"
+          upload_new SHA256SUMS.txt text/plain "$(sha256sum SHA256SUMS.txt | cut -d' ' -f1)"
+          check_draft
+          jq -e '.assets | length == 7' state.json >/dev/null
+          jq -c '{id,draft,tag_name,target_commitish,html_url,assets:[.assets[] | {name,size,digest}]}' state.json
