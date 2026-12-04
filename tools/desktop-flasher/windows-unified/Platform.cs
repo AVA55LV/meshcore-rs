@@ -86,10 +86,11 @@ internal static partial class MeshCoreLauncher
     static void TestEmbeddedPython(string root) {
         try {
             var python=Path.Combine(root,"engine","python.exe");
-            var psi=new ProcessStartInfo(python,"-I -c "import sys; assert sys.version_info[:2]==("+(Legacy?"3,8":"3,11")+")"");
+            var psi=new ProcessStartInfo(python,"-I -V");
             psi.WorkingDirectory=Path.GetDirectoryName(python);
             psi.UseShellExecute=false;
             psi.CreateNoWindow=true;
+            psi.RedirectStandardOutput=true;
             using (var probe=Process.Start(psi)) {
                 if (!probe.WaitForExit(30000)) {
                     try { probe.Kill(); } catch { }
@@ -97,6 +98,8 @@ internal static partial class MeshCoreLauncher
                 }
                 if (probe.ExitCode!=0)
                     throw new InvalidOperationException("Код запуска "+probe.ExitCode+".");
+                if (!probe.StandardOutput.ReadToEnd().Trim().StartsWith(Legacy ? "Python 3.8." : "Python 3.11.", StringComparison.Ordinal))
+                    throw new InvalidOperationException("Обнаружена неподходящая версия встроенного Python.");
             }
         } catch (Exception e) {
             throw new InvalidOperationException("Не запустился встроенный Python. Проверьте обновления Windows, Microsoft Universal CRT и пакет Visual C++ x86. "+e.Message,e);

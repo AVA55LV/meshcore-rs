@@ -1,5 +1,5 @@
 name: Verify and replace with the unified Windows EXE
-# Managed host generation explicitly uses UTF-8 on Windows.
+# Runtime probe uses the C#-safe version switch for both packaged interpreters.
 on:
   push:
     branches: [ota-app-android-draft-140]
