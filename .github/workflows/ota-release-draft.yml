@@ -12,11 +12,12 @@ permissions:
 
 concurrency:
   group: ota-app-release-draft-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   draft:
     if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app'
+      && !(github.event_name == 'push' && github.event.before == '066fa3706c1874831750ed824078257a378ab629')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -149,3 +150,148 @@ jobs:
           sha256sum "${artifacts[@]}" > SHA256SUMS.txt
           gh release upload "$TAG" "ota-app-$VERSION-Android.apk" SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --clobber
+
+  # One-time migration of the existing 1.4.0 draft. Never create or publish a release.
+  refresh-140:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app'
+      && github.event_name == 'push' && github.event.before == '066fa3706c1874831750ed824078257a378ab629'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the five pinned desktop builds and refresh the existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: 066fa3706c1874831750ed824078257a378ab629
+          OLD_TARGET: a492f2e3856d68cf2a439fe61e7c8bd3468094db
+          SOURCE_RUN: "47295993145"
+          TAG: ota-app-v1.4.0
+          DRAFT_URL: https://github.com/AVA55LV/meshcore-rs/releases/tag/untagged-abb49410ad2bbb635ee7
+        run: |
+          set -Eeuo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          test "$(git diff --name-only "$SOURCE" "$GITHUB_SHA")" = .github/workflows/ota-release-draft.yml
+          git merge-base --is-ancestor "$OLD_TARGET" "$SOURCE"
+          [[ -z "$(git ls-remote --tags origin "refs/tags/$TAG")" ]]
+          notes=tools/ota-app/RELEASE-1.4.0.md
+          test -s "$notes"
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+
+          gh api "/repos/$repo/actions/runs/$SOURCE_RUN" |
+            jq -e --arg sha "$SOURCE" --arg repo "$repo" '
+              .head_sha == $sha and .head_branch == "ota-app" and .event == "push" and
+              .path == ".github/workflows/desktop-flasher.yml" and .conclusion == "success" and
+              .head_repository.full_name == $repo and .repository.full_name == $repo' > /dev/null
+          gh api "/repos/$repo/actions/runs/$SOURCE_RUN/artifacts?per_page=100" > "$tmp/builds"
+          jq -e '.total_count == 5 and (.artifacts | length) == 5' "$tmp/builds" > /dev/null
+
+          names=(Windows-x86-x64.exe macOS-Apple-Silicon.zip Linux-PC-x86_64.tar.gz
+                 Linux-Raspberry-Pi-ARM64.tar.gz Linux-Raspberry-Pi-ARMv7-32bit.tar.gz)
+          arches=(x86 arm64 x86_64 aarch64 armv7l)
+          declare -a files hashes sizes old_ids stage_ids
+          token="refresh-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          for i in "${!names[@]}"; do
+            name="ota-app-1.4.0-${names[i]}"
+            files[i]="$name"
+            artifact=$(jq -ce --arg arch "desktop-${arches[i]}" --arg sha "$SOURCE" --argjson run "$SOURCE_RUN" '
+              [.artifacts[] | select(.name == $arch and .expired == false and
+                .workflow_run.id == $run and .workflow_run.head_sha == $sha and .workflow_run.head_branch == "ota-app" and
+                .workflow_run.repository_id == .workflow_run.head_repository_id and (.digest | test("^sha256:[a-f0-9]{64}$")))]
+              | if length == 1 then .[0] else error("missing or duplicate artifact") end' "$tmp/builds")
+            artifact_id=$(jq -r '.id' <<< "$artifact")
+            zip_digest=$(jq -r '.digest | sub("^sha256:";"")' <<< "$artifact")
+            gh api "/repos/$repo/actions/artifacts/$artifact_id/zip" > "$tmp/${arches[i]}.zip"
+            printf '%s  %s\n' "$zip_digest" "$tmp/${arches[i]}.zip" | sha256sum -c
+            test "$(unzip -Z -1 "$tmp/${arches[i]}.zip")" = "$name"
+            unzip -p "$tmp/${arches[i]}.zip" "$name" > "$tmp/$name"
+            test -s "$tmp/$name"
+            hashes[i]="sha256:$(sha256sum "$tmp/$name" | cut -d' ' -f1)"
+            sizes[i]=$(stat --format=%s "$tmp/$name")
+          done
+
+          gh api --paginate "/repos/$repo/releases?per_page=100" --jq '.[]' |
+            jq -sce --arg tag "$TAG" --arg url "$DRAFT_URL" --arg old "$OLD_TARGET" '
+              map(select(.tag_name == $tag)) | if length == 1 and
+                .[0].draft == true and .[0].html_url == $url and .[0].target_commitish == $old
+              then .[0] else error("expected existing private draft not found") end' > "$tmp/release"
+          release_id=$(jq -r '.id' "$tmp/release")
+          release="/repos/$repo/releases/$release_id"
+          assets="/repos/$repo/releases/assets"
+          verify_draft() {
+            gh api "$release" | jq -e --arg target "$1" --arg tag "$TAG" --arg url "$DRAFT_URL" '
+              .draft == true and .tag_name == $tag and .html_url == $url and .target_commitish == $target' > /dev/null
+          }
+          jq -e '.assets | length == 5' "$tmp/release" > /dev/null
+          for i in "${!files[@]}"; do
+            old_ids[i]=$(jq -er --arg name "${files[i]}" '
+              [.assets[] | select(.name == $name and .state == "uploaded")] |
+              if length == 1 then .[0].id else error("unexpected desktop asset set") end' "$tmp/release")
+          done
+          rename_asset() {
+            gh api --method PATCH "$assets/$1" -f "name=$2" > /dev/null
+          }
+          verify_asset() {
+            gh api "$assets/$1" | jq -e --arg name "$2" --arg digest "$3" --argjson size "$4" '
+              .name == $name and .digest == $digest and .size == $size and .state == "uploaded"' > /dev/null
+          }
+
+          committed=0
+          rollback() {
+            rc=$?
+            trap - EXIT
+            if (( rc != 0 && committed == 0 )) && verify_draft "$OLD_TARGET"; then
+              set +e
+              # Free official names before restoring any backed-up assets. Also remove a
+              # staged upload created by the server before its response reached this job.
+              for i in "${!files[@]}"; do
+                [[ -z "${stage_ids[i]:-}" ]] || gh api --method DELETE "$assets/${stage_ids[i]}"
+              done
+              gh api "$release" | jq -r --arg token "$token"                 '.assets[] | select(.name | startswith($token+"-new-")) | .id' |
+                while read -r id; do gh api --method DELETE "$assets/$id"; done
+              for i in "${!files[@]}"; do
+                current=$(gh api "$assets/${old_ids[i]}" --jq '.name')
+                if [[ "$current" == "$token-old-${files[i]}" ]]; then
+                  rename_asset "${old_ids[i]}" "${files[i]}"
+                fi
+              done
+            fi
+            rm -rf -- "$tmp"
+            exit "$rc"
+          }
+          trap rollback EXIT
+
+          # Add and remotely verify every file before modifying any existing package.
+          for i in "${!files[@]}"; do
+            verify_draft "$OLD_TARGET"
+            name="${files[i]}"
+            stage="$token-new-$name"
+            created=$(gh api --method POST -H 'Content-Type: application/octet-stream'               "https://uploads.github.com/repos/$repo/releases/$release_id/assets?name=$stage"               --input "$tmp/$name")
+            stage_ids[i]=$(jq -er '.id' <<< "$created")
+            verify_asset "${stage_ids[i]}" "$stage" "${hashes[i]}" "${sizes[i]}"
+          done
+          verify_draft "$OLD_TARGET"
+          for i in "${!files[@]}"; do
+            name="${files[i]}"
+            rename_asset "${old_ids[i]}" "$token-old-$name"
+            rename_asset "${stage_ids[i]}" "$name"
+            verify_asset "${stage_ids[i]}" "$name" "${hashes[i]}" "${sizes[i]}"
+          done
+          verify_draft "$OLD_TARGET"
+          jq -n --arg target "$GITHUB_SHA" --rawfile notes "$notes"             '{target_commitish:$target, body:$notes}' |
+            gh api --method PATCH "$release" --input - --silent
+          committed=1
+          verify_draft "$GITHUB_SHA"
+          for i in "${!files[@]}"; do
+            verify_asset "${stage_ids[i]}" "${files[i]}" "${hashes[i]}" "${sizes[i]}"
+            gh api --method DELETE "$assets/${old_ids[i]}"
+          done
+          gh api "$release" --jq '.assets | length' | grep -Fx 5
+          echo "Refreshed all five desktop packages; the release is still a draft. No Android APK added."
