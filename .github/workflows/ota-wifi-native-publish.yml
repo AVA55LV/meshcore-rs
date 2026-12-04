@@ -20,6 +20,8 @@ jobs:
     env:
       DESKTOP_RUN: '47412419691'
       DESKTOP_COMMIT: '282a73948882d79a08dac312907f69ad4fa21bb4'
+      MAC_RUN: '47424689615'
+      MAC_COMMIT: '18658b3afa8124ce9ab49b521ef55c36a30556d9'
       ANDROID_RUN: '47412051132'
       ANDROID_COMMIT: '7319af941552a19fa610e99e7c8d9dda658d0d61'
     steps:
@@ -34,14 +36,14 @@ jobs:
         run: |
           bash tools/android-flasher/install-ci-sdk.sh "$RUNNER_TEMP/ota-release-sdk" sign
           echo "ANDROID_HOME=$RUNNER_TEMP/ota-release-sdk" >> "$GITHUB_ENV"
-      - name: Wait for the two pinned verification runs
+      - name: Wait for the pinned Android and Apple Silicon verification runs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           for i in {1..53}; do
             all_passed=true
-            for key in DESKTOP ANDROID; do
+            for key in ANDROID MAC; do
               runvar="${key}_RUN"; shavar="${key}_COMMIT"
               run="${!runvar}"; commit="${!shavar}"
               result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")"
@@ -58,7 +60,7 @@ jobs:
             if $all_passed; then exit 0; fi
             sleep 30
           done
-          echo 'Timed out before both verification runs passed. Release not modified.' >&2
+          echo 'Timed out before Android and Apple Silicon verified. Release not modified.' >&2
           exit 1
       - name: Update the existing release only after verification
         env:

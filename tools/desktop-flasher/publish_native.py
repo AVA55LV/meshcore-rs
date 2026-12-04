@@ -70,14 +70,21 @@ def asset_map(current=None):
     return {entry["name"]: entry for entry in current["assets"]}
 
 
-def verify_run(run_id, commit, branch, workflow, minimum_jobs):
+def verify_run(run_id, commit, branch, workflow, minimum_jobs, *, cancelled_mac=False):
     path = f"repos/{REPO}/actions/runs/{run_id}"
     info = api(path)
     assert info["id"] == run_id and info["head_sha"] == commit and info["head_branch"] == branch
-    assert info["status"] == "completed" and info["conclusion"] == "success"
+    assert info["status"] == "completed"
+    assert info["conclusion"] in (("success", "cancelled", "failure") if cancelled_mac else ("success",))
     assert info["path"].split("@")[0] == workflow and info["event"] == "push"
     jobs = api(path + "/jobs?per_page=80")["jobs"]
-    assert len(jobs) >= minimum_jobs and all(job["conclusion"] == "success" for job in jobs), jobs
+    deviations = [(job["name"], job["conclusion"]) for job in jobs if job["conclusion"] != "success"]
+    assert len(jobs) >= minimum_jobs and (
+        not deviations or (cancelled_mac and deviations == [("verify_mac_arm", "cancelled")])
+    ), jobs
+    if cancelled_mac:
+        assert sum(job["name"] == "verify_mac_arm" for job in jobs) == 1
+        assert (info["conclusion"] == "success") == (not deviations)
     return {a["name"]: a for a in api(path + "/artifacts?per_page=80")["artifacts"]}
 
 
@@ -125,7 +132,15 @@ for name,(ident,digest) in OLD.items():
     assert before[name]["id"] == ident and before[name]["digest"] == "sha256:"+digest
 
 dr = verify_run(int(os.environ["DESKTOP_RUN"]),os.environ["DESKTOP_COMMIT"],"ota-app-wifi-native",
-                ".github/workflows/ota-wifi-native-desktop.yml",7)
+                ".github/workflows/ota-wifi-native-desktop.yml",7,cancelled_mac=True)
+mr = verify_run(int(os.environ["MAC_RUN"]),os.environ["MAC_COMMIT"],"ota-app-wifi-native",
+                ".github/workflows/ota-wifi-native-mac26.yml",1)
+assert dr["wifi-desktop-universal2"]["id"] == 15883540022
+assert dr["wifi-desktop-universal2"]["digest"] == "sha256:ed7c8486938489d874cd318d4673455599f5ec5bd530480dd571f4d180145c55"
+with fetch_zip(mr["mac-arm-exact-verification"]) as z:
+    assert z.namelist() == ["mac-verified.sha256"]
+    mac_receipt = z.read("mac-verified.sha256").decode("ascii").strip()
+    assert re.fullmatch(r"[a-f0-9]{64}", mac_receipt)
 ar = verify_run(int(os.environ["ANDROID_RUN"]),os.environ["ANDROID_COMMIT"],"ota-app",
                 ".github/workflows/android-apk.yml",3)
 with fetch_zip(ar["ota-app-1.4.0-Android-signed"]) as z:
@@ -139,6 +154,8 @@ for arch,suffix in PLATFORMS.items():
     with fetch_zip(dr["wifi-desktop-" + arch]) as z:
         assert z.namelist() == ["MeshCore-" + suffix]
         extract(z,"MeshCore-" + suffix,WORK/("ota-app-1.4.0-"+suffix))
+
+assert sha(WORK/("ota-app-1.4.0-"+PLATFORMS["universal2"])) == mac_receipt
 
 tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0"
 cert = subprocess.check_output([tools/"apksigner","verify","--print-certs",WORK/ANDROID],text=True)
