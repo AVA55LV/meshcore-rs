@@ -36,10 +36,18 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python "$src/make_bundle.py" "$work/engine.zip" "tools/desktop-flasher" "$work"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $exe="$work/ota-app-1.4.0-Windows-x86-x64.exe"
-          & "$env:WINDIR/Microsoft.NET/Framework/v4.0.30319/csc.exe" /nologo /target:winexe /platform:x86 /optimize+ /win32icon:tools/desktop-flasher/ommesh.ico "/reference:System.Windows.Forms.dll,System.Drawing.dll,System.IO.Compression.dll" "/out:$exe" "/resource:$src/MeshCore.ps1,MeshCore.ps1" "/resource:$work/bundle.zip,bundle.zip" "$src/PortableLauncher.cs" "$src/CachedEngine.cs" "$work/BundleIdentity.cs"
+          $workAbs = (Resolve-Path $work).Path
+          $srcAbs = (Resolve-Path $src).Path
+          $icon = (Resolve-Path 'tools/desktop-flasher/ommesh.ico').Path
+          $exe = Join-Path $workAbs 'ota-app-1.4.0-Windows-x86-x64.exe'
+          $ui = Join-Path $srcAbs 'MeshCore.ps1'
+          $zip = Join-Path $workAbs 'bundle.zip'
+          $a = Join-Path $srcAbs 'PortableLauncher.cs'
+          $b = Join-Path $srcAbs 'CachedEngine.cs'
+          $c = Join-Path $workAbs 'BundleIdentity.cs'
+          & "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x86 /optimize+ /codepage:65001 "/win32icon:$icon" "/reference:System.Windows.Forms.dll,System.Drawing.dll,System.IO.Compression.dll" "/out:$exe" "/resource:$ui,MeshCore.ps1" "/resource:$zip,bundle.zip" $a $b $c
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "$src/Test-Windows.ps1" (Resolve-Path $exe).Path
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "$src/Test-Windows.ps1" $exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -Encoding ascii "$work/verified.sha256"
       - uses: actions/upload-artifact@v4
