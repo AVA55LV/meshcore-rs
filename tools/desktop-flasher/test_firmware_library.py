@@ -85,6 +85,38 @@ class FirmwareLibraryTest(unittest.TestCase):
                 self.assertIn(label, row["label"])
             self.assertFalse(next(row for row in found["files"] if row["name"] == self.delta)["enabled"])
 
+    def test_offline_readiness_ignores_corruption_and_wrong_base_without_network(self):
+        self.load()
+        with patch("firmware_catalog.fetch", side_effect=self.fetch):
+            library.sync(TAG, 8, 2, self.root)
+        def ready(device):
+            with patch("firmware_catalog.fetch", side_effect=AssertionError("unexpected network")):
+                return library.saved(dict(device=device), self.root)
+        state = ready(self.device)
+        self.assertEqual((state["readiness"], state["ready"]["name"]), ("ready", self.delta))
+        wrong = ready(dict(self.device, base_hash="f" * 16))
+        self.assertEqual(wrong["ready"]["name"], self.full)
+        oversized = ready(dict(self.device, capacity=1))
+        self.assertEqual((oversized["readiness"], oversized["ready"]), ("missing", None))
+        delta = Path(state["ready"]["path"])
+        delta.write_bytes(bytes(delta.stat().st_size))
+        self.assertEqual(ready(self.device)["ready"]["name"], self.full)
+        full = Path(wrong["ready"]["path"])
+        full.write_bytes(bytes(full.stat().st_size))
+        missing = ready(self.device)
+        self.assertEqual((missing["readiness"], missing["ready"]), ("missing", None))
+        unknown = ready(None)
+        self.assertEqual((unknown["readiness"], unknown["ready"]), ("unchecked", None))
+
+    def test_offline_readiness_never_recommends_test_builds(self):
+        self.data[0]["prerelease"] = True
+        self.load()
+        with patch("firmware_catalog.fetch", side_effect=self.fetch):
+            library.sync(TAG, 8, 2, self.root)
+        data = library.saved(dict(device=self.device), self.root)
+        self.assertTrue(data["files"])
+        self.assertEqual((data["readiness"], data["ready"]), ("missing", None))
+
     def test_preexisting_download_is_visible_and_missing_metadata_is_ignored(self):
         legacy = self.root / "release-before-library"
         legacy.mkdir()

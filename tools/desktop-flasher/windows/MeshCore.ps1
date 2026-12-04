@@ -348,7 +348,7 @@ $ports = @{ Values = @() }
 $state = @{
     Process = $null; Output = $null; Errors = $null; Mode = ''; Text = ''
     Drive = $null; PendingRoot = ''; BleDevices = @{}; DeviceKey = ''; Device = $null
-    BleModeChanging = $false; UpdatingBleRows = $false; ActiveBleKey = ''; ScanSelection = ''; ScanStoppedForSelection = $false; Verification = ''
+    BleModeChanging = $false; UpdatingBleRows = $false; BleTextEdited = $false; ActiveBleKey = ''; ScanSelection = ''; ScanStoppedForSelection = $false; Verification = ''
     AutoCheckKey = ''; QueuedDeviceKey = ''; PendingUpdate = $null
     JournalOpen = $false; JournalHeight = 320; JournalDrag = $null
     ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; DfuResetOutcome = ''; DfuResetError = ''; LibrarySource = 'cm4ker/meshcore-rs'
@@ -405,6 +405,11 @@ function Uses-Uf2Drive {
 
 function Get-Target {
     $value = $address.Text.Trim()
+    # The editable control's Text can lag selection events. The scanner row
+    # already contains the observed key. Written addresses remain text-only.
+    if ($method.SelectedIndex -in @(1,3) -and !$state.BleTextEdited -and $address.SelectedIndex -ge 0) {
+        $value = [string]$address.SelectedItem
+    }
     switch ($method.SelectedIndex) {
         0 { return (Get-PortNumber $value) }
         2 {
@@ -481,7 +486,7 @@ function Get-BleObservation([string]$key = (Get-Target)) {
 }
 
 function Get-SelectedDfuResetTarget {
-    if ($state.Process -or $method.SelectedIndex -ne 3 -or $address.SelectedIndex -lt 0) { return }
+    if ($state.Process -or $method.SelectedIndex -ne 3 -or $state.BleTextEdited -or $address.SelectedIndex -lt 0) { return }
     $key = Get-Target
     if ($key -ne $state.ActiveBleKey -or $key -notmatch '^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$') { return }
     $entry = Get-BleObservation $key
@@ -543,7 +548,7 @@ function Set-Controls {
     $fileFit.Text = $fit.Text
     $fileFit.ForeColor = if ($fit.Blocked) { $palette.Error } else { $palette.Muted }
     $fileFit.Visible = [bool]$fit
-    $invalidSelection = $seen.kind -eq 'ambiguous' -or ($dfu -and $seen.kind -ne 'dfu') -or
+    $invalidSelection = $seen.kind -eq 'ambiguous' -or ($dfu -and ($state.BleTextEdited -or $seen.kind -ne 'dfu')) -or
         ($ble -and $seen.kind -eq 'dfu')
     $update.Enabled = -not $busy -and -not $fit.Blocked -and -not $invalidSelection
     if ($invalidSelection) {
@@ -833,7 +838,7 @@ function Select-BleTarget([switch]$Manual) {
         return
     }
     if ($state.Process) {
-        if ($state.Mode -ne 'BleScan' -or !$entry) { return }
+        if ($state.Mode -ne 'BleScan' -or !$entry -or $state.ScanStoppedForSelection) { return }
         # The selected row is already shown. Release the WinRT watcher before opening GATT.
         $state.ScanSelection = $key
         $state.ScanStoppedForSelection = $true
@@ -865,6 +870,7 @@ $method.Add_SelectedIndexChanged({
     $model.SelectedIndex = 0
     if (!$state.BleModeChanging) {
         $state.ActiveBleKey = ''
+        $state.BleTextEdited = $false
         $state.BleDevices = @{}
         $address.Items.Clear()
         $address.Text = ''
@@ -888,8 +894,22 @@ foreach ($tile in $transportButtons) {
 $address.Add_TextChanged({
     if ($method.SelectedIndex -ge 0 -and !$state.UpdatingBleRows) { Set-Controls }
 })
+$address.Add_TextUpdate({
+    if ($method.SelectedIndex -in @(1,3) -and !$state.UpdatingBleRows) {
+        $state.BleTextEdited = $true
+        Set-Controls
+    }
+})
+function Commit-BleRow {
+    if ($state.UpdatingBleRows -or $method.SelectedIndex -notin @(1,3) -or $address.SelectedIndex -lt 0) { return }
+    $state.BleTextEdited = $false
+    Select-BleTarget
+}
+$address.Add_SelectedIndexChanged({
+    if ($method.SelectedIndex -in @(1,3) -and !$address.DroppedDown) { Commit-BleRow }
+})
 $address.Add_SelectionChangeCommitted({
-    if ($method.SelectedIndex -in @(1,3)) { Select-BleTarget }
+    if ($method.SelectedIndex -in @(1,3)) { Commit-BleRow }
     else { Queue-DeviceCheck }
 })
 $address.Add_KeyDown({
@@ -1221,26 +1241,35 @@ function Show-Library($data) {
     $deltas = @($items | Where-Object format -eq '.mcfd')
     $visible = @{ Rows = @() }
     $sourceLabel = if ($data.source -eq 'cm4ker/omcasm') { 'OMCASM' } else { 'MeshCore-RS' }
-    $dialog = New-LibraryDialog "Офлайн-библиотека · $sourceLabel" 680 473
+    $dialog = New-LibraryDialog "Офлайн-библиотека · $sourceLabel" 680 523
     try {
         $null = Add-Control Label "Сохранено $($data.total) · Доступно в этом режиме $($items.Count)" 18 52 644 24 $dialog
         $note = if ($data.device) { $data.device } else { 'Проверьте устройство, чтобы подобрать прошивку по модели и сборке.' }
-        $details = Add-Control Label $note 18 80 644 36 $dialog
+        if ($data.ready) {
+            $note += "${newline}Офлайн для этой платы: подходящая прошивка проверена и сохранена.$newline$($data.ready.label)"
+        } elseif ($data.readiness -eq 'missing') {
+            $note += "${newline}Офлайн для этой платы: подходящей релизной прошивки нет."
+        }
+        $details = Add-Control Label $note 18 80 644 71 $dialog
         $details.ForeColor = $palette.Muted
-        $onlyDelta = Add-Control CheckBox "Только дельты .mcfd ($($deltas.Count))" 18 115 644 28 $dialog
+        $onlyDelta = Add-Control CheckBox "Только дельты .mcfd ($($deltas.Count))" 18 155 644 28 $dialog
         $onlyDelta.Enabled = $deltas.Count -gt 0
-        $list = Add-Control ListBox '' 18 151 644 204 $dialog
+        $list = Add-Control ListBox '' 18 190 644 193 $dialog
         $empty = if ($data.total) { 'Нет сохранённых прошивок для выбранного подключения.' } else {
             'Скачайте набор заранее, чтобы прошивать без интернета.'
         }
-        $fileDetails = Add-Control Label $empty 18 366 644 51 $dialog
+        $fileDetails = Add-Control Label $empty 18 393 644 58 $dialog
         $fileDetails.ForeColor = $palette.Muted
-        $use = Add-Control Button 'Выбрать' 502 422 160 35 $dialog 'Primary'
+        $use = Add-Control Button 'Выбрать' 502 462 160 35 $dialog 'Primary'
         $use.DialogResult = 'OK'
         $use.Enabled = $false
-        $download = Add-Control Button 'Скачать набор…' 18 422 178 35 $dialog
+        $download = Add-Control Button 'Скачать набор…' 18 462 178 35 $dialog
         $download.DialogResult = 'Retry'
-        $close = Add-Control Button 'Закрыть' 386 422 108 35 $dialog 'Quiet'
+        if ($data.ready) {
+            $readyButton = Add-Control Button 'Выбрать проверенную' 204 462 174 35 $dialog
+            $readyButton.DialogResult = 'Yes'
+        }
+        $close = Add-Control Button 'Закрыть' 386 462 108 35 $dialog 'Quiet'
         $close.DialogResult = 'Cancel'
         $dialog.CancelButton = $close
         $list.Add_SelectedIndexChanged({
@@ -1275,6 +1304,7 @@ function Show-Library($data) {
         & $refresh
         $answer = $dialog.ShowDialog($form)
         if ($answer -eq 'Retry') { return @{ download = $true } }
+        if ($answer -eq 'Yes' -and $data.ready) { return @{ asset = $data.ready } }
         if ($answer -eq 'OK' -and $use.Enabled -and $list.SelectedIndex -ge 0) {
             return @{ asset = $visible.Rows[$list.SelectedIndex] }
         }
@@ -1434,6 +1464,7 @@ function Start-Ota([string]$mode) {
                 $state.AutoCheckKey = ''
                 $state.Device = $null
                 $state.ActiveBleKey = ''
+                $state.BleTextEdited = $false
                 $state.BleDevices = @{}
                 $state.ScanSelection = ''
                 $state.ScanStoppedForSelection = $false
@@ -1448,7 +1479,7 @@ function Start-Ota([string]$mode) {
     $drive = Uses-Uf2Drive
     if ($transport -in @(1,3) -and $mode -ne 'Export') {
         $observed = Get-BleObservation $target
-        if ($observed.kind -eq 'ambiguous' -or ($transport -eq 3 -and $observed.kind -ne 'dfu') -or
+        if ($observed.kind -eq 'ambiguous' -or ($transport -eq 3 -and ($state.BleTextEdited -or $observed.kind -ne 'dfu')) -or
             ($transport -eq 1 -and $observed.kind -eq 'dfu')) {
             Show-Notice 'Найдите и выберите устройство нужного типа в списке Bluetooth.'
             return
@@ -1926,11 +1957,15 @@ function Test-OperationProgress {
             'print(json.dumps({"kind":"dfu","name":"loader fixture","address":"02:00:00:12:34:56","board":"heltec-t114"})); input()')
         Wait-ProgressFixture { $address.Items.Count -eq 1 } 'Device discovery did not stream a result before scan exit'
         $address.SelectedIndex = 0
-        Select-BleTarget
         Wait-ProgressFixture { !$state.Process } 'Selected device did not interrupt the read-only discovery'
         if ($method.SelectedIndex -ne 3 -or (Get-Board) -ne 'heltec-t114' -or !$state.BleDevices[(Get-Target)] -or
             $state.ProgressTitle) { throw 'Combined discovery must retain and route the selected loader.' }
         $resetAddress = Get-Target
+        $state.BleTextEdited = $true
+        Set-Controls
+        if ($resetDfu.Enabled -or $update.Enabled) { throw 'Edited text cannot act as a selected DFU row.' }
+        Commit-BleRow
+        if (!$resetDfu.Enabled) { throw 'Committing the selected row must restore verified DFU controls.' }
         Set-Firmware ''
         if (!$resetDfu.Enabled) { throw 'DFU reset must be available without any firmware file.' }
         $state.BleDevices[$resetAddress].kind = 'ambiguous'

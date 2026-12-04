@@ -1229,6 +1229,11 @@ class Flasher:
         ttk.Label(panel, text=f"Сохранено {data['total']} · Доступно в этом режиме {len(assets)}",
                   style="FieldTitle.TLabel").grid(sticky="w")
         note = data["device"] or "Проверьте устройство, чтобы подобрать прошивку по модели и сборке."
+        ready = data.get("ready")
+        if ready:
+            note += "\nОфлайн для этой платы: подходящая прошивка проверена и сохранена.\n" + ready["label"]
+        elif data.get("readiness") == "missing":
+            note += "\nОфлайн для этой платы: подходящей релизной прошивки нет."
         ttk.Label(panel, text=note, style="Surface.TLabel", wraplength=px(560), justify="left").grid(
             sticky="w", pady=(px(5), px(10)))
         deltas = [asset for asset in assets if asset["format"] == ".mcfd"]
@@ -1267,6 +1272,9 @@ class Flasher:
         ttk.Button(footer, text="Закрыть", style="Link.TButton", command=dialog.destroy).pack(side="right", padx=px(6))
         ttk.Button(footer, text="Скачать набор…", style="Secondary.TButton",
                    command=lambda: start("library-index", data["source"])).pack(side="left")
+        if ready:
+            ttk.Button(footer, text="Выбрать проверенную", style="Secondary.TButton",
+                       command=lambda: start("library-check", ready)).pack(side="left", padx=px(6))
 
         def update(_=None):
             selection = rows.curselection()

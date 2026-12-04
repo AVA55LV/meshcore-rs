@@ -14,7 +14,7 @@ import tempfile
 from firmware_catalog import (API, API_ROOT, MESHCORE_RS, OMCASM, SOURCES, omcasm_uf2_name,
                               BOARDS, ROLES, ROLE_LABELS, UF2_BOARDS, MAX_SIZE,
                               BUILD_NUMBER, DELTA_BASE, asset_url, build_number, download_data,
-                              fetch, update_issue, validate_firmware)
+                              fetch, ota_size_check, update_issue, validate_firmware)
 from meshcore_ota import cli_progress
 
 
@@ -152,15 +152,23 @@ def read_record(path, source=MESHCORE_RS):
     return dict(record, path=str(firmware.resolve()))
 
 
-def verify(path, digest, directory=DEFAULT_DIR):
+def checked_file(path, digest, directory=DEFAULT_DIR):
     file, root = Path(path).resolve(), Path(directory).expanduser().resolve()
     if not file.is_relative_to(root) or file == root:
         raise ValueError("Сохранённый файл повреждён или удалён. Скачайте его заново.")
     source = OMCASM if file.relative_to(root).parts[0] in ("library-omcasm", "omcasm") else MESHCORE_RS
     if (not identify_name(file.name, source) or not file.is_file() or
-            not 0 < file.stat().st_size <= MAX_SIZE or "sha256:" + hashlib.sha256(file.read_bytes()).hexdigest() != digest):
+            not 0 < file.stat().st_size <= MAX_SIZE):
         raise ValueError("Сохранённый файл повреждён или удалён. Скачайте его заново.")
-    return file
+    with file.open("rb") as stream:
+        data = stream.read(MAX_SIZE + 1)
+    if not 0 < len(data) <= MAX_SIZE or "sha256:" + hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("Сохранённый файл повреждён или удалён. Скачайте его заново.")
+    return file, data
+
+
+def verify(path, digest, directory=DEFAULT_DIR):
+    return checked_file(path, digest, directory)[0]
 
 
 def store(asset, directory=DEFAULT_DIR, *, progress=None):
@@ -259,6 +267,27 @@ def local_issue(device, asset):
     return ""
 
 
+def offline_candidate(device, files, directory):
+    """First compatible, intact release for ordinary OTA; never fetch or write."""
+    for asset in files:
+        if asset["prerelease"] or asset["format"] not in (".mcfw", ".mcfd") or asset["issue"]:
+            continue
+        try:
+            _, data = checked_file(asset["path"], asset["digest"], directory)
+            validate_firmware(asset, data)
+            checked = make_record(asset, data)
+            if local_issue(device, checked):
+                continue
+            delta = asset["format"] == ".mcfd"
+            offset = 54 + data[52] + 96 * data[53 + data[52]]
+            issue, _ = ota_size_check(device, checked["image_size"], delta, len(data) - offset - 36 if delta else 0)
+            if not issue:
+                return asset
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def file_label(asset):
     version = f"r{asset['build']}" if asset["build"] else asset["tag"]
     if asset["format"] == ".mcfd":
@@ -298,7 +327,10 @@ def saved(context, directory=DEFAULT_DIR):
         candidate["recommended"] = True
     for asset in files:
         asset["label"] = file_label(asset)
-    return dict(files=files, total=len(all_files), device=device["summary"] if device else BOARD_LABELS.get(board, ""), source=source)
+    ready = offline_candidate(device, files, directory) if device else None
+    return dict(files=files, total=len(all_files), device=device["summary"] if device else BOARD_LABELS.get(board, ""),
+                source=source, readiness=("ready" if ready else "missing") if device else "unchecked",
+                ready=ready)
 
 
 def main():

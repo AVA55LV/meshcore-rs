@@ -74,6 +74,28 @@ class TkParityTest(unittest.TestCase):
         self.assertNotIn("Все платы", values)
         self.assertNotIn("Обе роли", values)
 
+    def test_offline_ready_action_only_checks_and_selects_file(self):
+        from tkinter import ttk
+        from firmware_catalog import MESHCORE_RS
+
+        ready = {"name": "board.mcfd", "path": "board.mcfd", "digest": "fixture",
+                 "label": "Дельта · r192 → r194", "format": ".mcfd", "tag": "r194",
+                 "issue": "", "enabled": True}
+        data = {"source": MESHCORE_RS, "device": "Heltec T096 · r192",
+                "files": [ready], "total": 1, "readiness": "ready", "ready": ready}
+        with patch.object(self.ui, "launch") as launch:
+            self.ui.show_library(data)
+            pending = [self.root.grab_current()]
+            while pending:
+                widget = pending.pop()
+                if isinstance(widget, ttk.Button) and widget.cget("text") == "Выбрать проверенную":
+                    widget.invoke()
+                    break
+                pending.extend(widget.winfo_children())
+            else:
+                self.fail("Verified offline file button is missing")
+        launch.assert_called_once_with("library-check", self.ui.method.get(), ready, "")
+
     def test_unconfirmed_write_keeps_file_and_does_not_retry(self):
         self.ui.file.set("board.mcfd")
         self.ui.busy = True

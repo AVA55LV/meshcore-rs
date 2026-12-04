@@ -1,0 +1,9 @@
+name: OTA 1.4 desktop parity test packages
+on:
+  push:
+    branches: [ota-app-1.4-parity-fix]
+permissions:
+  contents: read
+jobs:
+  packages:
+    uses: ./.github/workflows/desktop-flasher.yml
