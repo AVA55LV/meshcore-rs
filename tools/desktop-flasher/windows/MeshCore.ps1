@@ -292,6 +292,7 @@ $update = Add-Control Button 'Обновить прошивку' 16 124 756 42 $
 $update.Anchor = 'Top, Left, Right'
 $usbFlash = Add-Control Button 'Установка с нуля / восстановление…' 16 173 338 33 $firmwareCard 'Quiet'
 $exportDfu = Add-Control Button 'Сохранить DFU ZIP' 16 173 171 33 $firmwareCard 'Quiet'
+$resetDfu = Add-Control Button 'Перезагрузить плату…' 195 173 246 33 $firmwareCard 'Quiet'
 
 $journal = Add-ShellPanel 2 $palette.Surface
 $grip = Add-Control Panel '' 0 3 820 14 $journal
@@ -350,7 +351,7 @@ $state = @{
     BleModeChanging = $false; UpdatingBleRows = $false; ActiveBleKey = ''; ScanSelection = ''; ScanStoppedForSelection = $false; Verification = ''
     AutoCheckKey = ''; QueuedDeviceKey = ''; PendingUpdate = $null
     JournalOpen = $false; JournalHeight = 320; JournalDrag = $null
-    ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; LibrarySource = 'cm4ker/meshcore-rs'
+    ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; DfuResetOutcome = ''; DfuResetError = ''; LibrarySource = 'cm4ker/meshcore-rs'
 }
 $transferModes = @('Download','LibrarySync','Update','USBFlash','NewNode','DfuWrite','Uf2Write')
 $structuredModes = @('Info','Catalog','Download','Uf2Info','BleScan','Library','LibraryIndex','LibrarySync','LibraryCheck')
@@ -364,6 +365,7 @@ $operationTitles = @{
     USBFlash = 'Запись прошивки через USB'
     NewNode = 'Запись прошивки со сбросом'
     DfuWrite = 'Запись прошивки через загрузчик nRF52'
+    DfuReset = 'Перезагрузка загрузчика nRF52'
     Uf2Write = 'Запись UF2 на устройство'
     Info = 'Проверка устройства'
     Uf2Info = 'Проверка диска загрузчика UF2'
@@ -372,11 +374,12 @@ $operationTitles = @{
     Catalog = 'Загрузка каталога GitHub'
     Export = 'Сохранение DFU-пакета'
 }
-$controls = @($pin,$model,$find,$browse,$info,$update,$usbFlash,$diskButton,$exportDfu,$catalog,$offline,$clearFile) + $transportButtons
+$controls = @($pin,$model,$find,$browse,$info,$update,$usbFlash,$diskButton,$exportDfu,$resetDfu,$catalog,$offline,$clearFile) + $transportButtons
 $tips = New-Object Windows.Forms.ToolTip
 $tips.AutoPopDelay = 15000
 $tips.SetToolTip($pin, 'Введите шестизначный PIN, который показывает устройство.')
 $tips.SetToolTip($usbFlash, 'Установка через загрузчик ESP отдельно от обычного обновления.')
+$tips.SetToolTip($resetDfu, 'Перезагружает выбранный Bluetooth-загрузчик nRF52 без файла и без записи прошивки.')
 $tips.SetToolTip($info, 'Читает модель устройства и установленную сборку.')
 $tips.SetToolTip($catalog, 'Показывает выпуски для модели и роли устройства.')
 $tips.SetToolTip($offline, 'Скачайте набор заранее или выберите уже сохранённую прошивку.')
@@ -477,6 +480,14 @@ function Get-BleObservation([string]$key = (Get-Target)) {
     return $null
 }
 
+function Get-SelectedDfuResetTarget {
+    if ($state.Process -or $method.SelectedIndex -ne 3 -or $address.SelectedIndex -lt 0) { return }
+    $key = Get-Target
+    if ($key -ne $state.ActiveBleKey -or $key -notmatch '^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$') { return }
+    $entry = Get-BleObservation $key
+    if ($entry -and $entry.kind -eq 'dfu' -and $entry.address -eq $key) { return $entry }
+}
+
 function Get-Board {
     if ($method.SelectedIndex -eq 3) {
         $detected = Get-BleObservation
@@ -525,6 +536,8 @@ function Set-Controls {
     $info.Visible = -not $dfu
     $exportDfu.Visible = $dfu -or $drive
     $exportDfu.Enabled = -not $busy -and (Get-FirmwareExtension) -eq '.uf2'
+    $resetDfu.Visible = $dfu
+    $resetDfu.Enabled = [bool](Get-SelectedDfuResetTarget)
     $update.Text = if ($dfu) { 'Установить UF2 по Bluetooth' } elseif ($drive) { 'Прошить UF2 по USB' } else { 'Обновить прошивку' }
     $fit = Get-FirmwareFit
     $fileFit.Text = $fit.Text
@@ -539,7 +552,7 @@ function Set-Controls {
     }
     $gap = [int][Math]::Round(8 * $firmwareCard.DeviceDpi / 96)
     $update.Top = if ($fit) { $fileFit.Bottom + $gap } else { $sources.Bottom + $gap }
-    foreach ($button in @($usbFlash,$exportDfu)) { $button.Top = $update.Bottom + $gap }
+    foreach ($button in @($usbFlash,$exportDfu,$resetDfu)) { $button.Top = $update.Bottom + $gap }
     $actionsBottom = if ($showUsbTools -or $dfu -or $drive) { $exportDfu.Bottom } else { $update.Bottom }
     $firmwareCard.Height = $actionsBottom + $update.Left
     $page.Height = $firmwareCard.Bottom + $connection.Top
@@ -600,7 +613,7 @@ $help.Add_Click({
         0 { 'Подключите плату кабелем с передачей данных. Выберите COM-порт. Если порт один, программа подставит его сама.', '', 'Для первой установки или восстановления ESP выберите полный образ и откройте «Установка с нуля / восстановление…». Стирание удаляет ключ, настройки, каналы, контакты и сопряжения.', '', 'Для UF2 переведите nRF52 в USB-загрузчик. Нажмите «USB-диск UF2…», выберите его диск и файл для точной модели и роли.' }
         1 { 'Включите Bluetooth и откройте окно обновления на плате. Для репитера MeshCore-RS его можно открыть командой fw ble в консоли.', '', 'Нажмите «Найти Bluetooth-устройства» и выберите MeshCore для обычного обновления или загрузчик nRF52 для UF2. Проверка MeshCore начнётся при выборе. Если устройство показывает PIN, введите его.' }
         2 { 'Подключите компьютер и плату к одной сети. Введите адрес устройства. Если порт отличается от 5000, добавьте его через двоеточие.', '', 'Для Wi-Fi / TCP нужен подписанный .mcfw или .mcfd; плата должна доверять ключу выпуска.' }
-        3 { 'Переведите плату в BLE OTA, нажмите «Найти Bluetooth-устройства» и выберите загрузчик nRF52. Если модель не распозналась, укажите её вручную.', '', 'Нажмите «Из GitHub» и выберите роль или откройте локальный .uf2. Нажмите «Установить UF2 по Bluetooth» и подтвердите запись. Кнопка «Сохранить DFU ZIP» сохраняет пакет для отдельного прошивальщика и не записывает плату.' }
+        3 { 'Переведите плату в BLE OTA, нажмите «Найти Bluetooth-устройства» и выберите загрузчик nRF52. Если модель не распозналась, укажите её вручную.', '', 'Нажмите «Из GitHub» и выберите роль или откройте локальный .uf2. Нажмите «Установить UF2 по Bluetooth» и подтвердите запись. Кнопка «Сохранить DFU ZIP» сохраняет пакет для отдельного прошивальщика и не записывает плату.', '', '«Перезагрузить плату…» отправляет команду выбранному загрузчику без записи и без файла.' }
     }
     $steps = @('Все действия по прошивке вы выполняете на свой страх и риск. Сохраните нужные данные и не отключайте питание во время записи.', '') + @($modeIntro)
     if ($method.SelectedIndex -ne 3 -and -not (Uses-Uf2Drive)) {
@@ -1113,6 +1126,8 @@ function Start-EngineProcess([string]$mode, [Diagnostics.ProcessStartInfo]$start
     $log.Clear()
     $state.BluetoothErrorText = ''
     $state.Verification = ''
+    $state.DfuResetOutcome = ''
+    $state.DfuResetError = ''
     $tips.SetToolTip($status, '')
     Set-OperationProgress $operationTitles[$mode]
     try { $state.Process = [Diagnostics.Process]::Start($start) }
@@ -1366,6 +1381,40 @@ function Confirm-Flash([string]$text,[switch]$Warning) {
     return [Windows.Forms.MessageBox]::Show($form,$text,$form.Text,'YesNo',$icon,'Button2') -eq 'Yes'
 }
 
+function Confirm-DfuReset([string]$name,[string]$key) {
+    $message = "Перезагрузить выбранный загрузчик Bluetooth?" + $newline + $newline +
+        "$name ($key)" + $newline + $newline + 'Файл не нужен. Прошивка не записывается. Не перезагружайте плату во время записи из другого приложения.'
+    return [Windows.Forms.MessageBox]::Show($form,$message,$form.Text,'YesNo','Question','Button2') -eq 'Yes'
+}
+
+function Request-DfuReset {
+    if ($state.Process) { return }
+    $entry = Get-SelectedDfuResetTarget
+    if (!$entry) { Show-Notice 'Найдите и выберите загрузчик nRF52 в списке Bluetooth.'; return }
+    $key = [string]$entry.address
+    $name = ([string]$entry.name -replace '[\p{C}]',' ').Trim()
+    if (!$name) { $name = 'Загрузчик nRF52' }
+    if (!(Confirm-DfuReset $name $key)) { return }
+    $stillSelected = Get-SelectedDfuResetTarget
+    if (!$stillSelected -or $stillSelected.address -ne $key) { return }
+    Start-Engine 'DfuReset' 'nrf_flash.py' @('dfu-reset',$key)
+}
+
+function Clear-DfuResetSelection {
+    $key = Get-Target
+    if ($key -and $state.BleDevices.ContainsKey($key)) { $state.BleDevices.Remove($key) }
+    $state.ActiveBleKey = ''
+    $state.Device = $null
+    $state.AutoCheckKey = ''
+    $state.UpdatingBleRows = $true
+    try {
+        $row = $address.SelectedIndex
+        $address.SelectedIndex = -1
+        $address.Text = ''
+        if ($row -ge 0 -and $row -lt $address.Items.Count) { $address.Items.RemoveAt($row) }
+    } finally { $state.UpdatingBleRows = $false }
+}
+
 function Start-Ota([string]$mode) {
     if ($state.Process) { return }
     $transport = $method.SelectedIndex
@@ -1530,7 +1579,23 @@ function Start-Ota([string]$mode) {
 
 
 function Finish-Engine([int]$exitCode) {
+    if ($state.Mode -eq 'DfuReset' -and $state.DfuResetOutcome -eq 'unconfirmed') {
+        Clear-DfuResetSelection
+        $status.Text = 'Связь прервалась до подтверждения команды. Проверьте плату и выполните поиск Bluetooth заново.'
+        $tips.SetToolTip($status,$status.Text)
+        return
+    }
+    if ($state.Mode -eq 'DfuReset' -and $state.DfuResetOutcome -eq 'still_connected') {
+        $status.Text = 'Команда принята, но отключение Bluetooth не подтверждено. Проверьте плату.'
+        $tips.SetToolTip($status,$status.Text)
+        return
+    }
     if ($exitCode -ne 0) {
+        if ($state.Mode -eq 'DfuReset' -and $state.DfuResetError) {
+            $status.Text = $state.DfuResetError
+            $tips.SetToolTip($status,$status.Text)
+            return
+        }
         if ($state.Mode -eq 'Update' -and $state.Verification -in @('unknown','different_build','wrong_target')) {
             $state.Device = $null
             $state.AutoCheckKey = ''
@@ -1621,6 +1686,14 @@ function Finish-Engine([int]$exitCode) {
             $state.ScanStoppedForSelection = $false
         }
         'Export' { $status.Text = 'DFU-пакет сохранён.' }
+        'DfuReset' {
+            if ($state.DfuResetOutcome -eq 'disconnected') {
+                Clear-DfuResetSelection
+                $status.Text = 'Загрузчик отключился. Ищите устройство заново; запуск прошивки не проверен.'
+            } else {
+                $status.Text = 'Перезагрузка не подтверждена. Проверьте плату и повторите поиск Bluetooth.'
+            }
+        }
         default {
             $state.Device = $null
             if ($state.Mode -eq 'Uf2Write') { $state.Drive = $null; $address.Text = '' }
@@ -1639,12 +1712,20 @@ $portTimer.Interval = 1000
 $portTimer.Add_Tick({ if (-not $state.Process) { Refresh-Ports } })
 
 function Receive-EngineLine([string]$stream, [string]$line) {
+    if ($stream -eq 'Errors' -and $state.Mode -eq 'DfuReset' -and $line.Trim()) {
+        $state.DfuResetError = $line.Trim()
+    }
     if ($stream -eq 'Errors' -and $line.StartsWith('Bluetooth. ', [StringComparison]::Ordinal)) {
         $state.BluetoothErrorText = $line
     }
     if ($stream -eq 'Output' -and $state.Mode -eq 'BleScan') {
         try { Add-BleScanRecord (ConvertFrom-Json $line -ErrorAction Stop) }
         catch { $log.AppendText($line + $newline) }
+        return
+    }
+    if ($stream -eq 'Output' -and $state.Mode -eq 'DfuReset' -and
+        $line -cmatch '^DFU_RESET_STATUS (disconnected|still_connected|unconfirmed)$') {
+        $state.DfuResetOutcome = $Matches[1]
         return
     }
     if ($stream -eq 'Output' -and $state.Mode -eq 'Update' -and
@@ -1706,6 +1787,7 @@ function Receive-EngineOutput {
         } elseif ($exitCode -ne 0) { Set-OperationProgress 'Операция прервана' $state.ProgressPercent -Failed }
         elseif (-not $transfer) { Set-OperationProgress '' }
         Finish-Engine $exitCode
+        if ($mode -eq 'DfuReset') { $result = $status.Text }
         if ($exitCode -eq 0 -and $transfer) {
             $title = if ($mode -in @('Download','LibrarySync')) { 'Загрузка завершена' } else { 'Запись завершена' }
             Set-OperationProgress $title 100
@@ -1766,6 +1848,7 @@ $info.Add_Click({ Start-Ota 'Info' })
 $update.Add_Click({ Start-Ota 'Update' })
 $catalog.Add_Click({ Start-Ota 'Catalog' })
 $exportDfu.Add_Click({ Start-Ota 'Export' })
+$resetDfu.Add_Click({ Request-DfuReset })
 $diskButton.Add_Click({ Select-Uf2Disk })
 $form.Add_FormClosing({
     param($sender,$eventArgs)
@@ -1847,6 +1930,27 @@ function Test-OperationProgress {
         Wait-ProgressFixture { !$state.Process } 'Selected device did not interrupt the read-only discovery'
         if ($method.SelectedIndex -ne 3 -or (Get-Board) -ne 'heltec-t114' -or !$state.BleDevices[(Get-Target)] -or
             $state.ProgressTitle) { throw 'Combined discovery must retain and route the selected loader.' }
+        $resetAddress = Get-Target
+        Set-Firmware ''
+        if (!$resetDfu.Enabled) { throw 'DFU reset must be available without any firmware file.' }
+        $state.BleDevices[$resetAddress].kind = 'ambiguous'
+        Set-Controls
+        if ($resetDfu.Enabled) { throw 'An ambiguous device cannot be reset.' }
+        $state.BleDevices[$resetAddress].kind = 'dfu'
+        Set-Firmware 'smoke.uf2'
+        Start-ProgressFixture 'DfuReset' @('print("DFU_RESET_STATUS still_connected")')
+        Wait-ProgressFixture { !$state.Process } 'DFU reset check did not finish'
+        if ((Get-Target) -ne $resetAddress -or $status.Text -notlike '*отключение Bluetooth не подтверждено*' -or
+            $log.Text -like '*DFU_RESET_STATUS*') { throw 'Reset must correctly display a missing disconnect.' }
+        Start-ProgressFixture 'DfuReset' @('input()', 'print("DFU_RESET_STATUS disconnected")')
+        if ($resetDfu.Enabled -or $state.ProgressPercent -ne -1) { throw 'DFU reset is not a firmware transfer and cannot start twice.' }
+        $state.Process.StandardInput.WriteLine('continue')
+        Wait-ProgressFixture { !$state.Process } 'DFU reset did not finish'
+        if ($resetDfu.Enabled -or $firmware.Text -ne 'smoke.uf2' -or
+            $status.Text -notlike '*запуск прошивки не проверен*') {
+            throw 'Reset must require rediscovery, preserve the file, and not claim verified application startup.'
+        }
+
     } finally {
         if ($state.Process) {
             $timer.Stop()

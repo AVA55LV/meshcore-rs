@@ -74,7 +74,7 @@ public class MainActivity extends Activity {
     View operationProgress;
     TextView progressStage, progressPercent;
     boolean trackingProgress;
-    Button usbRecovery, exportDfu;
+    Button usbRecovery, exportDfu, resetDfu;
     LegacyPackage pendingExport;
     TextView guide;
     BluetoothLeScanner scanner;
@@ -302,6 +302,7 @@ public class MainActivity extends Activity {
         update=view("update");update.setOnClickListener(v->ask("update"));
         usbRecovery=view("usb_recovery");usbRecovery.setOnClickListener(v->openUsbRecovery());
         exportDfu=view("export_dfu");exportDfu.setOnClickListener(v->prepareExport());
+        resetDfu=view("reset_dfu");resetDfu.setOnClickListener(v->askDfuReset());
         report=view("journal_report");
         journal=view("journal_panel");
     }
@@ -423,6 +424,8 @@ public class MainActivity extends Activity {
         usbRecovery.setEnabled(!busy);
         exportDfu.setVisibility(dfu||usbUf2?View.VISIBLE:View.GONE);
         exportDfu.setEnabled(!busy&&uf2&&file!=null);
+        resetDfu.setVisibility(dfu?View.VISIBLE:View.GONE);
+        resetDfu.setEnabled(dfu&&target!=null&&LegacyDfu.canReset(target.kind,busy));
         showDeviceDetails();
         renderDeviceCatalog();
     }
@@ -1035,6 +1038,48 @@ public class MainActivity extends Activity {
         if(reset)confirm.getButton(AlertDialog.BUTTON_POSITIVE)
             .setTextColor(getColor(getResources().getIdentifier("danger","color",getPackageName())));
     }
+    private void askDfuReset(){
+        BleTarget target=selectedBleTarget();
+        if(mode()!=3||target==null||!LegacyDfu.canReset(target.kind,busy))return;
+        stopScan();
+        new AlertDialog.Builder(this).setTitle("Перезагрузить плату?")
+            .setMessage(target.label(null)+"\n\nКоманда не записывает прошивку. "
+                +"Не перезагружайте плату, если её сейчас прошивает другое приложение.")
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Перезагрузить",(d,w)->{
+                BleTarget current=selectedBleTarget();
+                if(mode()!=3||current==null||!LegacyDfu.canReset(current.kind,busy)
+                        ||!current.device.equals(target.device)){
+                    line("Загрузчик сменился или занят. Выберите его заново.");
+                    return;
+                }
+                restartDfu(current.device);
+            }).show();
+    }
+
+    private void restartDfu(BluetoothDevice device){
+        busy=true;controls();startReport("Подключение к загрузчику для перезагрузки…");
+        reportFile="";  // Reset is independent of the file currently selected.
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        new Thread(()->{
+            boolean linkClosed=false;
+            try(BlePort port=BlePort.open(this,device,true,this::line)){
+                LegacyDfu.reset(port);
+                linkClosed=port.awaitDisconnect(8000);
+                if(linkClosed)line("Команда отправлена, загрузчик отключился. Проверьте запуск платы и повторите поиск Bluetooth.");
+                else line("Команда отправлена, но загрузчик не отключился. Проверьте экран платы. При необходимости нажмите RESET, только если запись не идёт.");
+            }catch(Exception e){line("Перезагрузка DFU: "+e.getMessage());}
+            finally{
+                final boolean refreshNeeded=linkClosed;
+                runOnUiThread(()->{
+                    if(isDestroyed())return;
+                    if(refreshNeeded)found.clear();
+                    idle();
+                });
+            }
+        },"nRF52-DFU-Reset").start();
+    }
+
     void askDfu(){
         BleTarget target=selectedBleTarget();
         DfuBoard board=selectedDfuBoard();

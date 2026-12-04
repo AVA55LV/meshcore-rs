@@ -59,6 +59,10 @@
                 <Spinner android:id="@+id/dfu_model" style="@style/FieldSpinner"
                     android:visibility="gone" android:saveEnabled="false" />
 
+                <Button android:id="@+id/reset_dfu" style="@style/Action"
+                    android:layout_marginTop="8dp" android:text="Перезагрузить плату"
+                    android:visibility="gone" />
+
                 <EditText android:id="@+id/host"
                     android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:minHeight="48dp" android:background="@drawable/field"

@@ -60,7 +60,8 @@ HELP = {
     DFU: "Откройте BLE OTA на плате и нажмите «Найти Bluetooth-устройства». Выберите загрузчик nRF52 и проверьте модель. "
          "Если она не распознана, укажите её вручную.\n\n"
          "Выберите файл .uf2 для этой платы или укажите роль и нажмите «Из GitHub». Сверьте модель и имя файла перед запуском. "
-         "«Сохранить DFU ZIP» упаковывает выбранный UF2 в архив для отдельного DFU-прошивальщика.",
+         "«Сохранить DFU ZIP» упаковывает выбранный UF2 в архив для отдельного DFU-прошивальщика. "
+         "«Перезагрузить плату» перезапускает выбранный загрузчик без записи прошивки.",
 }
 
 SCREEN = "#edf4f1"
@@ -291,6 +292,10 @@ class Flasher:
         ttk.Button(actions, text="ИНСТРУКЦИЯ", style="Link.TButton", command=self.help).grid(row=0, column=0, sticky="ew")
         self.info = ttk.Button(actions, text="Проверить устройство", style="Link.TButton", command=lambda: self.start("info"))
         self.info.grid(row=0, column=1, sticky="ew")
+        self.restart_loader = ttk.Button(actions, text="Перезагрузить плату",
+                                         style="Link.TButton", command=self.confirm_dfu_reset)
+        self.restart_loader.grid(row=0, column=1, sticky="ew")
+        self.restart_loader.grid_remove()
         self.disk_button = ttk.Button(connection, text="Диск UF2…", style="Link.TButton", command=self.pick_disk)
         self.disk_button.grid(row=9, column=0, sticky="ew")
 
@@ -702,6 +707,30 @@ class Flasher:
         else:
             self.details_label.grid_remove()
 
+    def selected_dfu_loader(self):
+        if self.method.get() == DFU:
+            loader = self.dfu.get(self.address.get())
+            if loader and loader.get("kind") == "dfu" and loader.get("address"):
+                return loader
+        return None
+
+    def confirm_dfu_reset(self):
+        loader = self.selected_dfu_loader()
+        if self.busy or self.bt_launch_after_scan is not None or not loader:
+            return
+        target = loader["address"]
+        name = loader.get("name") or "Nordic Legacy DFU"
+        prompt = (
+            f"Перезагрузить {name} ({target})?\n\n"
+            "Файл и прошивка не записываются. Запуск рабочей прошивки проверьте на плате."
+        )
+        if not messagebox.askyesno("Перезагрузить плату?", prompt, default="no", parent=self.root):
+            return
+        if self.busy or self.bt_launch_after_scan is not None or self.selected_dfu_loader() != loader:
+            self.notice("Загрузчик изменился. Подтвердите перезагрузку заново.")
+            return
+        self.launch("dfu-reset", DFU, target, "")
+
     def controls(self):
         transport = self.method.get()
         self.update_summary()
@@ -722,10 +751,16 @@ class Flasher:
         else:
             self.scan.grid()
         self.info.configure(state="disabled" if self.busy or transport == DFU else "normal")
+        loader = self.selected_dfu_loader()
         if transport == DFU:
             self.info.grid_remove()
         else:
             self.info.grid()
+        if loader:
+            self.restart_loader.grid()
+            self.restart_loader.configure(state="disabled" if self.busy or self.bt_launch_after_scan else "normal")
+        else:
+            self.restart_loader.grid_remove()
         self.disk_button.configure(state="normal" if transport == USB and not self.busy else "disabled")
         self.disk_button.configure(text="Закрыть диск UF2" if self.disk else "Диск UF2…")
         if transport == USB:
@@ -926,12 +961,14 @@ class Flasher:
         self.launch(op, transport, target, catalog_source if op == "catalog" else path, board)
 
     def launch(self, op, transport, target, path, board=None):
-        if (transport in (BLE, DFU) and op in ("update", "info", "catalog")
+        if (transport in (BLE, DFU) and op in ("update", "info", "catalog", "dfu-reset")
                 and self.bt_scan_active and self.bt_stop_event is not None):
             if self.bt_launch_after_scan is None:
                 self.bt_launch_after_scan = (op, transport, target, path, board)
                 self.bt_resume = op == "info"
                 self.bt_stop_event.set()
+                if op == "dfu-reset":
+                    self.controls()
             return
         if op == "scan":
             self.auto_checked = None
@@ -940,10 +977,14 @@ class Flasher:
             self.checked = None
         self.busy = True
         self.controls()
-        self.status.set("Проверка устройства…" if op == "info" else "Выполняется операция…")
+        status = {"info": "Проверка устройства…", "dfu-reset": "Подключение для перезагрузки…"}
+        self.status.set(status.get(op, "Выполняется операция…"))
         self.percent.set("")
         self.progress.configure(value=0)
-        self.progress.grid()
+        if op == "dfu-reset":
+            self.progress.grid_remove()
+        else:
+            self.progress.grid()
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
@@ -1003,6 +1044,8 @@ class Flasher:
                     nrf_flash.export_dfu_zip(path, target)
                 elif op == "update" and disk:
                     nrf_flash.write_uf2(path, disk, board, progress=progress)
+                elif op == "dfu-reset" and transport == DFU:
+                    asyncio.run(nrf_flash.reset_dfu(target))
                 elif op == "update" and transport == DFU:
                     asyncio.run(nrf_flash.install_dfu(target, path, board, progress=progress))
                 elif op in ("usb", "new"):
@@ -1024,6 +1067,9 @@ class Flasher:
                     else:
                         asyncio.run(ota_app.main(["--" + flag, target, path], progress=progress))
             self.events.put(("done", (True, op)))
+        except nrf_flash.DfuResetUnconfirmed as exc:
+            self.events.put(("log", f"\n{exc}\n"))
+            self.events.put(("dfu-reset-unconfirmed", str(exc)))
         except ota_app.OtaVerificationUnconfirmed as exc:
             self.events.put(("log", f"\n{exc}\n"))
             self.events.put(("unconfirmed", op))
@@ -1073,16 +1119,19 @@ class Flasher:
                         self.notice(error)
                 elif not self.busy:
                     self.status.set(f"Найдено устройств: {len(self.ble) + len(self.dfu)}")
-                self.controls()
                 pending, self.bt_launch_after_scan = self.bt_launch_after_scan, None
+                self.controls()
                 if not error and not self.busy and pending is not None:
                     op, transport, target, path, board = pending
                     if ((transport, target) == (self.method.get(), self.target())
+                            and (op != "dfu-reset" or self.selected_dfu_loader() is not None)
                             and (op != "update" or self.file.get() == path
                                  and (transport != DFU or BOARD_NAMES.get(self.board.get()) == board))):
                         self.launch(*pending)
                     elif op == "update":
                         self.notice("Устройство или файл изменились. Подтвердите прошивку заново.")
+                    elif op == "dfu-reset":
+                        self.notice("Загрузчик изменился. Подтвердите перезагрузку заново.")
                 if not error and not self.busy:
                     self.queue_device_check()
             elif kind == "device":
@@ -1094,6 +1143,12 @@ class Flasher:
                 self.pending_library = value
             elif kind == "file":
                 self.file.set(value)
+            elif kind == "dfu-reset-unconfirmed":
+                self.busy = False
+                self.finish_progress(False)
+                self.status.set(value)
+                self.save_operation_log("dfu-reset", value, self.log.get("1.0", "end-1c"))
+                self.controls()
             elif kind == "unconfirmed":
                 self.busy = False
                 self.checked = self.auto_checked = None
@@ -1113,7 +1168,10 @@ class Flasher:
                         self.ports()
                     self.file.set("")
                     self.update_summary()
-                self.status.set("Операция завершена." if success else "Ошибка. Подробности в журнале.")
+                if success and operation == "dfu-reset":
+                    self.status.set("Команда отправлена. Проверьте запуск платы и повторите поиск Bluetooth.")
+                else:
+                    self.status.set("Операция завершена." if success else "Ошибка. Подробности в журнале.")
                 self.save_operation_log(operation, self.status.get(), self.log.get("1.0", "end-1c"))
                 self.controls()
                 if operation == "info":
@@ -1487,6 +1545,7 @@ if __name__ == "__main__":
         assert ui.method.get() == DFU and ui.target() == "test-address"
         assert file_formats(ui.method.get()) == (".uf2",)
         assert ui.buttons["export"].winfo_manager() == "grid"
+        assert ui.restart_loader.winfo_manager() == "grid" and not ui.file.get()
         ui.show_catalog({"device": {"summary": "Heltec T114 · Компаньон"}, "recommended": 0,
                          "assets": [{"tag": "v0.9.0-r194", "format": ".uf2", "base": 0,
                                      "size": 549888, "issue": "", "prerelease": False}]})

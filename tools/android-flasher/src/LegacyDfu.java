@@ -9,6 +9,14 @@ final class LegacyDfu {
         void packet(byte[] value)throws IOException;
         byte[] notice()throws IOException;
     }
+    static final byte RESET_SYSTEM=6;
+    static boolean canReset(BleDiscovery.Kind kind,boolean busy){
+        return !busy && kind==BleDiscovery.Kind.DFU;
+    }
+    static void reset(Link link)throws IOException{
+        // Reset System (not Activate & Reset): no init, data, validation or activation writes.
+        link.control(RESET_SYSTEM);
+    }
     static void response(Link link,int op)throws IOException{
         byte[] r=link.notice();
         checkResponse(link,r,op);
@@ -22,7 +30,7 @@ final class LegacyDfu {
         Ota.need(r.length==3 && r[0]==16 && r[1]==op,"Неожиданный ответ DFU на команду "+op+": "+hex(r));
         if(op==1 && r[2]==2){
             try{
-                link.control((byte)6);
+                reset(link);
             }catch(IOException e){
                 throw new IOException("Загрузчик занят (статус 2). Перезапустите плату, откройте BLE OTA и повторите поиск. "+e.getMessage(),e);
             }

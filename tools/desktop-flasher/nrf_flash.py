@@ -374,6 +374,58 @@ async def install_dfu(address, path, board, log=print, *, progress=None):
         await _transfer_legacy(image, control, packet, notice, log, progress=progress)
 
 
+class DfuResetUnconfirmed(OSError):
+    """The loader disconnected while the reset write was pending."""
+
+
+async def reset_dfu(address, log=print, *, timeout=10):
+    """Send only Legacy Reset System, never Start, Activate or an image packet."""
+    from bleak import BleakClient, BleakScanner
+    from bleak.exc import BleakError
+
+    if not address or address != address.strip():
+        raise ValueError("Укажите адрес выбранного загрузчика Nordic Legacy DFU.")
+    device = await BleakScanner.find_device_by_filter(
+        lambda candidate, _: candidate.address.casefold() == address.casefold(), timeout=timeout)
+    if device is None:
+        raise OSError("Выбранный загрузчик не найден. Повторите поиск Bluetooth.")
+    disconnected = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def on_disconnected(_):
+        loop.call_soon_threadsafe(disconnected.set)
+
+    async with BleakClient(device, disconnected_callback=on_disconnected, timeout=timeout) as client:
+        service = client.services.get_service(DFU)
+        if service is None:
+            raise OSError("Нет службы Nordic Legacy DFU. Ничего не отправлено.")
+        control = service.get_characteristic(CONTROL)
+        packet = service.get_characteristic(PACKET)
+        if control is None or packet is None or "write" not in control.properties:
+            raise OSError("Не найдены характеристики Nordic Legacy DFU для перезагрузки. Ничего не отправлено.")
+        if not client.is_connected or disconnected.is_set():
+            raise OSError("Загрузчик отключился до отправки команды.")
+        try:
+            # Write with response, once; a reboot can drop BLE before an ACK arrives.
+            await asyncio.wait_for(client.write_gatt_char(control, b"\x06", response=True), timeout)
+        except (OSError, BleakError, asyncio.TimeoutError) as error:
+            if disconnected.is_set() or not client.is_connected:
+                raise DfuResetUnconfirmed(
+                    "Связь прервалась до подтверждения команды. "
+                    "Проверьте плату и выполните поиск Bluetooth заново.") from error
+            if isinstance(error, asyncio.TimeoutError):
+                raise OSError("Загрузчик не подтвердил команду перезагрузки. Проверьте плату.") from error
+            raise
+        log("Загрузчик принял команду перезагрузки.")
+        try:
+            await asyncio.wait_for(disconnected.wait(), min(timeout, 4))
+        except asyncio.TimeoutError:
+            log("Отключение Bluetooth не подтверждено. Проверьте плату и выполните поиск заново.")
+            return "still_connected"
+        else:
+            log("Загрузчик отключился. Проверьте, запустилась ли рабочая прошивка.")
+            return "disconnected"
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -383,6 +435,7 @@ def main():
     dfu.add_argument("address")
     dfu.add_argument("path")
     dfu.add_argument("board", choices=BOARDS)
+    commands.add_parser("dfu-reset").add_argument("address")
     write = commands.add_parser("write")
     write.add_argument("path")
     write.add_argument("root")
@@ -399,11 +452,17 @@ def main():
             print(json.dumps(inspect_uf2_drive(args.root), ensure_ascii=False))
         elif args.command == "dfu":
             asyncio.run(install_dfu(args.address, args.path, args.board, progress=progress))
+        elif args.command == "dfu-reset":
+            print("DFU_RESET_STATUS " + asyncio.run(reset_dfu(args.address)))
         elif args.command == "write":
             write_uf2(args.path, args.root, args.board, progress=progress)
         elif args.command == "export":
             export_dfu_zip(args.path, args.output)
             print("DFU ZIP сохранён.")
+    except DfuResetUnconfirmed as error:
+        print("DFU_RESET_STATUS unconfirmed")
+        print(error, file=sys.stderr)
+        return 1
     except BluetoothScanUnavailable as error:
         print(error, file=sys.stderr)
         return 1

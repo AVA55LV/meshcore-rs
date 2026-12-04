@@ -38,6 +38,7 @@ final class BlePort extends BluetoothGattCallback implements Ota.Port, Closeable
                 || status == ATT_ATTRIBUTE_NOT_FOUND || status == ATT_DATABASE_OUT_OF_SYNC);
         }
     }
+    private final CountDownLatch disconnectSignal=new CountDownLatch(1);
     final BlockingQueue<Event> events=new LinkedBlockingQueue<>();
     final BlockingQueue<byte[]> frames=new LinkedBlockingQueue<>();
     BluetoothGatt gatt;BluetoothGattCharacteristic rx,control;
@@ -187,7 +188,7 @@ final class BlePort extends BluetoothGattCallback implements Ota.Port, Closeable
     }
     void event(String name,int status){events.offer(new Event(name,status));}
     public void onConnectionStateChange(BluetoothGatt g,int status,int state){
-        if(state==BluetoothProfile.STATE_DISCONNECTED){disconnected=true;event("disconnect",status);}
+        if(state==BluetoothProfile.STATE_DISCONNECTED){disconnected=true;disconnectSignal.countDown();event("disconnect",status);}
         else if(state==BluetoothProfile.STATE_CONNECTED)event("connect",status);
     }
     public void onServicesDiscovered(BluetoothGatt g,int s){event("services",s);}
@@ -206,7 +207,14 @@ final class BlePort extends BluetoothGattCallback implements Ota.Port, Closeable
     public void control(byte... value)throws IOException{
         control.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);control.setValue(value);
         if(!gatt.writeCharacteristic(control))throw new IOException("Не удалось отправить команду DFU.");
-        try{await("write",15000);}catch(IOException e){if((value[0]!=5 && value[0]!=6)||!disconnected)throw e;}
+        try{await("write",15000);}catch(IOException e){
+            if(e instanceof GattFailure || (value[0]!=5 && value[0]!=LegacyDfu.RESET_SYSTEM)
+                    || !disconnected || Thread.currentThread().isInterrupted())throw e;
+        }
+    }
+    boolean awaitDisconnect(int timeoutMs)throws IOException{
+        try{return disconnectSignal.await(Ota.budget(deadline,timeoutMs),TimeUnit.MILLISECONDS);}
+        catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException(e);}
     }
     public void packet(byte[] value)throws IOException{
         rx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);rx.setValue(value);

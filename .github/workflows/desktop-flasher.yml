@@ -46,6 +46,8 @@ jobs:
         name: Smoke-test Windows UI and check launcher architecture
         shell: pwsh
         run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./windows/Test-DfuReset.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File ./windows/MeshCore.ps1 -SmokeTest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $stream = [IO.File]::OpenRead((Resolve-Path out/MeshCore-Windows-x86-x64.exe))
