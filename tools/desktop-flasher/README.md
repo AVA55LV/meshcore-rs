@@ -2,6 +2,9 @@
 
 Выберите способ подключения, нажмите «Проверить устройство» и сверьте модель и сборку. В разделе «Из GitHub» подходящая прошивка выделена отдельно. Можно выбрать файл с диска. Нажмите «Обновить прошивку» и дождитесь результата в журнале.
 
+В меню «Из GitHub» выберите источник: MeshCore-RS или OMCASM. OMCASM предлагает только опубликованные совместимые UF2 для загрузчика nRF52 (Bluetooth или USB-диск). Когда подходящего файла нет, приложение покажет это вместо рекомендации.
+
+
 ## Офлайн-библиотека
 
 Перед выездом откройте «Офлайн» → «Скачать набор…». Выберите выпуск, модель и роль или оставьте «Все платы» и «Обе роли». Набор содержит опубликованные для них `.mcfw`, `.mcfd` и `.uf2`. Одиночные загрузки из раздела «Из GitHub» тоже сохраняются в библиотеке.
@@ -24,11 +27,12 @@
 
 | Система | Файл релиза |
 | --- | --- |
-| Windows x86 / x64 | `ota-app-1.3.3-Windows-x86-x64.exe` |
-| macOS на Apple Silicon и Intel | `ota-app-1.3.3-macOS-Apple-Silicon.zip` |
-| Linux на ПК x86-64 | `ota-app-1.3.3-Linux-PC-x86_64.tar.gz` |
-| Linux на Raspberry Pi и других ARM64 | `ota-app-1.3.3-Linux-Raspberry-Pi-ARM64.tar.gz` |
-| Raspberry Pi OS 32-bit (ARMv7/ARMv8) | `ota-app-1.3.3-Linux-Raspberry-Pi-ARMv7-32bit.tar.gz` |
+| Windows x86 / x64 | `ota-app-1.3.4-Windows-x86-x64.exe` |
+| Android | `ota-app-1.3.4-Android.apk` |
+| macOS на Apple Silicon и Intel | `ota-app-1.3.4-macOS-Apple-Silicon.zip` |
+| Linux на ПК x86-64 | `ota-app-1.3.4-Linux-PC-x86_64.tar.gz` |
+| Linux на Raspberry Pi и других ARM64 | `ota-app-1.3.4-Linux-Raspberry-Pi-ARM64.tar.gz` |
+| Raspberry Pi OS 32-bit (ARMv7/ARMv8) | `ota-app-1.3.4-Linux-Raspberry-Pi-ARMv7-32bit.tar.gz` |
 
 На macOS распакуйте приложение. На Linux распакуйте архив и запустите ./MeshCore в графическом сеансе. Для USB нужны права пользователя на последовательный порт, для Bluetooth — работающий адаптер и системная служба Bluetooth.
 

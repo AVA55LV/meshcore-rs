@@ -14,8 +14,15 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from meshcore_ota import BOARDS, ROLES
 
 
-API = "https://api.github.com/repos/cm4ker/meshcore-rs/releases?per_page=20"
-DOWNLOAD_PREFIX = "/cm4ker/meshcore-rs/releases/download/"
+MESHCORE_RS = "cm4ker/meshcore-rs"
+OMCASM = "cm4ker/omcasm"
+SOURCES = (MESHCORE_RS, OMCASM)
+API_ROOT = "https://api.github.com/repos/"
+API = API_ROOT + MESHCORE_RS + "/releases?per_page=20"
+DOWNLOAD_PREFIX = f"/{MESHCORE_RS}/releases/download/"
+RELEASE_TAG = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?")
+OMCASM_UF2_BOARDS = {4: "t-echo", 5: "promicro", 7: "t114", 9: "t096"}
+OMCASM_UF2_MODE = "Для OMCASM используйте загрузчик nRF52 (UF2) по Bluetooth или USB-диск платы."
 MAX_SIZE = 8 * 1024 * 1024
 MAX_ENVELOPE = 54 + 31 + 8 * 96
 UF2_BOARDS = {4, 5, 7, 9}
@@ -60,7 +67,7 @@ class HttpsRedirect(HTTPRedirectHandler):
 
 
 def fetch(url, *, progress=None, size=None):
-    request = Request(url, headers={"User-Agent": "ota-app-desktop", "Accept": "application/vnd.github+json" if url == API else "application/octet-stream"})
+    request = Request(url, headers={"User-Agent": "ota-app-desktop", "Accept": "application/vnd.github+json" if url.startswith(API_ROOT) else "application/octet-stream"})
     try:
         with build_opener(HttpsRedirect()).open(request, timeout=25) as response:
             if progress and size:
@@ -198,15 +205,64 @@ def parse(releases, device):
     return dict(device=device, assets=assets, recommended=recommended)
 
 
-def catalog(device):
+def omcasm_uf2_name(board, role):
+    slug = OMCASM_UF2_BOARDS.get(board)
+    if not slug or role not in ROLES or board == 9 and role != 2:
+        return None
+    return f"{slug}-{ROLES[role]}.uf2"
+
+
+def parse_omcasm(releases, device):
+    message = ("У cm4ker/omcasm пока нет опубликованных выпусков GitHub." if not releases else
+               "В выпусках cm4ker/omcasm нет подходящего UF2 для этой платы и роли.")
+    assets = []
+    board, role = device["board"], device["role"]
+    expected = omcasm_uf2_name(board, role) if device.get("uf2") else None
+    for release in releases if expected else ():
+        tag = release["tag_name"]
+        if release.get("draft") or not RELEASE_TAG.fullmatch(tag):
+            continue
+        for metadata in release["assets"]:
+            if metadata["name"] != expected or not 0 < metadata["size"] <= MAX_SIZE:
+                continue
+            asset = dict(name=expected, url=metadata["browser_download_url"], digest=metadata.get("digest") or "",
+                         tag=tag, size=metadata["size"], build=build_number(BUILD_NUMBER, tag), board=board,
+                         role=role, base=0, prerelease=bool(release.get("prerelease")), format=".uf2",
+                         issue="", source=OMCASM)
+            try:
+                asset_url(asset)
+            except ValueError:
+                continue
+            assets.append(asset)
+    assets.sort(key=lambda asset: (asset["prerelease"], -asset["build"]))
+    if not device.get("uf2"):
+        message = OMCASM_UF2_MODE
+    return dict(device=device, assets=assets, recommended=0 if assets else None, source=OMCASM,
+                message="" if assets else message)
+
+
+def catalog(device, source=MESHCORE_RS):
     if device["board"] not in BOARDS or device["role"] not in ROLES:
         raise ValueError("Плата не сообщила поддерживаемую модель или роль прошивки.")
-    return parse(json.loads(fetch(API)), device)
+    if source not in SOURCES:
+        raise ValueError("Неизвестный источник прошивок.")
+    if source == OMCASM:
+        return parse_omcasm(json.loads(fetch(API_ROOT + source + "/releases?per_page=20")), device)
+    return dict(parse(json.loads(fetch(API)), device), source=source)
 
 
 def asset_url(asset):
     name, board, role = asset["name"], asset["board"], asset["role"]
     url = urlsplit(asset["url"])
+    source = asset.get("source", MESHCORE_RS)
+    if source == OMCASM:
+        tag = asset["tag"]
+        if (not RELEASE_TAG.fullmatch(tag) or name != omcasm_uf2_name(board, role) or asset["format"] != ".uf2"
+                or asset["url"] != f"https://github.com/{OMCASM}/releases/download/{tag}/{name}"):
+            raise ValueError("Неверный файл или адрес выпуска omcasm.")
+        return asset["url"]
+    if source != MESHCORE_RS:
+        raise ValueError("Неизвестный источник прошивок.")
     prefix = f"{BOARDS.get(board, '')}-{ROLES.get(role, '')}"
     if (board not in BOARDS or role not in ROLES or not name.startswith((prefix + "-", prefix + ".")) or
             not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}", name) or url.scheme != "https" or
@@ -226,6 +282,9 @@ def validate_firmware(asset, data):
             if (struct.unpack_from("<II", data, offset) != (0x0A324655, 0x9E5D5157) or
                     struct.unpack_from("<I", data, offset + 508)[0] != 0x0AB16F30):
                 raise ValueError("Повреждён блок UF2.")
+        if asset.get("source") == OMCASM:
+            from nrf_flash import validate_uf2
+            validate_uf2(data)
         return
     if extension not in (".mcfw", ".mcfd") or len(data) < 54 or data[:5] != b"MCFW\x01" or data[52] > 31:
         raise ValueError("Неверный формат подписанной прошивки.")
@@ -260,6 +319,8 @@ def download_data(asset, *, progress=None):
 def download(asset, directory, *, progress=None):
     data = download_data(asset, progress=progress)
     directory = Path(directory).expanduser().resolve()
+    if asset.get("source") == OMCASM:
+        directory /= "omcasm"
     directory.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="release-", dir=directory))
     path = folder / asset["name"]

@@ -189,7 +189,7 @@ class LogStream(io.TextIOBase):
 class Flasher:
     def __init__(self, root):
         self.root = root
-        root.title("ota-app 1.3.3 · MeshCore")
+        root.title("ota-app 1.3.4 · MeshCore")
         self.events = queue.Queue()
         self.busy = False
         self.labels = {}
@@ -296,7 +296,7 @@ class Flasher:
         files.columnconfigure((0, 1, 2), weight=1, uniform="browse")
         self.browse = ttk.Button(files, text="Выбрать файл", style="Secondary.TButton", command=self.choose)
         self.browse.grid(row=0, column=0, sticky="ew", padx=(0, px(4)))
-        self.github = ttk.Button(files, text="Из GitHub", style="Secondary.TButton", command=lambda: self.start("catalog"))
+        self.github = ttk.Button(files, text="Из GitHub", style="Secondary.TButton", command=self.select_catalog_source)
         self.github.grid(row=0, column=1, sticky="ew", padx=px(4))
         self.offline = ttk.Button(files, text="Офлайн", style="Secondary.TButton", command=self.open_library)
         self.offline.grid(row=0, column=2, sticky="ew", padx=(px(4), 0))
@@ -665,7 +665,21 @@ class Flasher:
             self.file.set("")
         return True
 
-    def start(self, op):
+    def select_catalog_source(self):
+        if self.busy:
+            return
+        if not hasattr(self, "catalog_menu"):
+            self.catalog_menu = tk.Menu(self.root, tearoff=False)
+            self.catalog_menu.add_command(label="MeshCore-RS · cm4ker/meshcore-rs",
+                                          command=lambda: self.start("catalog"))
+            self.catalog_menu.add_command(label="OMCASM · cm4ker/omcasm (UF2)",
+                                          command=lambda: self.start("catalog", catalog_source=firmware_catalog.OMCASM))
+        try:
+            self.catalog_menu.tk_popup(self.github.winfo_rootx(), self.github.winfo_rooty() + self.github.winfo_height())
+        finally:
+            self.catalog_menu.grab_release()
+
+    def start(self, op, *, catalog_source=firmware_catalog.MESHCORE_RS):
         if self.busy:
             return
         transport = self.method.get()
@@ -715,12 +729,15 @@ class Flasher:
             if output:
                 self.launch(op, transport, output, path, board)
             return
+        if op == "catalog" and catalog_source == firmware_catalog.OMCASM and not nrf:
+            self.notice(firmware_catalog.OMCASM_UF2_MODE)
+            return
         if op == "catalog" and nrf:
             role = ROLE_NAMES.get(self.role.get())
             if not board or not role:
                 self.notice("Для поиска UF2 выберите модель платы и роль прошивки.")
                 return
-            self.launch("catalog-uf2", transport, role, "", board)
+            self.launch("catalog-uf2", transport, role, catalog_source, board)
             return
         if op != "scan" and not target:
             self.notice("Выберите порт или устройство либо укажите адрес платы.")
@@ -822,9 +839,12 @@ class Flasher:
                     self.events.put(("ble", devices))
                     self.events.put(("log", f"Найдено устройств: {len(devices)}\n"))
                 elif op == "catalog-uf2":
-                    self.events.put(("catalog", firmware_catalog.catalog(firmware_catalog.uf2_target(board, target))))
+                    self.events.put(("catalog", firmware_catalog.catalog(firmware_catalog.uf2_target(board, target), path)))
                 elif op == "download":
-                    file, _ = firmware_library.store(target, progress=progress)
+                    if target.get("source") == firmware_catalog.OMCASM:
+                        file = firmware_catalog.download(target, firmware_library.DEFAULT_DIR, progress=progress)
+                    else:
+                        file, _ = firmware_library.store(target, progress=progress)
                     self.events.put(("file", str(file)))
                 elif op == "library":
                     self.events.put(("library", ("saved", firmware_library.saved(target))))
@@ -1103,7 +1123,7 @@ class Flasher:
     def show_catalog(self, catalog):
         assets = catalog["assets"]
         if not assets:
-            self.notice("В выпусках GitHub нет файлов для этой платы, роли и сборки.")
+            self.notice(catalog.get("message") or "В выпусках GitHub нет файлов для этой платы, роли и сборки.")
             return
         dialog = tk.Toplevel(self.root)
         dialog.title("Прошивки из GitHub")
@@ -1119,7 +1139,7 @@ class Flasher:
                             f"{min(dialog.winfo_reqheight(), max_height)}")
 
         summary = catalog["device"]["summary"]
-        self.appearance.header(dialog, "Прошивки из GitHub", "MeshCore").pack(fill="x")
+        self.appearance.header(dialog, "Прошивки из GitHub", catalog.get("source", firmware_catalog.MESHCORE_RS)).pack(fill="x")
         frame = ttk.Frame(dialog, style="Screen.TFrame", padding=px(16))
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text=summary, wraplength=width - px(34), style="Screen.TLabel").pack(anchor="w", pady=(0, px(10)))
@@ -1133,7 +1153,9 @@ class Flasher:
             self.launch("download", self.method.get(), asset, "")
 
         def file_kind(asset):
-            return asset["format"] + (f" · для сборки №{asset['base']}" if asset["base"] else "")
+            if asset["format"] == ".mcfd":
+                return f"Дельта: r{asset['base']} → r{asset['build']} · .mcfd"
+            return asset["format"]
 
         def file_size(asset):
             size = asset["size"]
@@ -1149,7 +1171,7 @@ class Flasher:
             featured.columnconfigure(0, weight=1)
             ttk.Label(featured, text="Подходит для вашего устройства", style="RecommendTitle.TLabel").grid(
                 row=0, column=0, sticky="w")
-            ttk.Label(featured, text=choice["tag"], style="RecommendBuild.TLabel").grid(
+            ttk.Label(featured, text=choice["tag"], style="RecommendBuild.TLabel", wraplength=width - px(72)).grid(
                 row=1, column=0, sticky="w", pady=(px(4), 0))
             details = f"{file_kind(choice)} · {file_size(choice)}"
             if choice["prerelease"]:
@@ -1258,6 +1280,20 @@ if __name__ == "__main__":
                                      "size": 549888, "issue": "", "prerelease": False}]})
         dialog = root.grab_current()
         assert isinstance(dialog, tk.Toplevel)
+        dialog.destroy()
+        ui.show_catalog({"device": {"summary": "Heltec T114 · Компаньон"}, "recommended": 0,
+                         "assets": [{"tag": "v0.9.0-dev.22-r194", "format": ".mcfd", "base": 192,
+                                     "build": 194, "size": 24576, "issue": "", "prerelease": False}]})
+        dialog = root.grab_current()
+        pending = [dialog]
+        labels = []
+        while pending:
+            widget = pending.pop()
+            pending.extend(widget.winfo_children())
+            if isinstance(widget, ttk.Label):
+                labels.append(widget.cget("text"))
+        assert "v0.9.0-dev.22-r194" in labels
+        assert any("Дельта: r192 → r194 · .mcfd" in label for label in labels)
         dialog.destroy()
         root.destroy()
     else:

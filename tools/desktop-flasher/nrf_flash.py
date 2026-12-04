@@ -92,6 +92,10 @@ def _check_board(path, selected, detected):
 def _read_uf2(path):
     with Path(path).open("rb") as source:
         raw = source.read(MAX_UF2 + 1)
+    return raw, validate_uf2(raw)
+
+
+def validate_uf2(raw):
     if not raw or len(raw) > MAX_UF2 or len(raw) % 512:
         raise ValueError("Некорректный размер UF2.")
     count = len(raw) // 512
@@ -138,7 +142,7 @@ def _read_uf2(path):
             raise ValueError("Лишние данные после образа приложения.")
         image = image[:pos + 64]
         break
-    return raw, bytes(image)
+    return bytes(image)
 
 
 def _init_packet(image):

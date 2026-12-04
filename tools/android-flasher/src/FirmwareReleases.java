@@ -11,7 +11,14 @@ import java.util.regex.Pattern;
 final class FirmwareReleases {
     static final String[] BOARDS={"", "heltec-v4", "heltec-v3", "xiao-c6",
         "t-echo", "promicro", "heltec-paper", "heltec-t114", "t3s3", "heltec-t096", "heltec-mesh-pocket"};
-    static final String API="https://api.github.com/repos/cm4ker/meshcore-rs/releases?per_page=20";
+    enum Source {
+        MESHCORE_RS("cm4ker/meshcore-rs"), OMCASM("cm4ker/omcasm");
+
+        final String repo;
+        Source(String repo){this.repo=repo;}
+        String api(){return "https://api.github.com/repos/"+repo+"/releases?per_page=20";}
+    }
+    static final String API=Source.MESHCORE_RS.api();
     static final int REPEATER=1, COMPANION=2;
     static final int MAX_IMAGE=8*1024*1024;
     private static final int MAX_MCFW_ENVELOPE=54+31+8*96;
@@ -75,12 +82,14 @@ final class FirmwareReleases {
     static final class Asset {
         final String name, url, digest, tag;
         final FirmwareFormat format;
+        final Source source;
         final long build, base;
         final int size, board, role;
         final boolean prerelease;
 
         Asset(JSONObject metadata,String name,String tag,FirmwareFormat format,int board,int role,long base,
-              boolean prerelease)throws JSONException {
+              boolean prerelease,Source source)throws JSONException {
+            this.source=source;
             this.name=name;this.tag=tag;this.format=format;this.board=board;this.role=role;this.base=base;this.prerelease=prerelease;
             url=metadata.getString("browser_download_url");
             digest=metadata.optString("digest","");
@@ -125,7 +134,33 @@ final class FirmwareReleases {
     }
 
     static Asset releaseAsset(JSONObject metadata,String tag,boolean prerelease)throws JSONException {
+        return releaseAsset(metadata,tag,prerelease,Source.MESHCORE_RS);
+    }
+
+    private static String omcasmUf2(int board,int role) {
+        String slug;
+        switch(board) {
+            case 4: slug="t-echo"; break;
+            case 5: slug="promicro"; break;
+            case 7: slug="t114"; break;
+            case 9: if(role!=COMPANION)return ""; slug="t096"; break;
+            default: return "";
+        }
+        return slug+(role==REPEATER?"-repeater.uf2":"-companion.uf2");
+    }
+
+    static Asset releaseAsset(JSONObject metadata,String tag,boolean prerelease,Source source)throws JSONException {
         String name=metadata.getString("name");
+        if(source==Source.OMCASM){
+            for(int board:new int[]{4,5,7,9})for(int role:new int[]{REPEATER,COMPANION}){
+                String expected=omcasmUf2(board,role);
+                if(!expected.isEmpty()&&name.equals(expected)){
+                    Asset asset=new Asset(metadata,name,tag,FirmwareFormat.UF2,board,role,0,prerelease,source);
+                    return asset.size>0&&asset.size<=MAX_IMAGE&&validAssetUrl(asset)?asset:null;
+                }
+            }
+            return null;
+        }
         int board=fileBoard(name);
         if(board==0)return null;
         int role=fileRole(name,BOARDS[board]);
@@ -134,11 +169,16 @@ final class FirmwareReleases {
         if(format==FirmwareFormat.UF2&&!bundledUf2(name,board,role))return null;
         if(format!=FirmwareFormat.MCFW&&format!=FirmwareFormat.UF2&&
                 (format!=FirmwareFormat.MCFD||base==0))return null;
-        Asset asset=new Asset(metadata,name,tag,format,board,role,base,prerelease);
+        Asset asset=new Asset(metadata,name,tag,format,board,role,base,prerelease,source);
         return asset.size>0&&asset.size<=MAX_IMAGE?asset:null;
     }
 
     static List<Asset> parse(String json,Target target)throws JSONException {
+        return parse(json,target,Source.MESHCORE_RS);
+    }
+
+    static List<Asset> parse(String json,Target target,Source source)throws JSONException {
+        if(source==Source.OMCASM&&!target.uf2)return Collections.emptyList();
         JSONArray releases=new JSONArray(json);
         List<Asset> result=new ArrayList<>();
         for(int i=0;i<releases.length();i++){
@@ -149,7 +189,7 @@ final class FirmwareReleases {
             boolean prerelease=release.optBoolean("prerelease");
             JSONArray assets=release.getJSONArray("assets");
             for(int j=0;j<assets.length();j++){
-                Asset asset=releaseAsset(assets.getJSONObject(j),tag,prerelease);
+                Asset asset=releaseAsset(assets.getJSONObject(j),tag,prerelease,source);
                 if(asset==null||!BOARDS[asset.board].equals(target.board))continue;
                 if(target.uf2?asset.format==FirmwareFormat.UF2:
                         asset.role==target.role&&(asset.format==FirmwareFormat.MCFW||
@@ -169,8 +209,8 @@ final class FirmwareReleases {
         return updates.isEmpty()?null:updates.get(0);
     }
 
-    static List<Asset> load(Target target)throws Exception {
-        return parse(new String(fetch(API,8*1024*1024),StandardCharsets.UTF_8),target);
+    static List<Asset> load(Target target,Source source)throws Exception {
+        return parse(new String(fetch(source.api(),8*1024*1024),StandardCharsets.UTF_8),target,source);
     }
     static byte[] fetch(String address,int limit)throws IOException {
         return fetch(address,limit,0,Ota.Progress.NONE);
@@ -210,7 +250,9 @@ final class FirmwareReleases {
     }
     static boolean validAssetUrl(Asset asset){
         return RELEASE_TAG.matcher(asset.tag).matches()&&FILENAME.matcher(asset.name).matches()&&
-            asset.url.equals("https://github.com/cm4ker/meshcore-rs/releases/download/"+asset.tag+"/"+asset.name);
+            (asset.source!=Source.OMCASM||asset.format==FirmwareFormat.UF2&&
+                asset.name.equals(omcasmUf2(asset.board,asset.role)))&&
+            asset.url.equals("https://github.com/"+asset.source.repo+"/releases/download/"+asset.tag+"/"+asset.name);
     }
 
     static byte[] downloadBytes(Asset asset,Ota.Progress progress)throws Exception {
@@ -223,6 +265,22 @@ final class FirmwareReleases {
             Ota.need(asset.digest.equalsIgnoreCase("sha256:"+hex(Ota.digest(bytes))),"Контрольная сумма загрузки не совпадает.");
         validateFirmware(asset.format,asset.board,asset.role,asset.build,bytes);
         return bytes;
+    }
+
+    static File downloadOmcasm(Asset asset,File directory,Ota.Progress progress)throws Exception{
+        Ota.need(asset.source==Source.OMCASM,"Неверный источник файла.");
+        byte[] bytes=downloadBytes(asset,progress);
+        File folder=new File(new File(directory,"omcasm"),UUID.randomUUID().toString());
+        Ota.need(folder.mkdirs(),"Не удалось создать папку загрузки omcasm.");
+        File file=new File(folder,asset.name);
+        try(FileOutputStream output=new FileOutputStream(file)){
+            output.write(bytes);
+        }catch(IOException error){
+            file.delete();
+            folder.delete();
+            throw error;
+        }
+        return file;
     }
 
     static String hex(byte[] bytes){

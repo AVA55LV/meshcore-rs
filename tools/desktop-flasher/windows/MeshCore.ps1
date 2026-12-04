@@ -8,7 +8,7 @@ $appDirectory = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'ommesh.ico'
 $exe = Join-Path $appDirectory 'engine\python.exe'
 $form = New-Object Windows.Forms.Form
 $form.Icon = [Drawing.Icon]::new((Join-Path $appDirectory 'ommesh.ico'))
-$form.Text = 'ota-app 1.3.3 · MeshCore'
+$form.Text = 'ota-app 1.3.4 · MeshCore'
 $form.AutoScaleDimensions = [Drawing.SizeF]::new(96, 96)
 $form.AutoScaleMode = 'Dpi'
 $form.ClientSize = [Drawing.Size]::new(820, 690)
@@ -784,7 +784,7 @@ function Select-DfuRole {
 
 function Get-AssetDetails($asset) {
     $kind = switch ($asset.format) {
-        '.mcfd' { "Дельта с №$($asset.base)" }
+        '.mcfd' { "Дельта: r$($asset.base) → r$($asset.build)" }
         '.uf2' { 'Образ для загрузчика' }
         default { 'Полный образ' }
     }
@@ -799,7 +799,7 @@ function Show-Catalog($data) {
     $items = @($data.assets | Where-Object { $null -ne $_ })
     $dialog = New-Object Windows.Forms.Form
     try {
-        $dialog.Text = 'Прошивки из GitHub'
+        $dialog.Text = if ($data.source) { "Прошивки · $($data.source)" } else { 'Прошивки из GitHub' }
         $dialog.Icon = $form.Icon
         $dialog.Font = $form.Font
         $dialog.StartPosition = 'CenterParent'
@@ -835,7 +835,7 @@ function Show-Catalog($data) {
             $card.BackColor = $palette.AccentLight
             $pick.Asset = $recommended
         } elseif (!$items.Count) {
-            $cardTitle.Text = 'В каталоге нет файлов для этой модели и роли.'
+            $cardTitle.Text = if ($data.message) { $data.message } else { 'В каталоге нет файлов для этой модели и роли.' }
         } elseif ($data.device.build -and -not ($items | Where-Object { $_.build -eq 0 -or $_.build -gt $data.device.build })) {
             $cardTitle.Text = "В каталоге нет сборки новее №$($data.device.build)."
         } else {
@@ -964,7 +964,7 @@ function Save-OperationJournal([string]$operation, [string]$result, [string]$tra
         $now = [DateTime]::Now
         $name = 'ota-app-' + $now.ToString('yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,6) + '.txt'
         $destination = Join-Path $directory $name
-        $heading = @('ota-app 1.3.3', $now.ToString('yyyy-MM-dd HH:mm:ss'), "$operation · $($method.Text)", $result, '')
+        $heading = @('ota-app 1.3.4', $now.ToString('yyyy-MM-dd HH:mm:ss'), "$operation · $($method.Text)", $result, '')
         [IO.File]::WriteAllText($destination, ($heading -join $newline) + $newline + $transcript.TrimEnd() + $newline, [Text.UTF8Encoding]::new($false))
         if (!$Quiet) { $log.AppendText("Журнал сохранён в Загрузки · $name$newline") }
     } catch {
@@ -1126,15 +1126,40 @@ function Show-LibraryIndex($data) {
     } finally { $dialog.Dispose() }
 }
 
-function Start-Catalog($arguments) {
+function Select-FirmwareSource {
+    $dialog = New-Object Windows.Forms.Form
+    try {
+        $dialog.Text = 'Источник прошивок'
+        $dialog.Font = $form.Font
+        $dialog.Icon = $form.Icon
+        $dialog.StartPosition = 'CenterParent'
+        $dialog.AutoScaleDimensions = [Drawing.SizeF]::new(96, 96)
+        $dialog.AutoScaleMode = 'Dpi'
+        $dialog.BackColor = $palette.Surface
+        $dialog.ClientSize = [Drawing.Size]::new(390,125)
+        $dialog.FormBorderStyle = 'FixedDialog'
+        $dialog.MinimizeBox = $false
+        $dialog.MaximizeBox = $false
+        $choice = Add-Control Button 'MeshCore-RS · cm4ker/meshcore-rs' 16 15 358 38 $dialog
+        $choice.DialogResult = 'Yes'
+        $choice = Add-Control Button 'OMCASM · cm4ker/omcasm (UF2)' 16 68 358 38 $dialog
+        $choice.DialogResult = 'No'
+        $result = $dialog.ShowDialog($form)
+        if ($result -eq 'Yes') { return 'cm4ker/meshcore-rs' }
+        if ($result -eq 'No') { return 'cm4ker/omcasm' }
+    } finally { $dialog.Dispose() }
+    return ''
+}
+
+function Start-Catalog($arguments, [string]$source) {
     if ($method.SelectedIndex -eq 3 -or (Uses-Uf2Drive)) {
         if ($method.SelectedIndex -eq 0 -and -not $state.Drive) { Select-Uf2Disk; return }
         $board = Get-Board
         if (!$board) { Show-Notice 'Выберите точную модель платы.'; return }
         $role = Select-DfuRole
-        if ($role) { Start-Engine 'Catalog' 'ota_app.py' @('--catalog','--uf2-board',$board,'--uf2-role',$role) }
+        if ($role) { Start-Engine 'Catalog' 'ota_app.py' @('--catalog','--catalog-source',$source,'--uf2-board',$board,'--uf2-role',$role) }
     } else {
-        Start-Engine 'Catalog' 'ota_app.py' ($arguments + '--catalog')
+        Start-Engine 'Catalog' 'ota_app.py' ($arguments + @('--catalog','--catalog-source',$source))
     }
 }
 
@@ -1169,7 +1194,15 @@ function Start-Ota([string]$mode) {
     $target = Get-Target
     $drive = Uses-Uf2Drive
     if ($mode -eq 'Info' -and $drive) { Select-Uf2Disk; return }
-    if ($mode -eq 'Catalog' -and ($transport -eq 3 -or $drive)) { Start-Catalog; return }
+    if ($mode -eq 'Catalog') {
+        $catalogSource = Select-FirmwareSource
+        if (!$catalogSource) { return }
+        if ($transport -eq 3 -or $drive) { Start-Catalog @() $catalogSource; return }
+        if ($catalogSource -eq 'cm4ker/omcasm') {
+            Show-Notice 'Для OMCASM используйте загрузчик nRF52 (UF2) по Bluetooth или USB-диск платы.'
+            return
+        }
+    }
     $flashing = $mode -in @('Update','USBFlash','NewNode','Export')
     if ($flashing) {
         if (!$firmware.Text) { $browse.PerformClick() }
@@ -1268,7 +1301,7 @@ function Start-Ota([string]$mode) {
             $state.Device = $null
             Start-Engine 'Info' 'ota_app.py' ($arguments + '--device-json')
         }
-        'Catalog' { Start-Catalog $arguments }
+        'Catalog' { Start-Catalog $arguments $catalogSource }
         'Update' {
             if ($transport -in @(1,2) -and (!$state.Device -or $state.DeviceKey -ne (Get-ContextKey))) {
                 $state.PendingUpdate = @{ Key = Get-ContextKey; File = $firmware.Text }
@@ -1564,6 +1597,8 @@ function Test-OperationProgress {
 try {
     if ($SmokeTest -or $PreviewPath) {
         if ($method.Items.Count -ne 4 -or $form.Icon -eq $null) { throw 'Windows UI failed to initialize' }
+        $deltaLabel = Get-AssetDetails @{ format = '.mcfd'; base = 192; build = 194; size = 24576 }
+        if ($deltaLabel -notlike '*r192 → r194*') { throw 'Firmware delta must identify both builds.' }
         $firmware.Text = 'test.bin'
         $method.SelectedIndex = 2
         $address.Text = '192.168.1.50'

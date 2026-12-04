@@ -29,11 +29,11 @@ final class ReleasePicker {
     private final AlertDialog dialog;
 
     ReleasePicker(MainActivity activity,FirmwareReleases.Target target,List<FirmwareReleases.Asset> assets,
-                  Download download) {
+                  FirmwareReleases.Source source,Download download) {
         this.activity=activity;this.target=target;this.assets=assets;this.download=download;
         inflater=activity.getLayoutInflater();
         content=(ScrollView)inflater.inflate(resource("release_catalog","layout"),null);
-        dialog=new AlertDialog.Builder(activity).setTitle("Прошивки из GitHub").setView(content)
+        dialog=new AlertDialog.Builder(activity).setTitle("Прошивки · "+source.repo).setView(content)
             .setNegativeButton("Закрыть",null).create();
 
         TextView model=view(content,"catalog_model");
@@ -172,7 +172,7 @@ final class ReleasePicker {
     }
 
     private static String details(FirmwareReleases.Asset asset) {
-        String kind=asset.format==FirmwareFormat.MCFD?"Дельта с №"+asset.base:
+        String kind=asset.format==FirmwareFormat.MCFD?"Дельта: r"+asset.base+" → r"+asset.build:
             asset.format==FirmwareFormat.UF2?"Образ для загрузчика":"Полный образ";
         String size=asset.size<1024?asset.size+" Б":Math.round(asset.size/1024.0)+" КиБ";
         return kind+" · "+extension(asset)+" · "+size;

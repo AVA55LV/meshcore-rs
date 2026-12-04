@@ -436,6 +436,8 @@ async def main(argv=None, *, progress=None):
     mode.add_argument("--catalog", action="store_true", help="show releases for the selected device as JSON")
     mode.add_argument("--download-release", help="download a catalog asset (base64-encoded JSON)")
     ap.add_argument("--download-dir", type=pathlib.Path, help="directory for the downloaded release")
+    ap.add_argument("--catalog-source", choices=firmware_catalog.SOURCES, default=firmware_catalog.MESHCORE_RS,
+                    help="GitHub firmware source")
     ap.add_argument("--uf2-board", help="with --catalog: list UF2 files for this board")
     ap.add_argument("--uf2-role", choices=("companion", "repeater"))
     args = ap.parse_args(argv)
@@ -448,7 +450,10 @@ async def main(argv=None, *, progress=None):
             ap.error("--download-release requires --download-dir")
         try:
             asset = json.loads(base64.b64decode(args.download_release, validate=True))
-            path, _ = await asyncio.to_thread(firmware_library.store, asset, args.download_dir, progress=progress)
+            if asset.get("source") == firmware_catalog.OMCASM:
+                path = await asyncio.to_thread(firmware_catalog.download, asset, args.download_dir, progress=progress)
+            else:
+                path, _ = await asyncio.to_thread(firmware_library.store, asset, args.download_dir, progress=progress)
         except (OSError, TypeError, ValueError, KeyError) as exc:
             sys.exit(str(exc))
         print(json.dumps({"path": str(path)}, ensure_ascii=False))
@@ -456,7 +461,7 @@ async def main(argv=None, *, progress=None):
     if args.catalog and args.uf2_board:
         try:
             device = firmware_catalog.uf2_target(args.uf2_board, args.uf2_role)
-            result = await asyncio.to_thread(firmware_catalog.catalog, device)
+            result = await asyncio.to_thread(firmware_catalog.catalog, device, args.catalog_source)
         except (OSError, ValueError) as exc:
             sys.exit(str(exc))
         print(json.dumps(result, ensure_ascii=False))
@@ -467,7 +472,7 @@ async def main(argv=None, *, progress=None):
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 device = await probe(args)
-                result = await asyncio.to_thread(firmware_catalog.catalog, device) if args.catalog else device
+                result = await asyncio.to_thread(firmware_catalog.catalog, device, args.catalog_source) if args.catalog else device
         except (OSError, ValueError) as exc:
             sys.exit(str(exc))
         print(json.dumps(result, ensure_ascii=False))

@@ -65,7 +65,7 @@ public class MainActivity extends Activity {
     ScanCallback callback;
     final Handler handler=new Handler(Looper.getMainLooper());
     private final Runnable autoCheck = () -> {
-        if (busy || scanning || isFinishing() || mode() == 3 || usesUf2Drive()) return;
+        if (busy || isFinishing() || mode() == 3 || usesUf2Drive()) return;
         String target = endpoint();
         if (target == null || target.equals("tcp:") || target.equals(autoCheckedEndpoint)) return;
         autoCheckedEndpoint = target;
@@ -174,7 +174,7 @@ public class MainActivity extends Activity {
         return new AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> v,View item,int position,long id){
                 controls();
-                if (v == devices && mode() != 1 && !scanning) queueDeviceCheck();
+                if (v == devices && (mode() == 0 || mode() == 2)) queueDeviceCheck();
             }
             public void onNothingSelected(AdapterView<?> v){controls();}
         };
@@ -608,10 +608,14 @@ public class MainActivity extends Activity {
             previousStatus.setVisibility(lastMessage.isEmpty()?View.GONE:View.VISIBLE);
             status.setText(message);
             lastMessage=message;
-            boolean followLatest=journal.followsLatest();
-            report.append(message+"\n");
-            if(followLatest)journal.scrollToLatest();
+            appendJournalLine(message);
         });
+    }
+
+    private void appendJournalLine(String message){
+        boolean followLatest=journal.followsLatest();
+        report.append(message+"\n");
+        if(followLatest)journal.scrollToLatest();
     }
 
     void saveJournal() {
@@ -681,7 +685,7 @@ public class MainActivity extends Activity {
             showBle();
             callback=new ScanCallback(){
                 public void onScanResult(int type,ScanResult r){
-                    if(!scanning||callback!=this||mode()<2||busy)return;
+                    if(!scanning||callback!=this||mode()<2)return;
                     BluetoothDevice dev=r.getDevice();ScanRecord rec=r.getScanRecord();
                     String name=rec==null?null:rec.getDeviceName();if(name==null)name=dev.getName();
                     boolean uart=rec!=null&&rec.getServiceUuids()!=null&&rec.getServiceUuids().contains(new ParcelUuid(BlePort.SERVICE));
@@ -695,22 +699,31 @@ public class MainActivity extends Activity {
                     if(callback!=this)return;
                     scanning=false;
                     controls();
-                    line("Ошибка поиска Bluetooth: "+e);
-                    saveJournal();
+                    String message="Ошибка поиска Bluetooth: "+e;
+                    if(!found.isEmpty()&&mode()==2)appendJournalLine(message);
+                    else{line(message);saveJournal();}
                 }
             };
             final boolean bootloader=mode()==3;
             final int seconds=bootloader?20:10;
             scanning=true;
-            if(bootloader)scanner.startScan(null,new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),callback);
-            else scanner.startScan(callback);
+            scanner.startScan(null,new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),callback);
             controls();
             line("Поиск BLE в течение "+seconds+" секунд…");
             final ScanCallback started=callback;
-            handler.postDelayed(()->{if(scanning&&callback==started){stopScan();line("Устройств BLE найдено: "+found.size());
-                if(bootloader&&found.isEmpty())line("Откройте BLE OTA на плате и нажмите «Найти загрузчик» ещё раз.");
-                saveJournal();
-                if (!bootloader) queueDeviceCheck();}},seconds*1000L);
+            handler.postDelayed(()->{
+                if(!scanning||callback!=started)return;
+                stopScan();
+                String summary="Устройств BLE найдено: "+found.size();
+                if(!bootloader&&!found.isEmpty()){
+                    // Discovery ending must not replace the status of the device check.
+                    appendJournalLine(summary);
+                }else{
+                    line(summary);
+                    if(bootloader&&found.isEmpty())line("Откройте BLE OTA на плате и нажмите «Найти загрузчик» ещё раз.");
+                    saveJournal();
+                }
+            },seconds*1000L);
         }catch(RuntimeException e){stopScan();line("Bluetooth: "+e.getMessage());saveJournal();}
     }
     void recordBleTarget(BluetoothDevice device,String name){
@@ -725,8 +738,10 @@ public class MainActivity extends Activity {
                 return;
             }
         }
+        boolean firstUpdateTarget=mode()==2&&found.isEmpty();
         found.add(new BleTarget(device,name==null?(mode()==3?"Nordic DFU":"MeshCore UART"):name));
         showBle();
+        if(firstUpdateTarget){handler.removeCallbacks(autoCheck);autoCheck.run();}
     }
     void stopScan(){
         if(scanning&&scanner!=null&&callback!=null)try{scanner.stopScan(callback);}catch(RuntimeException ignored){}
@@ -982,7 +997,9 @@ public class MainActivity extends Activity {
             autoCheckedEndpoint = targetEndpoint;
             checkedDevice = null;
         }
-        stopScan();busy=true;controls();startReport(flashing?"Подключение к плате…":"Проверка устройства…");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Reading the selected MeshCore device must not interrupt discovery of other nodes.
+        if (dev == null || !op.equals("info")) stopScan();
+        busy=true;controls();startReport(flashing?"Подключение к плате…":"Проверка устройства…");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(flashing)beginProgress("Подключение к плате");
         if(dev==null)getPreferences(0).edit().putString("host",address).apply();
         final Uri selected=file;
@@ -1100,21 +1117,39 @@ public class MainActivity extends Activity {
             }
         });
     }
+    private FirmwareReleases.Source catalogSource=FirmwareReleases.Source.MESHCORE_RS;
+
     void chooseRelease(){
         if(busy)return;
+        new AlertDialog.Builder(this).setTitle("Источник прошивок")
+            .setItems(new String[]{"MeshCore-RS · cm4ker/meshcore-rs","OMCASM · cm4ker/omcasm (UF2)"},
+                (dialog,index)->chooseReleaseFrom(FirmwareReleases.Source.values()[index]))
+            .setNegativeButton("Отмена",null).show();
+    }
+
+    private void chooseReleaseFrom(FirmwareReleases.Source source){
+        if(busy)return;
+        if(source==FirmwareReleases.Source.OMCASM&&mode()!=3&&!usesUf2Drive()){
+            new AlertDialog.Builder(this).setTitle("cm4ker/omcasm")
+                .setMessage("Для OMCASM используйте загрузчик nRF52 (UF2) по Bluetooth или USB-диск платы.")
+                .setPositiveButton("Закрыть",null).show();
+            return;
+        }
+        catalogSource=source;
         if(usesUf2Drive()){selectUf2Drive(CATALOG_UF2);return;}
         if(mode()!=3){ask("catalog");return;}
         DfuBoard board=selectedDfuBoard();
         if(board!=null)loadReleases(FirmwareReleases.Target.uf2(board));
     }
     void loadReleases(FirmwareReleases.Target target){
+        FirmwareReleases.Source source=catalogSource;
         String selectedEndpoint=endpoint();
         int diskGeneration=usbDiskGeneration;
         stopScan();busy=true;controls();line("Загрузка выпусков для "+target.model+"…");
         beginProgress("Загрузка списка выпусков");
         new Thread(()->{
             try{
-                List<FirmwareReleases.Asset> assets=FirmwareReleases.load(target);
+                List<FirmwareReleases.Asset> assets=FirmwareReleases.load(target,source);
                 runOnUiThread(()->{
                     if(isDestroyed())return;
                     clearProgress();
@@ -1122,7 +1157,13 @@ public class MainActivity extends Activity {
                     boolean changed=target.uf2?mode()==0&&usbDiskGeneration!=diskGeneration:
                         !Objects.equals(selectedEndpoint,endpoint());
                     if(changed){line("Устройство сменилось. Снова нажмите «Из GitHub».");return;}
-                    new ReleasePicker(this,target,assets,this::downloadRelease).show();
+                    if(assets.isEmpty()&&source==FirmwareReleases.Source.OMCASM){
+                        new AlertDialog.Builder(this).setTitle(source.repo)
+                            .setMessage("В выпусках GitHub пока нет подходящего UF2 для "+target.model+".")
+                            .setPositiveButton("Закрыть",null).show();
+                        return;
+                    }
+                    new ReleasePicker(this,target,assets,source,this::downloadRelease).show();
                 });
             }catch(Exception e){line("Каталог GitHub: "+e.getMessage());runOnUiThread(()->{if(!isDestroyed()){failProgress();idle();}});}
         },"Firmware-releases").start();
@@ -1132,7 +1173,9 @@ public class MainActivity extends Activity {
         beginProgress("Подключение к GitHub");
         new Thread(()->{
             try{
-                File downloaded=FirmwareLibrary.store(asset,firmwareDirectory(),reportProgress()).file;
+                File downloaded=asset.source==FirmwareReleases.Source.OMCASM?
+                    FirmwareReleases.downloadOmcasm(asset,firmwareDirectory(),reportProgress()):
+                    FirmwareLibrary.store(asset,firmwareDirectory(),reportProgress()).file;
                 runOnUiThread(()->{
                     if(isDestroyed())return;
                     file=Uri.fromFile(downloaded);showFile();
