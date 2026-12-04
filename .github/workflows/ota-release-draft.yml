@@ -17,7 +17,7 @@ concurrency:
 jobs:
   draft:
     if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app'
-      && !(github.event_name == 'push' && github.event.before == '1dfe56789783dc59f500219e4aa2b7e71c44ff88')
+      && !(github.event_name == 'push' && github.event.before == 'fd0c1e83d08dd44481b3e0b49260ac0eed128b41')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -154,7 +154,7 @@ jobs:
   # Finalize the one already uploaded 1.4.0 draft refresh; never create or publish.
   finalize-refresh-140:
     if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app'
-      && github.event_name == 'push' && github.event.before == '1dfe56789783dc59f500219e4aa2b7e71c44ff88'
+      && github.event_name == 'push' && github.event.before == 'fd0c1e83d08dd44481b3e0b49260ac0eed128b41'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -164,13 +164,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Restore intended draft tag and remove only verified old backups
+      - name: Verify release notes and remove only the five matching old backups
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE: 066fa3706c1874831750ed824078257a378ab629
-          EXPECTED_PARENT: 1dfe56789783dc59f500219e4aa2b7e71c44ff88
+          EXPECTED_PARENT: fd0c1e83d08dd44481b3e0b49260ac0eed128b41
           RELEASE_ID: "468743761"
-          DRAFT_TAG: untagged-ed3dcb23461328a0c09f
+          DRAFT_TAG: untagged-382da4241afff015fdde
           TAG: ota-app-v1.4.0
         run: |
           set -Eeuo pipefail
@@ -208,7 +208,9 @@ jobs:
               (.body | sub("[[:space:]]+$"; "")) == ($notes | sub("[[:space:]]+$"; ""))' "$1" > /dev/null
           }
           gh api "$draft" > "$tmp/before"
-          check_release "$EXPECTED_PARENT" "$DRAFT_TAG" "$tmp/before"
+          check_release "$EXPECTED_PARENT" "$TAG" "$tmp/before"
+          check_notes "$tmp/before"
+          echo "Verified release ID, draft status, intended tag, source-equivalent target and notes."
           jq -e '(.assets | length) == 10' "$tmp/before" > /dev/null
           while read -r platform new_id new_digest old_id old_digest; do
             name="ota-app-1.4.0-$platform"
@@ -217,28 +219,16 @@ jobs:
           done < "$tmp/assets"
           echo "Verified existing draft identity and all five new and old package digests."
 
-          jq -n --arg tag "$TAG" --arg target "$GITHUB_SHA" --rawfile notes "$notes"             '{tag_name:$tag,draft:true,target_commitish:$target,body:$notes}' |
-            gh api --method PATCH "$draft" --input - --silent
-          gh api "$draft" > "$tmp/tagged"
-          check_release "$GITHUB_SHA" "$TAG" "$tmp/tagged"
-          check_notes "$tmp/tagged"
-          while read -r platform new_id new_digest old_id old_digest; do
-            name="ota-app-1.4.0-$platform"
-            check_asset "$new_id" "$name" "$new_digest" "$tmp/tagged"
-            check_asset "$old_id" "refresh-47298649626-1-old-$name" "$old_digest" "$tmp/tagged"
-          done < "$tmp/assets"
-          echo "Verified intended tag, draft status, target and release notes."
-
           while read -r platform new_id new_digest old_id old_digest; do
             gh api "$draft" > "$tmp/live"
-            check_release "$GITHUB_SHA" "$TAG" "$tmp/live"
+            check_release "$EXPECTED_PARENT" "$TAG" "$tmp/live"
             check_asset "$new_id" "ota-app-1.4.0-$platform" "$new_digest" "$tmp/live"
             check_asset "$old_id" "refresh-47298649626-1-old-ota-app-1.4.0-$platform" "$old_digest" "$tmp/live"
             gh api --method DELETE "/repos/$repo/releases/assets/$old_id"
           done < "$tmp/assets"
 
           gh api "$draft" > "$tmp/after"
-          check_release "$GITHUB_SHA" "$TAG" "$tmp/after"
+          check_release "$EXPECTED_PARENT" "$TAG" "$tmp/after"
           check_notes "$tmp/after"
           jq -e '(.assets | length) == 5' "$tmp/after" > /dev/null
           while read -r platform new_id new_digest old_id old_digest; do
