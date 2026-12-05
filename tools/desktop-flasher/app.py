@@ -400,9 +400,9 @@ class Flasher:
                 ("update", "Обновить прошивку", lambda: self.start("update")),
                 ("recovery", "Резервная копия / восстановление", self.open_recovery),
                 ("export", "Сохранить DFU ZIP", lambda: self.start("export")))):
-            button = ttk.Button(firmware, text=label, style="Primary.TButton" if name == "update" else "Secondary.TButton" if name == "recovery" else "Link.TButton",
+            button = ttk.Button(connection if name == "recovery" else firmware, text=label, style="Primary.TButton" if name == "update" else "Secondary.TButton" if name == "recovery" else "Link.TButton",
                                 command=action)
-            button.grid(row=row + 7, column=0, sticky="ew", pady=(px(3), 0))
+            button.grid(row=12 if name == "recovery" else row + 7, column=0, sticky="ew", pady=(px(3), 0))
             self.buttons[name] = button
 
         self.status = tk.StringVar(value="Готово к работе")

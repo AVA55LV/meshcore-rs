@@ -238,6 +238,7 @@ $help = Add-Control Button 'Справка' 244 224 130 32 $connection 'Quiet'
 $info = Add-Control Button 'Проверить устройство' 572 224 200 32 $connection 'Quiet'
 $info.Anchor = 'Top, Right'
 $usbConsole = Add-Control Button 'USB-консоль…' 16 263 220 32 $connection 'Quiet'
+$usbFlash = Add-Control Button 'Резервная копия / восстановление' 244 263 338 32 $connection
 
 $firmwareCard = Add-Card 288 214 'Прошивка'
 $fileField = Add-Control Panel '' 16 43 708 33 $firmwareCard
@@ -274,7 +275,6 @@ $update = Add-Control Button 'Обновить прошивку' 16 124 756 42 $
 $update.Anchor = 'Top, Left, Right'
 $eraseFlash = Add-Control CheckBox 'Очистить память перед прошивкой' 16 124 526 26 $firmwareCard
 $eraseFlash.BackColor = $palette.Surface
-$usbFlash = Add-Control Button 'Резервная копия / восстановление' 16 173 338 36 $firmwareCard
 $exportDfu = Add-Control Button 'Сохранить DFU ZIP' 16 173 171 33 $firmwareCard 'Quiet'
 $resetDfu = Add-Control Button 'Перезагрузить плату…' 195 173 246 33 $firmwareCard 'Quiet'
 
@@ -574,6 +574,7 @@ function Set-Controls {
     $deviceDetails.Top = [int][Math]::Round((179 + $modelRow) * $connectionScale)
     $find.Top = $help.Top = $info.Top = [int][Math]::Round((224 + $modelRow) * $connectionScale)
     $usbConsole.Top = [int][Math]::Round(263 * $connectionScale)
+    $usbFlash.Top = $usbConsole.Top
     $usbConsole.Visible = $usb -and -not $drive
     $usbConsole.Enabled = $usbConsole.Visible -and (-not $busy -or $state.Mode -in @('Info','UsbDiscovery'))
     $connection.Height = [int][Math]::Round((264 + $modelRow + $(if ($usbConsole.Visible) { 38 } else { 0 })) * $connectionScale)
@@ -651,8 +652,8 @@ function Set-Controls {
     $rowTop = if ($fit) { $fileFit.Bottom + $gap } else { $sources.Bottom + $gap }
     $eraseFlash.Top = $rowTop
     $update.Top = if ($showUsbTools) { $eraseFlash.Bottom + $gap } else { $rowTop }
-    foreach ($button in @($usbFlash,$exportDfu,$resetDfu)) { $button.Top = $update.Bottom + $gap }
-    $actionsBottom = if ($showUsbTools) { $usbFlash.Bottom } elseif ($dfu -or $drive) { $exportDfu.Bottom } else { $update.Bottom }
+    foreach ($button in @($exportDfu,$resetDfu)) { $button.Top = $update.Bottom + $gap }
+    $actionsBottom = if ($dfu -or $drive) { $exportDfu.Bottom } else { $update.Bottom }
     $firmwareCard.Height = $actionsBottom + $update.Left
     $page.Height = $firmwareCard.Bottom + $connection.Top
     $clearFile.Enabled = -not $busy -and [bool]$firmware.Text
