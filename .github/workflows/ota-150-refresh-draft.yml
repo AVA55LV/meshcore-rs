@@ -1,0 +1,55 @@
+name: Verify and replace only the OTA app 1.5.0 draft
+on:
+  push:
+    branches: [ota-app-v150]
+    paths: ['.github/workflows/ota-150-refresh-draft.yml']
+permissions: {}
+concurrency:
+  group: ota-app-draft-470165945
+  cancel-in-progress: false
+jobs:
+  verify_and_stage:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == 'e9699334e62dcecdf88c7d3b374a5ff4ddb13e33'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Wait for the exact desktop and Android builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 160); do
+            ok=1
+            for id in 47512954288 47512959433; do
+              read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '[.status,.conclusion // "pending"]|join(" ")')
+              echo "$id: $status $conclusion"
+              if [[ "$status" != completed ]]; then ok=0
+              elif [[ "$conclusion" != success ]]; then exit 1
+              fi
+            done
+            [[ "$ok" != 1 ]] || exit 0
+            sleep 12
+          done
+          exit 1
+      - name: Get pinned Android signature verification tools
+        run: |
+          bash tools/android-flasher/install-ci-sdk.sh "$RUNNER_TEMP/ota-android-sdk" sign
+          echo "OTA_VERIFY_TOOLS=$RUNNER_TEMP/ota-android-sdk/build-tools/35.0.0" >> "$GITHUB_ENV"
+      - name: Verify all six packages and update only the private draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/ota-app/finalize_150.py \
+            47512954288 e9699334e62dcecdf88c7d3b374a5ff4ddb13e33 \
+            47512959433 d33f6c407c7ebba08f8d4614ee5dbc5022b63792 \
+            tools/ota-app/RELEASE-1.5.0.md "$OTA_VERIFY_TOOLS"
