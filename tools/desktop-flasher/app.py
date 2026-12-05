@@ -1647,6 +1647,10 @@ class Flasher:
         if ext == ".bin":
             issue = ("BIN прошивается только через физический загрузчик ESP по USB." if not show_erase else
                      "" if bin_kind else "BIN выбран, но его формат записи не подтверждён.")
+        if bin_kind=="full" and not self.erase_flash.get():
+            warning="Переход с MeshCore-RS? Сделайте резервную копию и прошейте полный BIN с очисткой."
+        elif bin_kind=="application":
+            warning="BIN приложения без очистки. Для смены прошивки с очисткой нужен полный BIN."
         self.file_hint.configure(text=issue or warning, foreground="#B3261E" if issue else MUTED)
         if issue or warning:
             self.file_hint.grid()
@@ -1928,6 +1932,11 @@ class Flasher:
                     message += "\n\nВся флеш-память будет очищена перед записью. Настройки и данные будут удалены."
                 else:
                     message += "\n\nОбраз перезапишет данные в занимаемой им области флеш-памяти."
+                    message += ("\n\nПри переходе с MeshCore-RS старые настройки могут мешать работе. "
+                                "Сначала сохраните ключ и настройки, затем включите «Очистить память перед прошивкой».")
+            elif bin_kind=="application":
+                message += ("\n\nЭто BIN приложения, без полной очистки. Для чистого перехода с MeshCore-RS "
+                            "сохраните ключ и настройки и выберите полный BIN с загрузчиком.")
             elif op == "new":
                 message += "\n\nПрежний ключ, контакты, каналы, настройки и сопряжения обеих ролей будут удалены."
             message += "\n\nВсе действия выполняются на свой страх и риск. Скорректируйте выбор файла при сомнениях. Не отключайте плату во время записи."

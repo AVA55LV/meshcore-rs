@@ -553,10 +553,10 @@ function Get-FirmwareFit {
             return @{Blocked=$false; Text='SmartUI V4.3 OLED: загрузчик проверит разметку. Полная очистка недоступна.'}
         }
         if (Test-FullEspBin $firmware.Text) {
-            return @{Blocked=$false; Text='Полный образ ESP с загрузчиком и таблицей разделов. Запись через USB.'}
+            return @{Blocked=$false; Text='Переход с MeshCore-RS? Сделайте резервную копию и прошейте полный BIN с очисткой.'}
         }
         if ($bin -like 'Heltec_v3_*.bin' -or (Test-EspAppBin $firmware.Text)) {
-            return @{Blocked=$false; Text='Приложение ESP: загрузчик проверит чип и разметку. Полная очистка недоступна.'}
+            return @{Blocked=$false; Text='BIN приложения без очистки. Для смены прошивки с очисткой нужен полный BIN.'}
         }
         return @{Blocked=$true; Text='BIN выбран, но схема записи этого файла не поддерживается.'}
     }
@@ -2349,11 +2349,15 @@ function Start-Ota([string]$mode) {
         $arguments = @('--port',$target,$firmware.Text)
         if ($merged) {
             $message += $newline + $newline + 'Образ содержит загрузчик и таблицу разделов и перезапишет данные в занимаемой области флеш-памяти.'
+            if ($mode -ne 'NewNode') {
+                $message += $newline + $newline + 'При переходе с MeshCore-RS старые настройки могут мешать работе. Сначала сохраните ключ и настройки, затем включите «Очистить память перед прошивкой».'
+            }
         } elseif ($smartUi) {
-            $message += $newline + $newline + 'Только для Heltec V4.3 OLED с совместимой разметкой SmartUI. Записывается приложение в app0 без полной очистки. Сначала сохраните резервную копию.'
+            $message += $newline + $newline + 'Только для Heltec V4.3 OLED с совместимой разметкой SmartUI. Записывается приложение в app0 без полной очистки. Для чистого перехода с MeshCore-RS сделайте резервную копию и выберите полный BIN.'
         } elseif ($appEsp) {
             $label = if ($catalogEsp.model) { " · $($catalogEsp.model)" } else { '' }
             $message += $newline + $newline + "Приложение ESP$label. Без полной очистки. Сверьте маркировку платы."
+            $message += $newline + $newline + 'Для чистого перехода с MeshCore-RS сначала сохраните ключ и настройки и выберите полный BIN с загрузчиком.'
         }
         if ($mode -eq 'NewNode' -and $extension -eq '.mcfw') {
             $header = New-Object byte[] 7
