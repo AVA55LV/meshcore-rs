@@ -31,7 +31,7 @@ final class OperationLog {
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.ROOT).format(now);
         String name = "ota-app-" + stamp + "-" + UUID.randomUUID().toString().substring(0, 6) + ".txt";
         String date = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(now);
-        byte[] data = ("ota-app 1.4.1\n" + date + "\n" + transcript).getBytes(StandardCharsets.UTF_8);
+        byte[] data = ("ota-app 1.5.0\n" + date + "\n" + transcript).getBytes(StandardCharsets.UTF_8);
         if (Build.VERSION.SDK_INT >= 29) {
             saveToMediaStore(context.getContentResolver(), name, data);
         } else {

@@ -175,6 +175,9 @@
 
                 <Button android:id="@+id/update" style="@style/PrimaryAction"
                     android:layout_marginTop="12dp" android:text="Обновить прошивку" />
+                <Button android:id="@+id/usb_text_console" style="@style/Action"
+                    android:layout_marginTop="4dp" android:text="USB-консоль…"
+                    android:visibility="gone" />
                 <Button android:id="@+id/usb_recovery" style="@style/Action"
                     android:layout_marginTop="4dp" android:text="Установка с нуля / восстановление…"
                     android:visibility="gone" />

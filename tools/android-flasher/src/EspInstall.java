@@ -408,6 +408,46 @@ class EspInstall {
         log.show("Запись приложения проверена. Плата перезапускается.");
     }
 
+    static void requireManualTarget(byte[] header,int board,int role) throws IOException {
+        factoryDescription(header);
+        need((header[5]&255)==board&&(header[6]&255)==role,
+            "Модель или роль в .mcfw не совпадают с ручным выбором.");
+    }
+
+    private static BootSlot manualSlot(byte[] records) throws IOException {
+        BootSlot slot=bootSlot(records);
+        int start=slot.sector*SECTOR_SIZE;
+        long stored=i32(records,start)&0xffffffffL;
+        int state=i32(records,start+24);
+        need(stored>0&&stored==slot.sequence&&(state==2||state==-1),
+            "Активный слот не подтверждён или плата ещё проверяет новое обновление.");
+        return slot;
+    }
+
+    void installManual(byte[] file,int boardId,int role,Progress progress)throws Exception{
+        requireManualTarget(file,boardId,role);
+        Board board=Board.fromId(boardId);
+        byte[] app=validate(file,boardId,board.chip);
+        try{
+            enterBoot(board.chip,board.slug,progress,app.length);
+            int capacity=flashCapacity(board.chip);
+            configureFlash(capacity);
+            Map<String,int[]> parts=layout(read(PARTITION_TABLE,SECTOR_SIZE),board.slug);
+            for(int[] part:parts.values())
+                need(part[0]>=0&&part[1]>0&&(long)part[0]+part[1]<=capacity,"Размер флеш-памяти не соответствует разметке.");
+            int meta=parts.get("otadata")[0];
+            BootSlot slot=manualSlot(read(meta,2*SECTOR_SIZE));
+            int[] old=parts.get("ota_"+(1-slot.inactive())),target=parts.get("ota_"+slot.inactive());
+            byte[] prefix=read(old[0],36);
+            need(prefix.length==36&&(prefix[0]&255)==0xe9&&u16(prefix,12)==board.chip&&i32(prefix,32)==APP_DESCRIPTOR,
+                "Активное приложение не подтверждено.");
+            need(app.length<=target[1],"Образ не помещается в свободный слот.");
+            write(target[0],app,progress);
+            selectSlot(meta,slot);
+        }finally{restart();}
+        log.show("Свободный слот записан и проверен. Запуск приложения ещё не подтверждён; проверьте ответ в USB-консоли.");
+    }
+
     void install(byte[] file,Ota.Device d,boolean clean)throws Exception{
         install(file,d,clean,Progress.NONE);
     }
