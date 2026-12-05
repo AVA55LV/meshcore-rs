@@ -61,26 +61,19 @@ final class EspSelectiveBackup {
         final EspInstall esp;
         final int id,size,address,length;
         final String tableHash,appHash;
-        Device(EspInstall esp,int id,String role)throws Exception{
+        Device(EspInstall esp,int id,String role,boolean readOnly)throws Exception{
             this.esp=esp;this.id=id;size=esp.flashCapacity(id);
             Ota.need(EspBackup.capacity(size),"Не удалось определить размер флеш-памяти.");
             esp.prepareBackupFlash(size);
+            if(readOnly)esp.enableFastBackup(id,size);
             byte[] table=esp.read(EspInstall.PARTITION_TABLE,SECTOR);
             Map<String,int[]> parts=EspBackup.checkedPartialLayout(esp,table,table,size);
             tableHash=hash(table,table.length);
             int[] meta=parts.get("otadata");
             int active=EspInstall.backupActiveSlot(esp.read(meta[0],meta[1]));
             int[] app=parts.get("ota_"+active);
-            byte[] image=new byte[app[1]];
-            for(int at=0;at<image.length;at+=EspBackup.CHUNK){
-                int n=Math.min(EspBackup.CHUNK,image.length-at);
-                byte[] chunk=esp.read(app[0]+at,n);
-                Ota.need(chunk.length==n,"Неполное чтение активной прошивки.");
-                System.arraycopy(chunk,0,image,at,n);
-            }
-            int end=EspInstall.embeddedImageEnd(image,0,image.length,id,true);
-            Ota.need(image[23]==1,"Активный образ MeshCore не подтверждён.");
-            appHash=hash(image,end);
+            byte[] image=esp.readActiveImage(app[0],app[1],id);
+            appHash=hash(image,image.length);
             int[] target=parts.get(partition(role));address=target[0];length=target[1];
             Slot identity=pair(0).current;
             Ota.need(identity!=null&&identity.data.length==96,"В разделе для выбранной роли не найден ключ MeshCore RS.");
@@ -154,7 +147,7 @@ final class EspSelectiveBackup {
         try{
             int id=esp.beginBackup(0);
             progress.update("Проверка платы и активной прошивки",0,1);
-            Device dev=new Device(esp,id,role);
+            Device dev=new Device(esp,id,role,true);
             ByteArrayOutputStream records=new ByteArrayOutputStream();
             int[] allowed=indices(scope,role);int done=0;
             for(int i:allowed){
@@ -184,7 +177,7 @@ final class EspSelectiveBackup {
         try{
             int chip=esp.beginBackup("ESP32-S3".equals(a.note.getString("chip"))?9:13);
             progress.update("Проверка платы и активной прошивки",0,1);
-            Device dev=new Device(esp,chip,role);
+            Device dev=new Device(esp,chip,role,false);
             Ota.need(dev.size==a.note.getInt("size")&&dev.tableHash.equals(a.note.getString("table_sha256"))
                 &&dev.appHash.equals(a.note.getString("app_sha256")),"Объём, разметка или активная сборка отличаются. Запись не начата.");
             SortedMap<Integer,byte[]> writes=new TreeMap<>();

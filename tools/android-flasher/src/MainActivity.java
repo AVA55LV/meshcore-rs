@@ -123,6 +123,9 @@ public class MainActivity extends Activity {
     private String erasePort;
     private Uri inspectedEraseFile;
     private boolean compatibleEraseImage;
+    private EspInstall.BinKind inspectedBin;
+    private byte[] inspectedBinHash;
+    private String inspectedBinIssue="";
     private long eraseInspectionGeneration;
 
     LegacyPackage pendingExport;
@@ -656,23 +659,37 @@ public class MainActivity extends Activity {
         final Uri candidate=file;
         inspectedEraseFile=candidate;
         compatibleEraseImage=false;
-        final boolean merged=EspInstall.isMergedName(displayName);
-        if(candidate==null||(!merged&&FirmwareFormat.fromName(displayName)!=FirmwareFormat.MCFW))return;
+        inspectedBin=null;inspectedBinHash=null;inspectedBinIssue="";
+        final String name=displayName;
+        final boolean bin=FirmwareFormat.fromName(name)==FirmwareFormat.BIN;
+        if(candidate==null||(!bin&&FirmwareFormat.fromName(name)!=FirmwareFormat.MCFW))return;
         new Thread(()->{
             boolean supported=false;
-            try(InputStream input=getContentResolver().openInputStream(candidate)){
-                if(input!=null){
-                    byte[] header=new byte[merged?24:7];
-                    new DataInputStream(input).readFully(header);
-                    if(merged)EspInstall.checkMergedHeader(header);
-                    else EspInstall.factoryDescription(header);
-                    supported=true;
+            EspInstall.BinKind kind=null;
+            byte[] binaryHash=null;
+            String error="";
+            try{
+                if(bin){
+                    byte[] data=readFile(candidate,16);
+                    kind=EspInstall.inspectBin(name,data);
+                    supported=kind==EspInstall.BinKind.MERGED;
+                    binaryHash=Ota.digest(data);
+                }else try(InputStream input=getContentResolver().openInputStream(candidate)){
+                    if(input!=null){
+                        byte[] header=new byte[7];
+                        new DataInputStream(input).readFully(header);
+                        EspInstall.factoryDescription(header);
+                        supported=true;
+                    }
                 }
-            }catch(IOException|RuntimeException ignored){}
+            }catch(Exception fail){error=fail.getMessage()==null?"Этот BIN не проверен.":fail.getMessage();}
             final boolean result=supported;
+            final EspInstall.BinKind binResult=kind;
+            final byte[] pin=binaryHash;
+            final String issue=error;
             runOnUiThread(()->{
                 if(!isDestroyed()&&generation==eraseInspectionGeneration&&Objects.equals(candidate,file)){
-                    compatibleEraseImage=result;
+                    compatibleEraseImage=result;inspectedBin=binResult;inspectedBinHash=pin;inspectedBinIssue=issue;
                     controls();
                 }
             });
@@ -737,10 +754,13 @@ public class MainActivity extends Activity {
         boolean erase=eraseSelected(serial);
         eraseBeforeFlash.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
         eraseBeforeFlash.setEnabled(!busy&&eraseEligible);
-        if (loaderImage && mismatch.isEmpty())
-            warning = EspInstall.isMergedName(displayName)
-                ? "Полный образ перезаписывает занимаемую область даже без полной очистки."
-                : "Образ Heltec V3 записывается через загрузчик без полной очистки.";
+        if (loaderImage && mismatch.isEmpty()){
+            mismatch=inspectedBinIssue;
+            warning=inspectedBin==null?"Проверка содержимого BIN…":
+                inspectedBin==EspInstall.BinKind.MERGED?"Полный образ перезаписывает занимаемую область даже без полной очистки.":
+                inspectedBin==EspInstall.BinKind.SMARTUI_APP?"SmartUI для Heltec V4.3 OLED · только приложение, без очистки.":
+                "Образ Heltec V3 записывается через загрузчик без полной очистки.";
+        }
         fileHint.setText(mismatch.isEmpty() ? warning : mismatch);
         fileHint.setTextColor(getColor(getResources().getIdentifier(mismatch.isEmpty()?"muted":"danger","color",getPackageName())));
         fileHint.setVisibility(mismatch.isEmpty() && warning.isEmpty() ? View.GONE : View.VISIBLE);
@@ -753,7 +773,7 @@ public class MainActivity extends Activity {
             erase?"Очистить и прошить":loaderImage?"Прошить через USB":
             m==0?"Обновить и сохранить настройки":"Обновить прошивку");
         update.setEnabled(web ? readyForWebUpdate() : usbUf2 ? !busy && file!=null && mismatch.isEmpty() : ready && mismatch.isEmpty()
-            && (!dfu || board != null) && (!wireless || inspectedImage != null));
+            && (!loaderImage || inspectedBin!=null) && (!dfu || board != null) && (!wireless || inspectedImage != null));
         usbConsoleButton.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
         usbConsoleButton.setEnabled(!busy&&!drivers.isEmpty());
         usbRecovery.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
@@ -1890,14 +1910,15 @@ public class MainActivity extends Activity {
         if((op.equals("flash")||op.equals("reset"))&&format==FirmwareFormat.MCFD){
             line("Дельта подходит только для обновления работающей платы.");return;
         }
-        boolean merged = flashing && EspInstall.isMergedName(displayName);
-        boolean direct = flashing && EspInstall.isDirectName(displayName);
+        boolean merged = flashing && inspectedBin==EspInstall.BinKind.MERGED;
+        boolean direct = mode()==0 && flashing && EspInstall.isDirectName(displayName);
+        if(direct&&(inspectedBin==null||!checkAttachedExternalUsb()))return;
         if (direct && op.equals("update")) {
             line("Для этого образа ESP выберите USB и нажмите «Прошить через USB».");
             return;
         }
         if (direct && !merged && op.equals("reset")) {
-            line("Для полной очистки Heltec V3 выберите *-merged.bin для своей модели.");
+            line("Для полной очистки выберите полный BIN с загрузчиком для своей модели.");
             return;
         }
         if(mode()==3){
@@ -1992,7 +2013,7 @@ public class MainActivity extends Activity {
         AlertDialog confirm = new AlertDialog.Builder(this).setTitle(title).setMessage(writeWarning(message))
             .setNegativeButton("Отмена", null)
             .setPositiveButton(reset?"Стереть и установить":"Прошить", (d,w)->{
-                if(!sameUsbTarget(target,selected)||!allowCatalogWrite(selection))return;
+                if(!sameUsbTarget(target,selected)||!allowCatalogWrite(selection)||(direct&&!checkAttachedExternalUsb()))return;
                 if(reset&&!eraseSelected(target)){
                     line("Плата, файл или выбор очистки изменились. Подтвердите заново.");
                     return;
@@ -2338,8 +2359,9 @@ public class MainActivity extends Activity {
         final boolean manual = op.startsWith("flash-manual:");
         final boolean bootloader = op.equals("flash") || op.equals("reset") || manual || backupJob!=null;
         final boolean reset = op.equals("reset");
-        final boolean merged = bootloader && EspInstall.isMergedName(displayName);
-        final boolean direct = bootloader && EspInstall.isDirectName(displayName);
+        final boolean direct = backupJob==null && !manual && bootloader && format==FirmwareFormat.BIN;
+        final String selectedName=displayName;
+        final byte[] confirmedBinHash=direct?inspectedBinHash:null;
         new Thread(()->{
             UsbDeviceConnection connection=null;
             Ota.Device detected=null;
@@ -2350,7 +2372,9 @@ public class MainActivity extends Activity {
             try{
                 Ota.need(!op.equals("esp-backup")||(backupJob!=null
                     &&(backupJob.uri!=null||!backupJob.restore&&backupJob.useDefaultDownloads)),"Копирование отменено.");
-                byte[] bytes=flashing&&backupJob==null?(merged?readFile(selected,16):readOtaFirmware(selected,format)):null;
+                byte[] bytes=flashing&&backupJob==null?(direct?readFile(selected,16):readOtaFirmware(selected,format)):null;
+                if(direct)Ota.need(confirmedBinHash!=null&&Arrays.equals(confirmedBinHash,Ota.digest(bytes)),
+                    "Содержимое BIN изменилось. Выберите и подтвердите файл заново.");
                 UsbSerialDriver driver=UsbSerialProber.getDefaultProber().probeDevice(target);
                 if(driver==null||driver.getPorts().isEmpty())throw new IOException("Драйвер этого USB-устройства не найден.");
                 connection=usb.openDevice(target);
@@ -2360,6 +2384,11 @@ public class MainActivity extends Activity {
                     p.setRTS(false);p.setDTR(target.getVendorId()!=0x10c4);Thread.sleep(250);
                     EspInstall.Wire w=new EspInstall.Wire(){
                         public void dtr(boolean b)throws IOException{p.setDTR(b);} public void rts(boolean b)throws IOException{p.setRTS(b);}
+                        public boolean adjustableBaud(){return true;}
+                        public void baud(int speed)throws IOException{
+                            try{p.setParameters(speed,8,UsbSerialPort.STOPBITS_1,UsbSerialPort.PARITY_NONE);}
+                            catch(RuntimeException denied){throw new IOException("USB-адаптер не принял скорость "+speed+".",denied);}
+                        }
                         public void write(byte[] data)throws IOException{p.write(data,10000);}
                         public int read(byte[] buffer,int ms)throws IOException{return p.read(buffer,ms);}
                     };
@@ -2375,8 +2404,7 @@ public class MainActivity extends Activity {
                             if(format!=FirmwareFormat.MCFW)throw new IOException("Ручной режим принимает только .mcfw.");
                             installer.installManual(bytes,Integer.parseInt(choice[1]),Integer.parseInt(choice[2]),progress);
                         } else if (reset && format == FirmwareFormat.MCFW) installer.installFactory(bytes, progress);
-                        else if (merged) installer.installMerged(bytes, reset, progress);
-                        else if (direct) installer.installStockV3(bytes, progress);
+                        else if (direct) installer.installBin(selectedName,bytes,reset,progress);
                         else {
                             Ota.Device device;
                             try { device = session.info(); }
@@ -2815,6 +2843,15 @@ public class MainActivity extends Activity {
 
     CatalogDownload externalCatalogContext(){return new CatalogDownload(null);}
 
+    private CatalogDownload attachedExternalUsb;
+    private Uri attachedExternalUsbFile;
+
+    private boolean checkAttachedExternalUsb(){
+        if(!Objects.equals(file,attachedExternalUsbFile)||attachedExternalUsb==null||attachedExternalUsb.current())return true;
+        line("Выбранный USB-порт сменился. Скачайте или выберите файл заново.");
+        return false;
+    }
+
     private CatalogDownload attachedExternalNrf;
     private Uri attachedExternalNrfFile;
 
@@ -2828,7 +2865,7 @@ public class MainActivity extends Activity {
     void downloadExternal(ExternalFirmware.FileEntry asset,ExternalFirmware.NrfTarget nrf,CatalogDownload shown){
         if(!externalFirmwareScreen())return;
         CatalogDownload request=new CatalogDownload(null);
-        Ota.Device esp=factoryScreen()&&request.active!=null?request.active.device:null;
+        Ota.Device esp=factoryScreen()?checkedDeviceForSelection():null;
         ExternalFirmware.NrfTarget exact=nrf!=null&&shown.current()&&request.nrfFamily().equals(nrf.family)?nrf:null;
         withDownloadsAccess(()->{
             if(!request.current()||!externalFirmwareScreen())return;
@@ -2842,7 +2879,9 @@ public class MainActivity extends Activity {
                     boolean isNrf=ExternalFirmware.hasExactNrfTarget(asset,exact);
                     attachedExternalNrf=isNrf?request:null;
                     attachedExternalNrfFile=isNrf?file:null;
-                    attachedCatalog=new CatalogSelection(request.active,file);
+                    attachedExternalUsb=isNrf?null:request;
+                    attachedExternalUsbFile=isNrf?null:file;
+                    attachedCatalog=request.active==null?null:new CatalogSelection(request.active,file);
                     showFile();controls();
                     line("Совместимый файл выбран для "+(isNrf?"загрузчика nRF52":"USB")+". Запись не выполнялась.");
                 });

@@ -21,6 +21,14 @@ final class ExternalFirmwareTest {
             file(o.repo,t,"Heltec_V4.3_UI_0.22-update.bin",500),
             file(y.repo,t,"SmartUI_Developer_Kit_0.22.zip",4000)),y);
         expect(a.size()==1&&a.get(0).model.equals("Heltec V4.3")&&a.get(0).role==2);
+        ExternalFirmware.FileEntry update=ExternalFirmware.parse(release(t,
+            file(y.repo,t,EspInstall.SMARTUI_V43,500)),y).get(0);
+        Ota.Device oled=new Ota.Device();oled.board=1;oled.role=2;oled.model="Heltec V4.3 OLED";
+        expect(ExternalFirmware.hasExactUsbTarget(update,oled));
+        oled.model="Heltec V4.3 R8";expect(!ExternalFirmware.hasExactUsbTarget(update,oled));
+        oled.model="Heltec V4.3 OLED";oled.role=1;expect(!ExternalFirmware.hasExactUsbTarget(update,oled));
+        oled.textOnly=true;oled.board=0;oled.role=0;expect(ExternalFirmware.hasExactUsbTarget(update,oled));
+        expect(!ExternalFirmware.hasExactUsbTarget(a.get(0),oled));
         t="repeater-v1.19.0";
         List<ExternalFirmware.FileEntry> b=ExternalFirmware.parse(release(t,
             file(o.repo,t,"heltec_v4_repeater-v1.19.0-a292187-merged.bin",200),

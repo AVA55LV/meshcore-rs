@@ -66,9 +66,15 @@ final class ExternalFirmware {
     }
 
     static boolean hasExactUsbTarget(FileEntry a,Ota.Device d){
-        return d!=null&&!d.textOnly&&WifiOtaPage.supportsBoard(d.board)&&d.role==a.role&&
-            d.model!=null&&!d.model.isEmpty()&&modelToken(d.model).equals(modelToken(a.model))&&
-            (EspInstall.isMergedName(a.name)||d.board==2&&EspInstall.isDirectName(a.name));
+        if(d==null||FirmwareFormat.fromName(a.name)!=FirmwareFormat.BIN||d.model==null||d.model.isEmpty())return false;
+        String detected=modelToken(d.model),published=modelToken(a.model);
+        boolean smart=a.source==FirmwareReleases.Source.YAZI&&EspInstall.isSmartUiName(a.name)&&
+            (detected.equals("heltec v4.3")||detected.equals("heltec v4.3 oled"));
+        // Accept a read-only model string for this one asset: the pinned image and physical
+        // SmartUI layout are validated before any write, even if the running app cannot report role.
+        if(d.textOnly)return smart;
+        return WifiOtaPage.supportsBoard(d.board)&&d.role==a.role&&
+            (detected.equals(published)||smart&&d.board==1);
     }
 
     static final class NrfTarget {
@@ -118,7 +124,7 @@ final class ExternalFirmware {
             "Модель, роль или формат для текущего USB-порта не подтверждены.");
         try{
             if(exactNrf)LegacyPackage.fromUf2(bytes);
-            else EspInstall.checkExternalUsbImage(a.name,bytes,checked.board);
+            else EspInstall.checkExternalUsbImage(a.name,bytes,checked.textOnly?1:checked.board);
             File folder=new File(app.getFilesDir(),"firmware/external/"+a.source.name()+"/release-"+a.tag);
             Ota.need(folder.isDirectory()||folder.mkdirs(),"Не удалось создать закрытую папку образов.");
             File candidate=new File(folder,a.name);

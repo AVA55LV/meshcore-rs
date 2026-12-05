@@ -7,7 +7,10 @@ import java.util.zip.*;
 import static ru.ommesh.otg.Ota.*;
 
 class EspInstall {
-    interface Wire extends Port {void dtr(boolean on)throws IOException;void rts(boolean on)throws IOException;}
+    interface Wire extends Port {void dtr(boolean on)throws IOException;void rts(boolean on)throws IOException;
+        default boolean adjustableBaud(){return false;}
+        default void baud(int speed)throws IOException{throw new IOException("Смена скорости USB не поддерживается.");}
+    }
     interface Assets {InputStream open(String name)throws IOException;}
     static final int PARTITION_TABLE = 0x8000;
     static final int APP_ADDRESS = 0x10000;
@@ -51,6 +54,8 @@ class EspInstall {
 
     final Wire wire;final Assets assets;final Log log;final boolean jtag;
     final byte[] buf=new byte[8192];int at,end;boolean stub;
+    private static final int BOOT_BAUD=115200;
+    private int backupBaud=BOOT_BAUD, backupChip, backupCapacity;
     EspInstall(Wire w,Assets a,Log l,boolean j){wire=w;assets=a;log=l;jtag=j;}
     static byte[] ints(int... values){ByteBuffer b=le(values.length*4);for(int v:values)b.putInt(v);return b.array();}
     static byte[] join(byte[] a,byte[] b){byte[] x=Arrays.copyOf(a,a.length+b.length);System.arraycopy(b,0,x,a.length,b.length);return x;}
@@ -134,6 +139,7 @@ class EspInstall {
     }
     static int xor(byte[] data){int n=0xef;for(byte x:data)n^=x&255;return n;}
     private int beginRom()throws Exception{
+        at=end=0;stub=false;
         if(jtag){wire.rts(false);wire.dtr(false);Thread.sleep(100);wire.dtr(true);Thread.sleep(100);wire.rts(true);wire.dtr(false);Thread.sleep(100);wire.rts(false);}
         else{wire.dtr(false);wire.rts(true);Thread.sleep(100);wire.dtr(true);wire.rts(false);Thread.sleep(100);wire.dtr(false);}
         Thread.sleep(80);
@@ -168,8 +174,47 @@ class EspInstall {
         return found;
     }
     void prepareBackupFlash(int size)throws IOException{configureFlash(size);}
-    void exitBackup()throws Exception{restart();}
+    void exitBackup()throws Exception{
+        try{if(backupBaud!=BOOT_BAUD)wire.baud(BOOT_BAUD);}
+        finally{backupBaud=BOOT_BAUD;restart();}
+    }
+    /** A speed is usable only after the actual flash data and its digest return correctly. */
+    void enableFastBackup(int chip,int size)throws Exception{
+        if(wire==null||!wire.adjustableBaud())return;
+        backupChip=chip;backupCapacity=size;
+        backupBaud=921600;
+        try{tryBackupBaud();}catch(IOException failed){recoverBackupBaud(failed);}
+    }
+    private void tryBackupBaud()throws Exception{
+        command(0x0f,ints(backupBaud,BOOT_BAUD),0,1000);
+        wire.baud(backupBaud);
+        at=end=0;
+        readBlock(PARTITION_TABLE,64);
+        log.show("Чтение ESP: "+backupBaud+" бод");
+    }
+    private void recoverBackupBaud(IOException first)throws Exception{
+        while(backupBaud>BOOT_BAUD){
+            backupBaud=backupBaud>460800?460800:BOOT_BAUD;
+            try{
+                log.show("Повторное подключение ESP, скорость "+backupBaud+" бод.");
+                wire.baud(BOOT_BAUD);
+                need(beginBackup(backupChip)==backupChip&&flashCapacity(backupChip)==backupCapacity,
+                    "Плата ESP изменилась во время резервного копирования.");
+                prepareBackupFlash(backupCapacity);
+                if(backupBaud>BOOT_BAUD)tryBackupBaud();
+                return;
+            }catch(IOException failed){first.addSuppressed(failed);}
+        }
+        throw first;
+    }
     byte[] read(int offset,int size)throws Exception{
+        for(;;)try{return readBlock(offset,size);}
+        catch(IOException failed){
+            if(backupBaud==BOOT_BAUD)throw failed;
+            recoverBackupBaud(failed);
+        }
+    }
+    byte[] readBlock(int offset,int size)throws Exception{
         command(0xd2,ints(offset,size,1024,1),0,4000);
         byte[] out=new byte[size];int used=0;
         while(used<size){byte[] b=packet(System.nanoTime()+6000000000L);need(b.length==Math.min(1024,size-used),"Неполное чтение флеш-памяти.");
@@ -195,14 +240,35 @@ class EspInstall {
         progress.update("Проверка образа ESP",n,n);
         verify(addr,bytes);
     }
-    static boolean isMergedName(String name) {
-        return name != null && name.toLowerCase(Locale.ROOT).endsWith("-merged.bin");
-    }
-
+    static final String SMARTUI_V43="Heltec_V4.3_UI_0.22-update.bin";
+    private static final String SMARTUI_V43_APP="3a14d10f5e458554c2eb2811da1ccb1a47f4202c47234ee0bed4c61bca3f13eb";
+    private static final String SMARTUI_V43_TABLE="9af3af2b74e944337ba85f2b0027ee80df160579a1ab746ba0f95853f618cd60";
+    private static final String SMARTUI_V43_BOOT="1e38ea0f6a98a3db017ad4e1acf3a2daf0a3611d0dfcf37852693693a2b50b85";
+    private static final String SMARTUI_V43_INIT="f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0";
+    enum BinKind { MERGED, V3_APP, SMARTUI_APP }
     static boolean isDirectName(String name) {
-        if (name == null) return false;
-        String lower = name.toLowerCase(Locale.ROOT);
-        return isMergedName(lower) || (lower.startsWith("heltec_v3_") && lower.endsWith(".bin"));
+        return FirmwareFormat.BIN==FirmwareFormat.fromName(name);
+    }
+    static boolean isSmartUiName(String name){return SMARTUI_V43.equalsIgnoreCase(name);}
+    private static boolean namedStockV3(String name){
+        return name!=null&&name.toLowerCase(Locale.ROOT).startsWith("heltec_v3_");
+    }
+    private static boolean hasHash(byte[] data,String hash)throws Exception{
+        return EspBackup.hex(digest(data)).equals(hash);
+    }
+    static BinKind inspectBin(String name,byte[] file)throws Exception{
+        need(isDirectName(name)&&file.length>36,"Нужен образ ESP .bin.");
+        if(i32(file,32)!=APP_DESCRIPTOR){
+            checkMergedImage(file);
+            return BinKind.MERGED;
+        }
+        int chip=u16(file,12);
+        need(chip==9&&file[23]==1&&embeddedImageEnd(file,0,file.length,chip,true)==file.length,
+            "Нужен проверенный отдельный образ приложения ESP с SHA-256.");
+        if(hasHash(file,SMARTUI_V43_APP))return BinKind.SMARTUI_APP;
+        need(!isSmartUiName(name),"SHA-256 не совпадает с опубликованным SmartUI 0.22 для Heltec V4.3 OLED.");
+        if(namedStockV3(name))return BinKind.V3_APP;
+        throw new IOException("Отдельное приложение не подтверждено для этой платы. Выберите совместимый полный BIN.");
     }
 
     static String factoryDescription(byte[] header) throws IOException {
@@ -240,6 +306,39 @@ class EspInstall {
                 "Ошибка SHA-256 образа ESP.");
         }
         return imageEnd;
+    }
+
+    byte[] readActiveImage(int address,int capacity,int chip)throws Exception{
+        need(address>=APP_ADDRESS&&capacity>64,"Неверный размер раздела ESP.");
+        byte[] header=read(address,24);
+        need(header.length==24&&(header[0]&255)==0xe9&&u16(header,12)==chip&&header[23]==1,
+            "Активный образ MeshCore не подтверждён.");
+        int segments=header[1]&255,at=24;
+        need(segments>0&&segments<=16,"Неверный заголовок образа ESP.");
+        ByteArrayOutputStream data=new ByteArrayOutputStream();
+        data.write(header);
+        for(int i=0;i<segments;i++){
+            need(at<=capacity-8,"Оборван сегмент ESP.");
+            byte[] sh=read(address+at,8);
+            need(sh.length==8,"Оборван заголовок сегмента ESP.");
+            data.write(sh);
+            int length=i32(sh,4);at+=8;
+            need(length>=0&&length<=capacity-at,"Неверная длина сегмента ESP.");
+            for(int done=0;done<length;){
+                int n=Math.min(EspBackup.CHUNK,length-done);
+                byte[] chunk=read(address+at,n);
+                need(chunk.length==n,"Неполное чтение активной прошивки.");
+                data.write(chunk);at+=n;done+=n;
+            }
+        }
+        int end=(at|15)+33;
+        need(end<=capacity,"Повреждён хвост образа ESP.");
+        byte[] tail=read(address+at,end-at);
+        need(tail.length==end-at,"Неполное чтение контрольной суммы ESP.");
+        data.write(tail);
+        byte[] image=data.toByteArray();
+        need(embeddedImageEnd(image,0,image.length,chip,true)==image.length,"Неверная длина активного образа ESP.");
+        return image;
     }
 
     static byte[] validate(byte[] file,int board,int chip)throws Exception{
@@ -401,13 +500,47 @@ class EspInstall {
 
     static void checkExternalUsbImage(String name,byte[] file,int boardId)throws Exception{
         int chip=Board.fromId(boardId).chip;
-        if(isMergedName(name)){
-            checkMergedImage(file);
-            need(u16(file,12)==chip,"Чип полного образа не подходит для выбранной платы.");
-        }else{
-            need(boardId==2&&isDirectName(name)&&embeddedImageEnd(file,0,file.length,chip,true)==file.length,
-                "Нужен проверенный отдельный образ приложения Heltec V3.");
+        BinKind kind=inspectBin(name,file);
+        need(u16(file,12)==chip,"Чип образа не подходит для выбранной платы.");
+        if(kind==BinKind.V3_APP)need(boardId==2,"Приложение предназначено для Heltec V3.");
+        if(kind==BinKind.SMARTUI_APP)need(boardId==1,"Приложение предназначено для Heltec V4.3 OLED.");
+    }
+
+    void installBin(String name,byte[] file,boolean erase,Progress progress)throws Exception{
+        BinKind kind=inspectBin(name,file);
+        need(!erase||kind==BinKind.MERGED,"Этот BIN содержит только приложение. Для очистки нужен полный образ.");
+        switch(kind){
+            case MERGED:installMerged(file,erase,progress);break;
+            case V3_APP:installStockV3(file,progress);break;
+            case SMARTUI_APP:installSmartUi(file,progress);break;
         }
+    }
+
+    void installSmartUi(byte[] file,Progress progress)throws Exception{
+        need(hasHash(file,SMARTUI_V43_APP)&&file[23]==1&&embeddedImageEnd(file,0,file.length,9,true)==file.length,
+            "SHA-256 не совпадает с опубликованным SmartUI 0.22 для Heltec V4.3 OLED.");
+        try{
+            enterBoot(9,"Heltec V4.3 OLED · SmartUI",progress,file.length);
+            int size=flashCapacity(9);
+            need(size==16*1024*1024,"Для этого выпуска SmartUI нужны 16 МиБ флеш-памяти.");
+            configureFlash(size);
+            byte[] table=read(PARTITION_TABLE,SECTOR_SIZE);
+            need(hasHash(table,SMARTUI_V43_TABLE),"Разметка не совпадает со SmartUI. Память не изменена.");
+            Map<String,int[]> parts=partitions(table);
+            int[] app=parts.get("app0");
+            need(app!=null&&app[0]==APP_ADDRESS&&(file.length+SECTOR_SIZE-1)/SECTOR_SIZE*SECTOR_SIZE<=app[1],
+                "Образ не помещается в раздел app0.");
+            need(hasHash(read(0,PARTITION_TABLE),SMARTUI_V43_BOOT),
+                "Загрузчик не совпадает с опубликованным SmartUI. Память не изменена.");
+            byte[] records=read(parts.get("otadata")[0],2*SECTOR_SIZE);
+            if(!hasHash(records,SMARTUI_V43_INIT))need(backupActiveSlot(records)==0,
+                "Активен другой раздел. Запись приложения в app0 остановлена.");
+            byte[] running=read(APP_ADDRESS,36);
+            need(running.length==36&&(running[0]&255)==0xe9&&u16(running,12)==9&&i32(running,32)==APP_DESCRIPTOR,
+                "Текущее приложение ESP не подтверждено.");
+            write(APP_ADDRESS,file,progress);
+        }finally{restart();}
+        log.show("Приложение SmartUI записано и проверено. Запуск проверьте после перезагрузки.");
     }
 
     void installMerged(byte[] file, boolean erase, Progress progress) throws Exception {

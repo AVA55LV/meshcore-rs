@@ -60,6 +60,7 @@ final class EspBackup {
             int id=esp.beginBackup(0), size=esp.flashCapacity(id);
             Ota.need(capacity(size),"Не удалось определить размер флеш-памяти.");
             esp.prepareBackupFlash(size);
+            esp.enableFastBackup(id,size);
             MessageDigest hash=MessageDigest.getInstance("SHA-256");
             try(ZipOutputStream zip=new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(local)))){
                 zip.setLevel(Deflater.NO_COMPRESSION);
