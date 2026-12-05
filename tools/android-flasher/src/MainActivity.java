@@ -2353,13 +2353,18 @@ public class MainActivity extends Activity {
 
     private void chooseNormalReleaseSource(){
         new AlertDialog.Builder(this).setTitle("Источник прошивок")
-            .setItems(FirmwareReleases.Source.labels(),
+            .setItems(mode()==0&&!usesUf2Drive()?FirmwareReleases.Source.githubLabels():FirmwareReleases.Source.labels(),
                 (dialog,index)->chooseReleaseFrom(FirmwareReleases.Source.values()[index]))
             .setNegativeButton("Отмена",null).show();
     }
 
     private void chooseReleaseFrom(FirmwareReleases.Source source){
         if(busy)return;
+        if(source.external()){
+            libraryWork("Загрузка списка выпусков "+source.label+"…",false,()->ExternalFirmware.load(source),
+                files->{if(factoryScreen())FirmwareLibraryDialogs.showExternal(this,files,source);});
+            return;
+        }
         catalogSource=source;
         if(isWifiWeb()){
             if(WifiOtaPage.supportsBoard(webBoard()))loadReleases(FirmwareReleases.Target.webRepeater(webBoard()));
@@ -2375,6 +2380,12 @@ public class MainActivity extends Activity {
         DfuBoard board=selectedDfuBoard();
         if(board!=null)loadReleases(FirmwareReleases.Target.uf2(board));
     }
+    void downloadExternal(ExternalFirmware.FileEntry file){
+        withDownloadsAccess(()->libraryWork("Скачивание из "+file.source.label,true,
+            ()->ExternalFirmware.save(this,file,reportProgress()),
+            path->line("Файл сохранён: "+path)));
+    }
+
     void loadReleases(FirmwareReleases.Target target){
         FirmwareReleases.Source source=catalogSource;
         DeviceFirmware requestedDevice=target.uf2||target.webRepeater||target.factory?null:currentFirmware();

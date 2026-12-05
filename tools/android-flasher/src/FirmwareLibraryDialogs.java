@@ -212,6 +212,63 @@ final class FirmwareLibraryDialogs {
         refresh.run();
     }
 
+    static void showExternal(MainActivity app,List<ExternalFirmware.FileEntry> entries,FirmwareReleases.Source source){
+        LinearLayout body=new LinearLayout(app);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(app.dp(20),app.dp(7),app.dp(20),app.dp(8));
+        TextView note=new TextView(app);
+        note.setText("Только скачивание. Эти файлы не устанавливаются через MeshCore-RS OTA.");
+        body.addView(note);
+        List<String> roles=source==FirmwareReleases.Source.YAZI?Collections.singletonList("SmartUI"):
+            Arrays.asList("Компаньон","Репитер","Сервер комнат");
+        Spinner role=option(app,body,"Роль",roles);
+        int[] roleIds={2,1,3};
+        Set<String> names=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for(ExternalFirmware.FileEntry a:entries)names.add(a.model);
+        List<String> models=new ArrayList<>();
+        models.add("Все модели");models.addAll(names);
+        Spinner model=option(app,body,"Модель",models);
+        RadioGroup channel=toggle(app,body,"Релизные","Тестовые");
+        TextView status=new TextView(app);
+        body.addView(status);
+        ListView list=new ListView(app);
+        list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        body.addView(list,new LinearLayout.LayoutParams(-1,Math.min(app.dp(193),app.getResources().getDisplayMetrics().heightPixels/4)));
+        List<ExternalFirmware.FileEntry> visible=new ArrayList<>();
+        ExternalFirmware.FileEntry[] chosen={null};
+        AlertDialog dialog=new AlertDialog.Builder(app).setTitle(source.label).setView(body)
+            .setNegativeButton("Закрыть",null).setPositiveButton("Скачать",(w,b)->{
+                if(chosen[0]!=null&&app.factoryScreen())app.downloadExternal(chosen[0]);
+            }).show();
+        NotoText.apply(dialog.getWindow().getDecorView());
+        Button download=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Runnable refresh=()->{
+            int wanted=roleIds[Math.max(0,role.getSelectedItemPosition())];
+            int board=Math.max(0,model.getSelectedItemPosition());
+            boolean testing=channel.getCheckedRadioButtonId()==channel.getChildAt(1).getId();
+            visible.clear();
+            List<String> labels=new ArrayList<>();
+            for(ExternalFirmware.FileEntry file:entries)
+                if(file.role==wanted&&file.test==testing&&(board==0||models.get(board).equalsIgnoreCase(file.model))){
+                    visible.add(file);labels.add(file.tag+" · "+file.name);
+                }
+            list.clearChoices();
+            list.setAdapter(NotoText.adapter(app,android.R.layout.simple_list_item_single_choice,labels));
+            chosen[0]=visible.isEmpty()?null:visible.get(0);
+            if(chosen[0]!=null)list.setItemChecked(0,true);
+            download.setEnabled(chosen[0]!=null);
+            status.setText(visible.isEmpty()?"Для выбранных фильтров нет файлов с SHA-256.":"Файлов: "+visible.size());
+        };
+        list.setOnItemClickListener((parent,view,at,id)->{if(at>=0&&at<visible.size())chosen[0]=visible.get(at);});
+        AdapterView.OnItemSelectedListener listen=new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int at,long id){refresh.run();}
+            public void onNothingSelected(AdapterView<?> parent){refresh.run();}
+        };
+        role.setOnItemSelectedListener(listen);model.setOnItemSelectedListener(listen);
+        channel.setOnCheckedChangeListener((group,id)->refresh.run());
+        refresh.run();
+    }
+
     private static RadioGroup toggle(MainActivity app,LinearLayout content,String first,String second){
         RadioGroup group=new RadioGroup(app);
         group.setOrientation(RadioGroup.HORIZONTAL);

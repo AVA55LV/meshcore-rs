@@ -1469,6 +1469,8 @@ class Flasher:
                                           command=lambda: self.start("catalog"))
             self.catalog_menu.add_command(label="OMCASM",
                                           command=lambda: self.start("catalog", catalog_source=firmware_catalog.OMCASM))
+            for repo, title in firmware_catalog.EXTERNAL_SOURCES.items():
+                self.catalog_menu.add_command(label=title,command=lambda src=repo:self.launch("catalog-usb-index",USB,src,""))
         try:
             self.catalog_menu.tk_popup(self.github.winfo_rootx(), self.github.winfo_rooty() + self.github.winfo_height())
         finally:
@@ -1734,9 +1736,13 @@ class Flasher:
                     self.events.put(("file", str(file)))
                 elif op == "library":
                     self.events.put(("library", ("saved", firmware_library.saved(target))))
-                elif op in ("library-index", "catalog-usb-index"):
-                    page = "usb-catalog" if op == "catalog-usb-index" else "index"
-                    self.events.put(("library", (page, firmware_library.index(source=target))))
+                elif op == "catalog-usb-index":
+                    self.events.put(("library",("usb-catalog",firmware_library.github_catalog_index(target))))
+                elif op == "library-external":
+                    dest=firmware_library.store_external(target,target["source"],progress=progress)
+                    print(f"Скачано: {dest}")
+                elif op == "library-index":
+                    self.events.put(("library",("index",firmware_library.index(source=target))))
                 elif op == "library-sync":
                     result = firmware_library.sync(*target, source=path["source"], progress=progress)
                     print(f"Скачано: {result['downloaded']}. Уже в библиотеке: {result['existing']}.")
@@ -1946,7 +1952,7 @@ class Flasher:
                     self.pending_library = None
                     if page == "saved":
                         self.show_library(data)
-                    elif page == "usb-catalog" and self.method.get() == USB and not self.disk:
+                    elif page == "usb-catalog" and (data.get("external") or self.method.get() == USB and not self.disk):
                         self.show_usb_catalog(data)
                     elif page == "index":
                         self.show_library_index(data)
@@ -1974,7 +1980,7 @@ class Flasher:
         dialog.transient(self.root)
         dialog.configure(background=SCREEN)
         dialog.bind("<Escape>", lambda _: dialog.destroy())
-        self.appearance.header(dialog, title, firmware_catalog.SOURCE_LABELS[source]).pack(fill="x")
+        self.appearance.header(dialog, title, firmware_catalog.GITHUB_SOURCE_LABELS[source]).pack(fill="x")
         panel = ttk.Frame(dialog, padding=px(16), style="Surface.TFrame")
         panel.pack(fill="both", expand=True)
         dialog.grab_set()
@@ -2081,9 +2087,11 @@ class Flasher:
     def show_usb_catalog(self, data):
         dialog, panel = self.library_window("Прошивки из GitHub", data["source"])
         px = self.appearance.px
-        info = "Можно скачать без подключения платы. Выбор файла не запускает прошивку."
+        external = data.get("external",False)
+        info = ("Только скачивание. Эти файлы не устанавливаются через MeshCore-RS OTA." if external else
+                "Можно скачать без подключения платы. Выбор файла не запускает прошивку.")
         ttk.Label(panel, text=info, style="Surface.TLabel", wraplength=px(620)).pack(anchor="w", pady=(0, px(10)))
-        known = self.selected_device() or {}
+        known = {} if external else (self.selected_device() or {})
         default_board = known.get("board", 0)
         if known.get("text_only"):
             default_board = firmware_library.usb_console_board(known.get("model", ""))
@@ -2095,7 +2103,8 @@ class Flasher:
         choices = ttk.Frame(toolbar,style="Surface.TFrame")
         choices.grid(row=1,column=0,sticky="w",pady=(px(4),px(9)))
         role = tk.IntVar(value=known.get("role") if known.get("role") in (1,2) else 2)
-        for label, code in (("Компаньон",2),("Репитер",1)):
+        for code in data.get("roles",(2,1)):
+            label = {1:"Репитер",2:"SmartUI" if data["source"]=="YaziAranea/MeshCore" else "Компаньон",3:"Сервер комнат"}[code]
             ttk.Radiobutton(choices,text=label,style="Catalog.TRadiobutton",variable=role,value=code,command=lambda:refresh()).pack(side="left",padx=(0,px(7)))
         model = ttk.Combobox(toolbar,state="readonly",values=[title for _,title in options],style="Mesh.TCombobox",width=22)
         model.grid(row=1,column=1,sticky="ew",pady=(px(4),px(9)),padx=(px(14),0))
@@ -2122,10 +2131,10 @@ class Flasher:
 
         def choose():
             indexes = files.curselection()
-            if indexes and self.method.get() == USB and not self.busy and not self.disk:
+            if indexes and not self.busy and (external or self.method.get() == USB and not self.disk):
                 chosen = visible[indexes[0]]
                 dialog.destroy()
-                self.launch("download",USB,chosen,"")
+                self.launch("library-external" if external else "download",USB,chosen,"")
 
         def recommend():
             port = self.target()
@@ -2149,7 +2158,8 @@ class Flasher:
             if visible:
                 files.selection_set(0)
             use.configure(state="normal" if visible else "disabled")
-            hint.set(f"Файлов: {len(visible)}. Полные образы; дельты подбираются для подключённой платы."
+            hint.set((f"Файлов: {len(visible)}. Сохранение в системные «Загрузки»." if external else
+                      f"Файлов: {len(visible)}. Полные образы; дельты подбираются для подключённой платы.")
                      if visible else ("Нет тестовых файлов для выбранных фильтров." if testing.get()
                            else "Нет релизных файлов. Можно посмотреть вкладку «Тестовые»."))
         model.bind("<<ComboboxSelected>>",refresh)

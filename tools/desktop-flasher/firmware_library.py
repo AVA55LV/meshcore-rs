@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 from firmware_catalog import (API, API_ROOT, MESHCORE_RS, OMCASM, SOURCES, omcasm_uf2_name,
-                              BOARDS, ROLES, ROLE_LABELS, UF2_BOARDS, MAX_SIZE,
+                              BOARDS, ROLES, ROLE_LABELS, UF2_BOARDS, MAX_SIZE, EXTERNAL_SOURCES,
                               BUILD_NUMBER, DELTA_BASE, asset_url, build_number, download_data,
                               fetch, update_issue, validate_firmware)
 from meshcore_ota import cli_progress
@@ -153,11 +153,12 @@ def usb_console_board(model):
 
 
 def usb_catalog_files(data,board,role,testing):
-    if role not in (1,2):
+    if role not in data.get("roles",(1,2)):
         return []
+    formats=(".bin",".uf2",".zip") if data.get("external") else (".mcfw",".uf2")
     return [asset for release in data["versions"] if bool(release["prerelease"]) == bool(testing)
             for asset in release["assets"] if asset["role"] == role and
-            asset["format"] in (".mcfw",".uf2") and (not board or asset["board"] == board)]
+            asset["format"] in formats and (not board or asset["board"] == board)]
 
 
 def write_atomic(path, data):
@@ -195,6 +196,93 @@ def index(directory=None, *, source=MESHCORE_RS):
         for version in versions
     ]
     return dict(versions=brief, boards=BOARD_LABELS, source=source)
+
+
+UPSTREAM_ASSET = re.compile(r"^(.+?)_(companion_radio_(?:ble|usb|wifi)|repeater|room_server)-v[0-9][A-Za-z0-9._-]*[.](?:uf2|bin|zip)$", re.I)
+SMARTUI_ASSET = re.compile(r"^(.+?)_UI_[0-9]+[.][0-9]+(?:[.][0-9]+)?(?:-(?:merged|update))?[.](?:uf2|bin)$", re.I)
+EXTERNAL_MAX_SIZE = 16 * 1024 * 1024
+EXTERNAL_FOLDERS = {"YaziAranea/MeshCore": "yaziaranea-smartui", "meshcore-dev/MeshCore": "meshcore-official"}
+
+
+def external_identity(source, filename):
+    if not isinstance(filename,str) or not FILENAME.fullmatch(filename):
+        return None
+    if source == "YaziAranea/MeshCore":
+        match = SMARTUI_ASSET.fullmatch(filename)
+        if not match:
+            return None
+        return match[1].replace("_"," "), 2
+    if source == "meshcore-dev/MeshCore":
+        match = UPSTREAM_ASSET.fullmatch(filename)
+        if not match:
+            return None
+        role = {"repeater":1,"room_server":3}.get(match[2].casefold(),2)
+        return match[1].replace("_"," "), role
+    return None
+
+
+def external_asset(asset, source):
+    filename = asset["name"]
+    identity = external_identity(source, filename)
+    if (source not in EXTERNAL_SOURCES or asset.get("source") != source or not identity or
+            not RELEASE_TAG.fullmatch(asset["tag"]) or
+            asset.get("url") != f"https://github.com/{source}/releases/download/{asset['tag']}/{filename}" or
+            not isinstance(asset.get("size"),int) or not 0 < asset["size"] <= EXTERNAL_MAX_SIZE or
+            not re.fullmatch(r"sha256:[0-9a-f]{64}",asset.get("digest",""))):
+        raise ValueError("Нет проверяемого файла из выбранного репозитория.")
+    return identity
+
+
+def external_index(releases, source):
+    versions, models = [], set()
+    for release in releases:
+        if release.get("draft") or not RELEASE_TAG.fullmatch(release.get("tag_name","")):
+            continue
+        tag, test = release["tag_name"], bool(release.get("prerelease"))
+        assets = []
+        for remote in release.get("assets",()):
+            asset = dict(source=source,name=remote.get("name",""),tag=tag,url=remote.get("browser_download_url",""),
+                         size=remote.get("size",0),digest=remote.get("digest") or "",prerelease=test)
+            try:
+                model,role = external_asset(asset,source)
+            except ValueError:
+                continue
+            models.add(model)
+            assets.append(dict(asset,model=model,role=role,format=Path(asset["name"]).suffix.casefold()))
+        if assets:
+            versions.append(dict(tag=tag,prerelease=test,assets=assets))
+    index_by_model = {name:i+1 for i,name in enumerate(sorted(models,key=str.casefold))}
+    for release in versions:
+        for asset in release["assets"]:
+            asset["board"] = index_by_model[asset["model"]]
+    return dict(versions=versions,boards={i:n for n,i in index_by_model.items()},source=source,
+                external=True,roles=([2] if source=="YaziAranea/MeshCore" else [2,1,3]))
+
+
+def github_catalog_index(source=MESHCORE_RS):
+    if source in EXTERNAL_SOURCES:
+        return external_index(json.loads(fetch(API_ROOT+source+"/releases?per_page=10")),source)
+    if source not in SOURCES:
+        raise ValueError("Неизвестный источник GitHub.")
+    url = API if source == MESHCORE_RS else API_ROOT+source+"/releases?per_page=20"
+    return dict(versions=build_index(json.loads(fetch(url)),source),boards=BOARD_LABELS,source=source)
+
+
+def store_external(asset, source, directory=None, *, progress=None):
+    external_asset(asset,source)
+    data = fetch(asset["url"],progress=progress,size=asset["size"],limit=EXTERNAL_MAX_SIZE)
+    if len(data)!=asset["size"] or asset["digest"] != "sha256:"+hashlib.sha256(data).hexdigest():
+        raise ValueError("Размер или SHA-256 скачанного файла не совпадает с GitHub.")
+    root=new_root(directory)
+    dest=owned_path(root / EXTERNAL_FOLDERS[source] / ("release-"+asset["tag"]) / asset["name"],root)
+    try:
+        if dest.is_symlink() or (dest.exists() and (dest.stat().st_size != len(data) or dest.read_bytes()!=data)):
+            raise ValueError("В папке уже есть другой файл с таким именем. Существующий файл не заменён.")
+        if not dest.exists():
+            write_new(dest,data)
+    except FileExistsError as e:
+        raise ValueError("Файл появился в папке во время загрузки. Существующий файл не заменён.") from e
+    return dest
 
 
 def paths(asset, directory):
@@ -484,9 +572,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--legacy-directory", type=Path)
-    parser.add_argument("--source", choices=SOURCES, default=MESHCORE_RS)
+    parser.add_argument("--source", choices=(*SOURCES,*EXTERNAL_SOURCES), default=MESHCORE_RS)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("index")
+    commands.add_parser("github-catalog")
+    foreign=commands.add_parser("download-external")
+    foreign.add_argument("asset")
     listing = commands.add_parser("list")
     listing.add_argument("context")
     batch = commands.add_parser("sync")
@@ -498,7 +589,12 @@ def main():
     check.add_argument("digest")
     args = parser.parse_args()
     try:
-        if args.command == "list":
+        if args.command == "github-catalog":
+            result = github_catalog_index(args.source)
+        elif args.command == "download-external":
+            asset=json.loads(base64.b64decode(args.asset,validate=True))
+            result=dict(path=str(store_external(asset,args.source,args.directory,progress=cli_progress())))
+        elif args.command == "list":
             result = saved(dict(json.loads(base64.b64decode(args.context, validate=True)), source=args.source), args.directory, legacy=args.legacy_directory)
         elif args.command == "index":
             result = index(args.directory, source=args.source)

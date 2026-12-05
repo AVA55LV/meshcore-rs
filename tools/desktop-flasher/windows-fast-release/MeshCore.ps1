@@ -335,8 +335,8 @@ $state = @{
     JournalOpen = $false; JournalHeight = 320; JournalDrag = $null
     ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; DfuResetOutcome = ''; DfuResetError = ''; LibrarySource = 'cm4ker/meshcore-rs'
 }
-$transferModes = @('Download','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
-$structuredModes = @('AppVersion','UsbDiscovery','Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','UsbCatalogIndex','LibrarySync','LibraryCheck')
+$transferModes = @('Download','ExternalDownload','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
+$structuredModes = @('AppVersion','UsbDiscovery','Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','UsbCatalogIndex','ExternalDownload','LibrarySync','LibraryCheck')
 $operationTitles = @{
     AppVersion = 'Проверка версии ota-app'
     UsbDiscovery = 'Поиск USB-нод'
@@ -344,6 +344,7 @@ $operationTitles = @{
     Library = 'Чтение сохранённых прошивок'
     LibraryIndex = 'Загрузка списка выпусков'
     UsbCatalogIndex = 'Прошивки из GitHub'
+    ExternalDownload = 'Загрузка файла из GitHub'
     LibrarySync = 'Загрузка офлайн-набора'
     LibraryCheck = 'Проверка сохранённого файла'
     Update = 'Обновление прошивки'
@@ -1692,15 +1693,34 @@ function Show-LibraryIndex($data) {
 }
 
 function Show-UsbCatalog($data,[switch]$TestLayout) {
-    $project = if ($data.source -eq 'cm4ker/omcasm') {'OMCASM'} else {'MeshCore-RS'}
+    $project = switch ($data.source) {
+        'cm4ker/omcasm' {'OMCASM'}
+        'meshcore-dev/MeshCore' {'MeshCore · meshcore-dev (официальный)'}
+        'YaziAranea/MeshCore' {'MeshCore · YaziAranea'}
+        default {'MeshCore-RS'}
+    }
+    $external = [bool]$data.external
     $dialog = New-LibraryDialog "Прошивки из GitHub · $project" 690 478
     try {
-        $null = Add-Control Label 'Можно скачать без подключения платы. Выбор файла не запускает прошивку.' 18 53 652 23 $dialog
+        $note = if ($external) {'Только скачивание. Эти файлы не устанавливаются через MeshCore-RS OTA.'}
+            else {'Можно скачать без подключения платы. Выбор файла не запускает прошивку.'}
+        $null = Add-Control Label $note 18 53 652 23 $dialog
         $null = Add-Control Label 'Роль' 18 86 260 19 $dialog
         $null = Add-Control Label 'Модель' 300 86 370 19 $dialog
         $rolePanel = Add-Control Panel '' 18 108 270 35 $dialog
         $companion = Add-Control RadioButton 'Компаньон' 0 0 128 33 $rolePanel
         $repeater = Add-Control RadioButton 'Репитер' 133 0 130 33 $rolePanel
+        $room = Add-Control RadioButton 'Сервер' 180 0 84 33 $rolePanel
+        $room.Visible = $external -and $data.source -eq 'meshcore-dev/MeshCore'
+        if ($room.Visible) {
+            $companion.Width = 105
+            $repeater.Left = 109
+            $repeater.Width = 68
+        }
+        if ($data.source -eq 'YaziAranea/MeshCore') {
+            $companion.Text = 'SmartUI'
+            $repeater.Visible = $false
+        }
         $model = Add-Control ComboBox '' 300 109 370 31 $dialog
         $model.DropDownStyle = 'DropDownList'
         $modelIds = @(0) + @($data.boards.PSObject.Properties | Sort-Object Value | ForEach-Object { [int]$_.Name })
@@ -1709,7 +1729,7 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
         $channelPanel = Add-Control Panel '' 18 152 310 33 $dialog
         $released = Add-Control RadioButton 'Релизные' 0 0 140 32 $channelPanel
         $testing = Add-Control RadioButton 'Тестовые' 148 0 140 32 $channelPanel
-        foreach ($choice in @($companion,$repeater,$released,$testing)) {
+        foreach ($choice in @($companion,$repeater,$room,$released,$testing)) {
             $choice.Appearance = 'Button'
             $choice.TextAlign = 'MiddleCenter'
             $choice.FlatStyle = 'Flat'
@@ -1721,7 +1741,7 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
         }
         $model.SelectedIndex = 0
         $companion.Checked = $released.Checked = $true
-        $device = if (!$TestLayout -and $state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
+        $device = if (!$TestLayout -and !$external -and $state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
         if ($device) {
             $id = [int]$device.board
             if ($device.text_only) {
@@ -1749,21 +1769,23 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
         $values = @{Rows=@()}
         $refresh = {
             $needed = $modelIds[$model.SelectedIndex]
-            $roleId = if ($repeater.Checked) { 1 } else { 2 }
+            $roleId = if ($room.Checked) { 3 } elseif ($repeater.Checked) { 1 } else { 2 }
+            $formats = if ($external) { @('.bin','.uf2','.zip') } else { @('.mcfw','.uf2') }
             $values.Rows = @(foreach ($v in $data.versions) {
                 if ([bool]$v.prerelease -ne $testing.Checked) { continue }
-                $v.assets | Where-Object { $_.role -eq $roleId -and $_.format -in @('.mcfw','.uf2') -and (!$needed -or $_.board -eq $needed) }
+                $v.assets | Where-Object { $_.role -eq $roleId -and $_.format -in $formats -and (!$needed -or $_.board -eq $needed) }
             })
             $list.Items.Clear()
             foreach ($asset in $values.Rows) { [void]$list.Items.Add("$($asset.tag)  ·  $($asset.name)") }
             if ($list.Items.Count) { $list.SelectedIndex = 0 }
             $download.Enabled = $list.SelectedIndex -ge 0
-            $summary.Text = if ($values.Rows.Count) { "Файлов: $($values.Rows.Count). Полные образы. Дельты подбираются для подключённой платы." }
+            $summary.Text = if ($values.Rows.Count -and $external) { "Файлов: $($values.Rows.Count). Сохранение в системные «Загрузки»." }
+                            elseif ($values.Rows.Count) { "Файлов: $($values.Rows.Count). Полные образы. Дельты подбираются для подключённой платы." }
                             elseif ($testing.Checked) { 'Нет тестовых файлов для выбранных фильтров.' }
                             else { 'Нет релизных файлов. Можно посмотреть вкладку «Тестовые».' }
         }
         $model.Add_SelectedIndexChanged($refresh)
-        foreach ($radio in @($companion,$repeater,$released,$testing)) { $radio.Add_CheckedChanged($refresh) }
+        foreach ($radio in @($companion,$repeater,$room,$released,$testing)) { $radio.Add_CheckedChanged($refresh) }
         $list.Add_SelectedIndexChanged({ $download.Enabled = $list.SelectedIndex -ge 0 })
         $list.Add_DoubleClick({ if ($download.Enabled) { $download.PerformClick() } })
         & $refresh
@@ -1785,7 +1807,7 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
     } finally { $dialog.Dispose() }
 }
 
-function Select-FirmwareSource {
+function Select-FirmwareSource([switch]$IncludeExternal) {
     $dialog = New-Object Windows.Forms.Form
     try {
         $dialog.Text = 'Источник прошивок'
@@ -1795,7 +1817,7 @@ function Select-FirmwareSource {
         $dialog.AutoScaleDimensions = [Drawing.SizeF]::new(96, 96)
         $dialog.AutoScaleMode = 'Dpi'
         $dialog.BackColor = $palette.Surface
-        $dialog.ClientSize = [Drawing.Size]::new(390,125)
+        $dialog.ClientSize = [Drawing.Size]::new(390,$(if ($IncludeExternal) {229} else {125}))
         $dialog.FormBorderStyle = 'FixedDialog'
         $dialog.MinimizeBox = $false
         $dialog.MaximizeBox = $false
@@ -1803,7 +1825,15 @@ function Select-FirmwareSource {
         $choice.DialogResult = 'Yes'
         $choice = Add-Control Button 'OMCASM' 16 68 358 38 $dialog
         $choice.DialogResult = 'No'
+        if ($IncludeExternal) {
+            $choice = Add-Control Button 'MeshCore · YaziAranea' 16 121 358 38 $dialog
+            $choice.DialogResult = 'Retry'
+            $choice = Add-Control Button 'MeshCore · meshcore-dev (официальный)' 16 174 358 38 $dialog
+            $choice.DialogResult = 'Ignore'
+        }
         $result = $dialog.ShowDialog($form)
+        if ($result -eq 'Retry' -and $IncludeExternal) { return 'YaziAranea/MeshCore' }
+        if ($result -eq 'Ignore' -and $IncludeExternal) { return 'meshcore-dev/MeshCore' }
         if ($result -eq 'Yes') { return 'cm4ker/meshcore-rs' }
         if ($result -eq 'No') { return 'cm4ker/omcasm' }
     } finally { $dialog.Dispose() }
@@ -1993,12 +2023,12 @@ function Start-Ota([string]$mode) {
     }
     if ($mode -eq 'Info' -and $drive) { Select-Uf2Disk; return }
     if ($mode -eq 'Catalog') {
-        $catalogSource = Select-FirmwareSource
+        $catalogSource = Select-FirmwareSource -IncludeExternal:($transport -eq 0 -and !$drive)
         if (!$catalogSource) { return }
         if ($transport -eq 3 -or $drive) { Start-Catalog @() $catalogSource; return }
         if ($transport -eq 0) {
             $state.LibrarySource = $catalogSource
-            Start-Library 'UsbCatalogIndex' @('index')
+            Start-Library 'UsbCatalogIndex' @('github-catalog')
             return
         }
     }
@@ -2286,8 +2316,18 @@ function Finish-Engine([int]$exitCode) {
                 Start-Catalog @('--port',(Get-Target)) $data.source
             } elseif ($selection.Asset -and $selection.Asset.source -ceq $data.source) {
                 $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $selection.Asset -Depth 6 -Compress)))
-                Start-Engine 'Download' 'ota_app.py' @('--download-release',$encoded,'--download-dir',(Get-DownloadDirectory))
+                if ($data.external) {
+                    $state.LibrarySource = $data.source
+                    Start-Library 'ExternalDownload' @('download-external',$encoded)
+                } else {
+                    Start-Engine 'Download' 'ota_app.py' @('--download-release',$encoded,'--download-dir',(Get-DownloadDirectory))
+                }
             }
+        }
+        'ExternalDownload' {
+            $data = ConvertFrom-Json $state.Text
+            $status.Text = 'Файл сохранён в «Загрузки».'
+            $log.AppendText($data.path + $newline)
         }
         'LibraryIndex' {
             $status.Text = 'Список выпусков загружен.'
@@ -2447,7 +2487,7 @@ function Receive-EngineOutput {
         Finish-Engine $exitCode
         if ($mode -eq 'DfuReset') { $result = $status.Text }
         if ($exitCode -eq 0 -and $transfer) {
-            $title = if ($mode -in @('Download','LibrarySync')) { 'Загрузка завершена' } else { 'Запись завершена' }
+            $title = if ($mode -in @('Download','ExternalDownload','LibrarySync')) { 'Загрузка завершена' } else { 'Запись завершена' }
             Set-OperationProgress $title 100
         }
     }

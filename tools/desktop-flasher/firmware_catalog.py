@@ -20,6 +20,9 @@ SOURCES = (MESHCORE_RS, OMCASM)
 API_ROOT = "https://api.github.com/repos/"
 API = API_ROOT + MESHCORE_RS + "/releases?per_page=20"
 SOURCE_LABELS = {MESHCORE_RS: "MeshCore-RS", OMCASM: "OMCASM"}
+EXTERNAL_SOURCES = {"YaziAranea/MeshCore": "MeshCore · YaziAranea",
+                    "meshcore-dev/MeshCore": "MeshCore · meshcore-dev (официальный)"}
+GITHUB_SOURCE_LABELS = {**SOURCE_LABELS, **EXTERNAL_SOURCES}
 RELEASE_TAG = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?")
 OMCASM_UF2_BOARDS = {4: "t-echo", 5: "promicro", 7: "t114", 9: "t096"}
 MAX_SIZE = 8 * 1024 * 1024
@@ -84,7 +87,9 @@ class HttpsRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url, *, progress=None, size=None):
+def fetch(url, *, progress=None, size=None, limit=MAX_SIZE):
+    if size is not None and not 0 < size <= limit:
+        raise ValueError("Недопустимый размер файла.")
     request = Request(url, headers={"User-Agent": "ota-app-desktop", "Accept": "application/vnd.github+json" if url.startswith(API_ROOT) else "application/octet-stream"})
     try:
         with build_opener(HttpsRedirect()).open(request, timeout=25) as response:
@@ -100,14 +105,14 @@ def fetch(url, *, progress=None, size=None):
                         progress(len(body), size)
                 body = bytes(body)
             else:
-                body = response.read(MAX_SIZE + 1)
+                body = response.read(limit + 1)
     except HTTPError as exc:
         if exc.code in (403, 429):
             raise ValueError("GitHub ограничил запросы. Попробуйте позже.") from exc
         raise ValueError(f"GitHub вернул ошибку HTTP {exc.code}.") from exc
     except URLError as exc:
         raise ValueError(f"Не удалось подключиться к GitHub: {exc.reason}") from exc
-    if len(body) > MAX_SIZE:
+    if len(body) > limit:
         raise ValueError("Файл превышает допустимый размер.")
     return body
 
