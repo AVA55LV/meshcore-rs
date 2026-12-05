@@ -43,6 +43,8 @@ public class MainActivity extends Activity {
     String checkedEndpoint;
     Ota.Device checkedDevice;
     private String autoCheckedEndpoint;
+    private List<String> usbProbeSnapshot=Collections.emptyList();
+    private final Map<String,String> usbModelLabels=new HashMap<>();
     private Uri pendingWirelessUpdate;
     private FirmwareLibrary.Entry pendingOfflineExport;
     private PendingVerification pendingVerification;
@@ -150,6 +152,7 @@ public class MainActivity extends Activity {
     private void selectMode(int requestedMode){
         if(busy||requestedMode==Math.min(activeMode,2)){syncModeTiles();return;}
         activeMode=requestedMode;
+        usbProbeSnapshot=Collections.emptyList();
         clearRepeaterCode();
         stopScan();
         handler.removeCallbacks(autoCheck);
@@ -190,7 +193,7 @@ public class MainActivity extends Activity {
             }
             if (changed != null && UsbManager.ACTION_USB_DEVICE_DETACHED.equals(event.getAction())
                 && Objects.equals(autoCheckedEndpoint, "usb:" + changed.getDeviceName())) autoCheckedEndpoint = null;
-            if(!busy&&mode()==0)refresh();
+            if(!busy&&mode()==0){usbProbeSnapshot=Collections.emptyList();usbModelLabels.clear();refresh();}
             else if(pending!=null&&!usb.getDeviceList().containsKey(pending.getDeviceName())){
                 pending=null;line("Устройство отключено.");failProgress();idle();
             }
@@ -436,22 +439,125 @@ public class MainActivity extends Activity {
         int m=mode();
         if(m==1){controls();return;}
         if(m>=2){showBle();return;}
-        int idx=devices.getSelectedItemPosition();String old=idx>=0&&idx<drivers.size()?drivers.get(idx).getDevice().getDeviceName():"";
+        UsbDevice previous=selectedUsbDevice();
+        String old=previous==null?"":previous.getDeviceName();
         drivers.clear();drivers.addAll(UsbSerialProber.getDefaultProber().findAllDrivers(usb));
         usbDiskPresent=false;
         for(UsbDevice device:usb.getDeviceList().values()){
             if(isUsbDisk(device)){usbDiskPresent=true;break;}
         }
         List<String> labels=new ArrayList<>();int current=0;
+        if(!drivers.isEmpty())labels.add("Выберите USB-устройство");
         for(int k=0;k<drivers.size();k++){UsbDevice dev=drivers.get(k).getDevice();String name=dev.getProductName();
+            if(dev.getVendorId()==0x303a&&dev.getProductId()==0x1001)name="USB JTAG/serial debug unit";
             String label=String.format(Locale.ROOT,"%s · %04X:%04X",name==null?"USB Serial":name,dev.getVendorId(),dev.getProductId());
+            String confirmed=usbModelLabels.get(dev.getDeviceName());
+            if(confirmed!=null)label=confirmed+" · "+label;
             labels.add(drivers.size()>1?label+"\n"+dev.getDeviceName():label);
-            if(old.equals(dev.getDeviceName()))current=k;
+            if(old.equals(dev.getDeviceName()))current=k+1;
         }
         if(labels.isEmpty())labels.add(usbDiskPresent?"USB-диск подключён":"USB-устройство не найдено");
         devices.setAdapter(choices(labels));devices.setSelection(current);
         controls();
+        discoverUsbNodes();
     }
+
+    private static boolean canProbeUsb(UsbDevice device){
+        int vid=device.getVendorId(),pid=device.getProductId();
+        return !isUsbDisk(device)&&(vid==0x303a&&pid==0x1001||vid==0x10c4&&pid==0xea60||
+            vid==0x1a86&&(pid==0x7523||pid==0x55d4)||vid==0x0403&&pid==0x6001||
+            vid==0x239a||vid==0x1915);
+    }
+
+    private List<String> usbNodesSnapshot(){
+        List<String> snapshot=new ArrayList<>();
+        for(UsbDevice device:usb.getDeviceList().values())
+            if(canProbeUsb(device))snapshot.add(device.getDeviceName()+":"+device.getDeviceId()+":"+usb.hasPermission(device));
+        Collections.sort(snapshot);
+        return snapshot;
+    }
+
+    private void discoverUsbNodes(){
+        if(busy||mode()!=0||usesUf2Drive()||selectedUsbDevice()!=null)return;
+        List<String> snapshot=usbNodesSnapshot();
+        if(snapshot.equals(usbProbeSnapshot))return;
+        usbProbeSnapshot=snapshot;
+        List<UsbDevice> candidates=new ArrayList<>();
+        for(UsbSerialDriver driver:drivers){
+            UsbDevice device=driver.getDevice();
+            if(!canProbeUsb(device))continue;
+            // Do not open a series of system prompts or select a board while
+            // another supported board is still waiting for USB permission.
+            if(!usb.hasPermission(device))return;
+            candidates.add(device);
+        }
+        if(candidates.isEmpty())return;
+        busy=true;controls();status.setText("Поиск USB-нод…");
+        new Thread(()->{
+            java.util.concurrent.ExecutorService pool=java.util.concurrent.Executors.newFixedThreadPool(Math.min(4,candidates.size()));
+            Map<UsbDevice,Ota.Device> found=new LinkedHashMap<>();
+            try{
+                List<java.util.concurrent.Callable<Ota.Device>> tasks=new ArrayList<>();
+                for(UsbDevice node:candidates)tasks.add(()->probeUsbNode(node));
+                List<java.util.concurrent.Future<Ota.Device>> answers=pool.invokeAll(tasks,3300,java.util.concurrent.TimeUnit.MILLISECONDS);
+                for(int i=0;i<answers.size();i++){
+                    try{
+                        Ota.Device device=answers.get(i).get();
+                        if(device!=null)found.put(candidates.get(i),device);
+                    }catch(java.util.concurrent.ExecutionException|java.util.concurrent.CancellationException ignored){}
+                }
+            }catch(InterruptedException stopped){Thread.currentThread().interrupt();}
+            finally{pool.shutdownNow();}
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                busy=false;
+                if(mode()!=0||usesUf2Drive()||!snapshot.equals(usbNodesSnapshot())){refresh();return;}
+                usbModelLabels.clear();
+                for(Map.Entry<UsbDevice,Ota.Device> answer:found.entrySet())
+                    usbModelLabels.put(answer.getKey().getDeviceName(),answer.getValue().model);
+                if(!found.isEmpty())refresh();
+                if(found.size()==1&&selectedUsbDevice()==null){
+                    Map.Entry<UsbDevice,Ota.Device> result=found.entrySet().iterator().next();
+                    for(int i=0;i<drivers.size();i++)if(drivers.get(i).getDevice().equals(result.getKey())){
+                        checkedEndpoint=autoCheckedEndpoint="usb:"+result.getKey().getDeviceName();
+                        checkedDevice=result.getValue();
+                        devices.setSelection(i+1);
+                        break;
+                    }
+                    status.setText("USB-нода выбрана автоматически.");
+                }else if(found.size()>1)status.setText("Найдено USB-нод: "+found.size()+". Выберите устройство.");
+                else status.setText("Нода не ответила. Выберите USB-устройство вручную.");
+                controls();
+            });
+        },"USB-discovery").start();
+    }
+
+    private Ota.Device probeUsbNode(UsbDevice target){
+        UsbSerialDriver driver=UsbSerialProber.getDefaultProber().probeDevice(target);
+        if(driver==null||driver.getPorts().isEmpty())return null;
+        UsbDeviceConnection connection=null;
+        try{
+            connection=usb.openDevice(target);
+            if(connection==null)return null;
+            try(UsbSerialPort port=driver.getPorts().get(0)){
+                port.open(connection);
+                port.setParameters(115200,8,UsbSerialPort.STOPBITS_1,UsbSerialPort.PARITY_NONE);
+                port.setRTS(false);port.setDTR(target.getVendorId()!=0x10c4);
+                Thread.sleep(200);
+                Ota session=new Ota(new EspInstall.Wire(){
+                    public void dtr(boolean on)throws IOException{port.setDTR(on);}
+                    public void rts(boolean on)throws IOException{port.setRTS(on);}
+                    public void write(byte[] data)throws IOException{port.write(data,800);}
+                    public int read(byte[] data,int timeout)throws IOException{return port.read(data,timeout);}
+                },message->{});
+                Ota.Device device=session.info(System.nanoTime()+2300000000L);
+                return !device.model.isEmpty()&&!device.version.isEmpty()&&(device.role==1||device.role==2)?device:null;
+            }
+        }catch(InterruptedException e){Thread.currentThread().interrupt();return null;}
+        catch(IOException|RuntimeException e){return null;}
+        finally{if(connection!=null)connection.close();}
+    }
+
     void controls(){
         int m=mode();
         boolean web=isWifiWeb();
@@ -539,7 +645,7 @@ public class MainActivity extends Activity {
     }
 
     UsbDevice selectedUsbDevice(){
-        int position=devices.getSelectedItemPosition();
+        int position=devices.getSelectedItemPosition()-1;
         return mode()==0&&position>=0&&position<drivers.size()?drivers.get(position).getDevice():null;
     }
 
