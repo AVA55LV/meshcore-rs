@@ -74,6 +74,47 @@ class TkParityTest(unittest.TestCase):
         self.assertNotIn("Все платы", values)
         self.assertNotIn("Обе роли", values)
 
+    def test_offline_picker_opens_selected_source_folder(self):
+        from threading import Event
+        opened = Event()
+        source = app.firmware_catalog.OMCASM
+        self.ui.show_library(dict(source=source, total=0, files=[], device=""))
+        dialog = self.root.grab_current()
+        widgets = dialog.winfo_children()[:]
+        buttons = []
+        while widgets:
+            child = widgets.pop()
+            widgets.extend(child.winfo_children())
+            if isinstance(child, app.ttk.Button) and child.cget("text") == "Открыть папку":
+                buttons.append(child)
+        self.assertEqual(len(buttons), 1)
+        with patch.object(app.firmware_library, "open_folder", side_effect=lambda repo: opened.set()) as folder:
+            buttons[0].invoke()
+            self.assertTrue(opened.wait(2))
+            folder.assert_called_once_with(source)
+
+    def test_wifi_role_switch_uses_read_only_web_check(self):
+        self.ui.pick_mode(app.TCP)
+        self.root.update()
+        self.assertTrue(self.ui.wifi_modes.winfo_manager())
+        self.assertEqual(self.ui.info.cget("text"),"Проверить устройство")
+        self.ui.wifi_mode_buttons[1].invoke()
+        self.assertEqual(self.ui.info.cget("text"),"Проверить веб-страницу")
+        self.assertIn(".mcfw",self.ui.formats.get())
+        self.assertTrue(self.ui.web_form.winfo_manager())
+        self.assertEqual(self.ui.web_board.get(),"")
+        self.assertEqual(self.ui.web_code_entry.cget("show"),"*")
+        self.assertEqual(str(self.ui.github.cget("state")),"normal")
+        self.assertNotIn(".mcfd",self.ui.formats.get())
+        url="http://192.168.1.37/update"
+        self.ui.address.set(url)
+        with patch.object(self.ui,"launch") as launch:
+            self.ui.info.invoke()
+        launch.assert_called_once_with("wifi-web-check", app.TCP, url, "")
+        self.ui.wifi_mode_buttons[0].invoke()
+        self.assertEqual(self.ui.info.cget("text"),"Проверить устройство")
+        self.assertIn(".mcfd",self.ui.formats.get())
+
     def test_unconfirmed_write_keeps_file_and_does_not_retry(self):
         self.ui.file.set("board.mcfd")
         self.ui.busy = True

@@ -96,6 +96,51 @@ class FirmwareLibraryTest(unittest.TestCase):
         self.assertEqual(records["total"], 1)
         self.assertEqual(records["files"][0]["tag"], "r194")
 
+    def test_old_firmware_is_copied_and_the_original_is_preserved(self):
+        old = self.root / "old"
+        new = self.root / "downloads" / "ota-app" / "Firmware"
+        with patch.object(library, "fetch", return_value=json.dumps(self.data).encode()):
+            library.index(old)
+        with patch("firmware_catalog.fetch", side_effect=self.fetch):
+            library.sync(TAG, 0, 0, old)
+        with patch("firmware_catalog.fetch", side_effect=AssertionError("not offline")):
+            saved = library.saved({}, new, legacy=old)
+            self.assertEqual(len(saved["files"]), 2)
+            for record in saved["files"]:
+                selected = library.verify(record["path"], record["digest"], new, legacy=old, source=record["source"])
+                expected = new / "library" / ("release-" + TAG) / record["name"]
+                self.assertEqual(selected, expected)
+                self.assertEqual((old / selected.relative_to(new)).read_bytes(), self.images[record["name"]])
+            self.assertEqual(library.saved({}, new, legacy=old), saved)
+
+    def test_collision_preserves_downloads_and_keeps_old_file_selectable(self):
+        old = self.root / "old"
+        new = self.root / "new"
+        item = library.build_index(self.data)[0]["assets"][0]
+        with patch("firmware_catalog.fetch", side_effect=self.fetch):
+            original, _ = library.store(item, old)
+            slot = Path(new / original.relative_to(old))
+            slot.parent.mkdir(parents=True)
+            slot.write_bytes(b"keep existing")
+            result, = library.saved({}, new, legacy=old)["files"]
+            self.assertEqual(library.verify(result["path"], result["digest"], new, legacy=old), original)
+            with self.assertRaisesRegex(ValueError, "отличается"):
+                library.store(item, new)
+        self.assertEqual(slot.read_bytes(), b"keep existing")
+
+    def test_configured_linux_downloads_and_exact_source_open(self):
+        config = self.root / "xdg"
+        config.mkdir()
+        (config / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Загрузки"\n')
+        with patch.object(library.Path, "home", return_value=self.root), patch.object(library.sys, "platform", "linux"), (
+            patch.dict(library.os.environ, {"XDG_CONFIG_HOME": str(config)})
+        ), patch.object(library.subprocess, "run", side_effect=[OSError(), OSError(), None]) as run:
+            self.assertEqual(library.downloads_dir(), self.root / "Загрузки")
+            opened = library.open_folder(library.OMCASM)
+        self.assertEqual(opened, self.root / "Загрузки" / "ota-app" / "Firmware" / "library-omcasm")
+        self.assertTrue(opened.is_dir())
+        self.assertEqual(run.call_args.args[0], ["xdg-open", str(opened)])
+
     def test_bundle_excludes_other_assets_and_can_select_one_model_and_role(self):
         unsafe = self.data[0]["assets"] + [
             asset("hashes.txt", b"text"), asset("heltec-v4-repeater.uf2", bytes(512)),

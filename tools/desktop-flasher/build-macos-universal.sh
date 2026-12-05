@@ -53,6 +53,7 @@ for distribution in importlib.metadata.distributions():
                 path.write_bytes(fat.read_bytes())
 PY
 
+python -m unittest discover -q
 export OTA_ONEDIR=1
 export OTA_MAC_TARGET_ARCH=universal2
 python -m PyInstaller --clean --noconfirm MeshCore.spec

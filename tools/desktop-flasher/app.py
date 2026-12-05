@@ -9,7 +9,7 @@ import threading
 import time
 import tkinter as tk
 from argparse import Namespace
-from tkinter import filedialog, font, messagebox, simpledialog, ttk
+from tkinter import filedialog, font, messagebox, ttk
 
 from serial.tools import list_ports
 
@@ -30,6 +30,9 @@ async def scan_bluetooth(*args, **kwargs):
 USB = "USB"
 BLE = "Bluetooth"
 TCP = "Wi-Fi / TCP"
+WIFI_COMPANION = "companion"
+WIFI_REPEATER = "repeater"
+WEB_BOARDS = {label: board for board, label in firmware_catalog.WEB_REPEATER_BOARDS.items()}
 DFU = "Загрузчик nRF52 (UF2)"
 BOARD_NAMES = {"Heltec T096": "heltec-t096", "Heltec T114": "heltec-t114",
                "Pro Micro (FakeTec)": "promicro", "LilyGO T-Echo": "t-echo"}
@@ -56,8 +59,11 @@ HELP = {
          "fw ble. Нажмите «Найти Bluetooth-устройства» и выберите плату. Подтвердите сопряжение в системе.\n\n"
          "Нажмите «Проверить устройство». Выберите файл для своей модели и роли или нажмите «Из GitHub». "
          "Файл .bin подходит, когда плата принимает полный неподписанный образ. Для .uf2 переведите плату в BLE OTA и выберите загрузчик nRF52 в том же списке.",
-    TCP: "Подключите компьютер и плату к одной сети. Введите адрес платы с портом, например 192.168.1.50:5000.\n\n"
-         "Нажмите «Проверить устройство». Выберите подписанный .mcfw или .mcfd для своей платы либо воспользуйтесь каталогом GitHub.",
+    TCP: "Компаньон (TCP): в одной локальной сети введите адрес устройства и порт (по умолчанию 5000). "
+         "Нажмите «Проверить устройство» и выберите совместимый подписанный .mcfw или .mcfd.\n\n"
+         "Репитер (веб): выполните fw wifi, вставьте локальную ссылку без кода и вручную укажите модель. "
+         "«Проверить веб-страницу» проверяет доступность, но не модель и не сборку. "
+         "Прикрепите полный подписанный .mcfw для выбранной модели репитера и введите свежий код.",
     DFU: "Откройте BLE OTA на плате и нажмите «Найти Bluetooth-устройства». Выберите загрузчик nRF52 и проверьте модель. "
          "Если она не распознана, укажите её вручную.\n\n"
          "Выберите файл .uf2 для этой платы или укажите роль и нажмите «Из GitHub». Сверьте модель и имя файла перед запуском. "
@@ -195,7 +201,7 @@ class LogStream(io.TextIOBase):
 class Flasher:
     def __init__(self, root):
         self.root = root
-        root.title("ota-app 1.4.0 · MeshCore")
+        root.title("ota-app 1.4.1 · MeshCore")
         self.events = queue.Queue()
         self.busy = False
         self.labels = {}
@@ -268,13 +274,24 @@ class Flasher:
         self.hint = tk.StringVar()
         self.hint_label = ttk.Label(connection, textvariable=self.hint, style="Surface.TLabel", justify="left")
         self.hint_label.grid(row=2, column=0, sticky="ew", pady=(0, px(10)))
+        self.wifi_choice = ""
+        self.wifi_var = tk.StringVar(value=WIFI_COMPANION)
+        self.wifi_modes = ttk.Frame(connection, style="Surface.TFrame")
+        self.wifi_modes.grid(row=3, column=0, sticky="ew", pady=(0, px(8)))
+        self.wifi_mode_buttons = []
+        for i, (role, title) in enumerate(((WIFI_COMPANION, "Компаньон (TCP)"), (WIFI_REPEATER, "Репитер (веб)"))):
+            choice = ttk.Radiobutton(self.wifi_modes, text=title, variable=self.wifi_var, value=role,
+                                     command=lambda role=role: self.pick_wifi_role(role))
+            choice.grid(row=0, column=i, sticky="w", padx=(0, px(6)))
+            self.wifi_mode_buttons.append(choice)
+        self.wifi_modes.grid_remove()
         self.target_label = ttk.Label(connection, style="FieldTitle.TLabel")
-        self.target_label.grid(row=3, column=0, sticky="w", pady=(0, px(4)))
+        self.target_label.grid(row=4, column=0, sticky="w", pady=(0, px(4)))
         self.address_text = tk.StringVar()
         self.address = ttk.Combobox(connection, textvariable=self.address_text, width=1, style="Mesh.TCombobox")
-        self.address.grid(row=4, column=0, sticky="ew")
+        self.address.grid(row=5, column=0, sticky="ew")
         self.nrf = ttk.Frame(connection, style="Surface.TFrame")
-        self.nrf.grid(row=5, column=0, sticky="ew", pady=(px(10), 0))
+        self.nrf.grid(row=6, column=0, sticky="ew", pady=(px(10), 0))
         self.nrf.columnconfigure(0, weight=3)
         self.nrf.columnconfigure(1, weight=2)
         ttk.Label(self.nrf, text="Модель платы", style="FieldTitle.TLabel").grid(row=0, column=0, sticky="w")
@@ -286,11 +303,11 @@ class Flasher:
         self.role.grid(row=1, column=1, sticky="ew", pady=(px(4), 0))
         self.details = tk.StringVar()
         self.details_label = ttk.Label(connection, textvariable=self.details, style="Summary.TLabel", justify="left")
-        self.details_label.grid(row=6, column=0, sticky="ew", pady=(px(10), 0))
+        self.details_label.grid(row=7, column=0, sticky="ew", pady=(px(10), 0))
         self.scan = ttk.Button(connection, text="Найти устройства", style="Secondary.TButton", command=lambda: self.start("scan"))
-        self.scan.grid(row=7, column=0, sticky="ew", pady=(px(12), px(2)))
+        self.scan.grid(row=8, column=0, sticky="ew", pady=(px(12), px(2)))
         actions = ttk.Frame(connection, style="Surface.TFrame")
-        actions.grid(row=8, column=0, sticky="ew", pady=(px(3), 0))
+        actions.grid(row=9, column=0, sticky="ew", pady=(px(3), 0))
         actions.columnconfigure(0, weight=1)
         actions.columnconfigure(1, weight=2)
         ttk.Button(actions, text="ИНСТРУКЦИЯ", style="Link.TButton", command=self.help).grid(row=0, column=0, sticky="ew")
@@ -301,7 +318,7 @@ class Flasher:
         self.restart_loader.grid(row=0, column=1, sticky="ew")
         self.restart_loader.grid_remove()
         self.disk_button = ttk.Button(connection, text="Диск UF2…", style="Link.TButton", command=self.pick_disk)
-        self.disk_button.grid(row=9, column=0, sticky="ew")
+        self.disk_button.grid(row=10, column=0, sticky="ew")
 
         firmware = self.firmware
         ttk.Label(firmware, text="Прошивка", style="Section.TLabel").grid(row=0, column=0, sticky="w")
@@ -328,6 +345,21 @@ class Flasher:
         self.file_hint = ttk.Label(firmware, style="Surface.TLabel", foreground="#B3261E", justify="left")
         self.file_hint.grid(row=4, column=0, sticky="ew", pady=(0, px(6)))
         self.file_hint.grid_remove()
+        self.web_form = ttk.Frame(firmware, style="Surface.TFrame")
+        self.web_form.grid(row=5, column=0, sticky="ew", pady=(0, px(8)))
+        self.web_form.columnconfigure(0, weight=1)
+        ttk.Label(self.web_form, text="Модель репитера (вручную)", style="FieldTitle.TLabel").grid(sticky="w")
+        self.web_board = ttk.Combobox(self.web_form, values=tuple(WEB_BOARDS), state="readonly", width=1, style="Mesh.TCombobox")
+        self.web_board.grid(sticky="ew", pady=(px(4), px(7)))
+        self.web_board.bind("<<ComboboxSelected>>", self.web_board_changed)
+        ttk.Label(self.web_form, text="Свежий шестизначный код", style="FieldTitle.TLabel").grid(sticky="w")
+        self.web_code = tk.StringVar()
+        self.web_code_entry = ttk.Entry(self.web_form, textvariable=self.web_code, show="*", width=1,
+                                        validate="key", validatecommand=(root.register(self.web_code_edit), "%P"),
+                                        style="Mesh.TEntry")
+        self.web_code_entry.grid(sticky="ew", pady=(px(4), 0))
+        self.web_form.grid_remove()
+        self.web_url_seen = None
         self.buttons = {}
         for row, (name, label, action) in enumerate((
                 ("update", "Обновить прошивку", lambda: self.start("update")),
@@ -335,7 +367,7 @@ class Flasher:
                 ("export", "Сохранить DFU ZIP", lambda: self.start("export")))):
             button = ttk.Button(firmware, text=label, style="Primary.TButton" if name == "update" else "Link.TButton",
                                 command=action)
-            button.grid(row=row + 5, column=0, sticky="ew", pady=(px(3), 0))
+            button.grid(row=row + 6, column=0, sticky="ew", pady=(px(3), 0))
             self.buttons[name] = button
 
         self.status = tk.StringVar(value="Готово к работе")
@@ -387,7 +419,7 @@ class Flasher:
 
         self.address.bind("<<ComboboxSelected>>", self.target_changed)
         self.address.bind("<Return>", self.target_changed)
-        self.address_text.trace_add("write", lambda *_: self.controls())
+        self.address_text.trace_add("write", self.address_changed)
         self.file.trace_add("write", self.file_changed)
         self.changed()
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -701,11 +733,44 @@ class Flasher:
         elif self.method.get() == DFU and selected and record["address"] == current:
             self.target_changed()
 
+    @staticmethod
+    def web_code_edit(text):
+        return bool(re.fullmatch(r"[0-9]{0,6}", text))
+
+    def web_board_id(self):
+        return WEB_BOARDS.get(self.web_board.get(), 0)
+
+    def web_board_changed(self, *_):
+        self.file.set("")
+        self.controls()
+
+    def address_changed(self, *_):
+        url = wifi_ota_page.validated(self.address.get()) if self.is_wifi_web() else None
+        if self.web_url_seen and url != self.web_url_seen:
+            self.web_code.set("")
+        self.web_url_seen = url
+        self.controls()
+
+    def pick_wifi_role(self, role):
+        if self.busy or self.method.get() != TCP:
+            return
+        before = self.is_wifi_web()
+        self.wifi_choice = role
+        self.checked = self.auto_checked = None
+        self.pending_update = self.pending_catalog = self.pending_library = None
+        if before != self.is_wifi_web():
+            self.file.set("")
+            self.web_code.set("")
+        self.controls()
+
     def is_wifi_web(self):
-        return self.method.get() == TCP and wifi_ota_page.looks_like_web(self.address.get())
+        if self.method.get() != TCP:
+            return False
+        choice = getattr(self, "wifi_choice", "")
+        return choice == WIFI_REPEATER or not choice and wifi_ota_page.looks_like_web(self.address.get())
 
     def queue_device_check(self):
-        if self.is_wifi_web():
+        if self.is_wifi_web() or (self.method.get() == TCP and wifi_ota_page.looks_like_web(self.address.get())):
             return
         transport, target = self.method.get(), self.target()
         key = transport, target
@@ -716,7 +781,8 @@ class Flasher:
             return
 
         def check():
-            if not self.busy and not self.disk and key == (self.method.get(), self.target()) and key != self.auto_checked:
+            if (not self.busy and not self.disk and not self.is_wifi_web()
+                    and key == (self.method.get(), self.target()) and key != self.auto_checked):
                 if transport == BLE and self.bt_scan_active:
                     # Some Bluetooth backends cannot connect while scanning. Resume after the read.
                     self.bt_resume = True
@@ -750,7 +816,9 @@ class Flasher:
         return None
 
     def update_summary(self, *_):
-        if self.disk:
+        if self.is_wifi_web():
+            self.details.set("")
+        elif self.disk:
             info = self.disk[1]
             self.details.set(" · ".join(info[k] for k in ("model", "version", "softdevice") if info.get(k)))
         elif self.selected_device() is not None:
@@ -791,9 +859,25 @@ class Flasher:
         self.update_summary()
         is_uf2 = pathlib.Path(self.file.get()).suffix.lower() == ".uf2"
         nrf = transport == DFU or self.disk is not None
-        self.hint.set(HINTS[transport])
-        self.target_label.configure(text="Загрузчик" if transport == DFU else "Адрес платы" if transport == TCP else "Устройство")
-        self.formats.set("Файл прошивки  " + ", ".join(file_formats(transport, self.disk is not None)))
+        web = self.is_wifi_web()
+        if transport == TCP:
+            self.wifi_modes.grid()
+            self.wifi_var.set(WIFI_REPEATER if web else WIFI_COMPANION)
+            for button in self.wifi_mode_buttons:
+                button.configure(state="disabled" if self.busy else "normal")
+        else:
+            self.wifi_modes.grid_remove()
+        if web:
+            self.web_form.grid()
+            self.web_board.configure(state="disabled" if self.busy else "readonly")
+            self.web_code_entry.configure(state="disabled" if self.busy else "normal")
+        else:
+            self.web_form.grid_remove()
+        self.hint.set("Репитер: вставьте ссылку из fw wifi. Модель платы подтверждайте вручную."
+                      if web else "Компаньон с сервисом TCP: введите IP, порт по умолчанию 5000."
+                      if transport == TCP else HINTS[transport])
+        self.target_label.configure(text="Ссылка http://…/update" if web else "Загрузчик" if transport == DFU else "Адрес платы" if transport == TCP else "Устройство")
+        self.formats.set("Файл прошивки  " + ", ".join((".mcfw",) if web else file_formats(transport, self.disk is not None)))
         selected_mode = BLE if transport == DFU else transport
         for mode, button in self.mode_buttons.items():
             button.configure(style="Primary.TButton" if selected_mode == mode else "Secondary.TButton",
@@ -805,10 +889,10 @@ class Flasher:
             self.scan.grid_remove()
         else:
             self.scan.grid()
-        web = self.is_wifi_web()
-        self.info.configure(state="disabled" if self.busy or transport == DFU else "normal")
+        self.info.configure(state="disabled" if self.busy or transport == DFU else "normal",
+                            text="Проверить веб-страницу" if web else "Проверить устройство")
         loader = self.selected_dfu_loader()
-        if transport == DFU or web:
+        if transport == DFU:
             self.info.grid_remove()
         else:
             self.info.grid()
@@ -824,7 +908,7 @@ class Flasher:
         else:
             self.disk_button.grid_remove()
         self.browse.configure(state="disabled" if self.busy else "normal")
-        self.github.configure(state="disabled" if self.busy or web else "normal")
+        self.github.configure(state="disabled" if self.busy else "normal")
         self.offline.configure(state="disabled" if self.busy else "normal")
         self.clear.configure(state="disabled" if self.busy or not self.file.get() else "normal")
         if nrf:
@@ -912,33 +996,49 @@ class Flasher:
         if self.busy:
             return
         transport = self.method.get()
-        if transport == TCP and wifi_ota_page.looks_like_web(self.address.get()):
+        if Flasher.is_wifi_web(self):
             if op in ("info", "update"):
                 url = wifi_ota_page.validated(self.address.get())
                 if not url:
                     self.notice("Вставьте локальный адрес http://…/update из команды fw wifi, без кода.")
                     return
-                path = self.file.get() or self.choose()
-                if not path:
+                if op == "info":
+                    self.launch("wifi-web-check", TCP, url, "")
                     return
-                if pathlib.Path(path).suffix.lower() != ".mcfw":
-                    self.notice("Выберите полный подписанный .mcfw для Heltec V4 (репитер).")
+                board = self.web_board_id()
+                if not board:
+                    self.notice("Укажите модель репитера перед прошивкой.")
                     return
-                prompt = (f"{url}\nHeltec V4 · репитер · {pathlib.Path(path).name}\n\n"
-                          "Сверьте адрес с ответом именно своего репитера. Используйте доверенную локальную сеть. "
-                          "Все действия выполняются на свой страх и риск. Не отключайте питание.\n\n"
-                          "Чтобы подтвердить прошивку, введите свежий шестизначный код из fw wifi.")
-                code = simpledialog.askstring("Подтвердите прошивку репитера", prompt, parent=self.root, show="*")
-                if code is None:
+                path = self.file.get()
+                if not path or pathlib.Path(path).suffix.lower() != ".mcfw":
+                    self.notice("Прикрепите полный подписанный .mcfw из офлайна, GitHub или с диска.")
                     return
+                code = self.web_code.get()
                 if not wifi_ota_page.code_valid(code):
-                    self.notice("Нужен шестизначный код из fw wifi.")
+                    self.notice("Введите свежий шестизначный код из fw wifi.")
                     return
-                if (self.busy or self.method.get() != TCP or wifi_ota_page.validated(self.address.get()) != url
-                        or self.file.get() != path):
-                    self.notice("Устройство или файл изменились. Подтвердите прошивку заново.")
+                label = firmware_catalog.WEB_REPEATER_BOARDS[board]
+                prompt = (f"{url}\n{label} · репитер · {pathlib.Path(path).name}\n\n"
+                          "Модель выбрана вручную. Сверьте её и адрес с ответом именно своего репитера. "
+                          "Используйте доверенную локальную сеть. Все действия выполняются на свой страх и риск. "
+                          "Не отключайте питание.")
+                if not messagebox.askyesno("Подтвердите прошивку репитера", prompt, parent=self.root, default="no"):
                     return
-                self.launch("wifi-web", TCP, (url, code), path)
+                if (self.busy or not Flasher.is_wifi_web(self) or wifi_ota_page.validated(self.address.get()) != url
+                        or self.file.get() != path or self.web_board_id() != board or self.web_code.get() != code):
+                    self.notice("Адрес, модель, код или файл изменились. Подтвердите прошивку заново.")
+                    return
+                self.web_code.set("")
+                self.launch("wifi-web", TCP, (url, code, board), path)
+            elif op == "catalog":
+                board = self.web_board_id()
+                if not board:
+                    self.notice("Укажите модель репитера для поиска прошивки.")
+                    return
+                self.launch("catalog-web", TCP, board, catalog_source)
+            return
+        if transport == TCP and wifi_ota_page.looks_like_web(self.address.get()):
+            self.notice("Для ссылки /update переключитесь на «Репитер (веб)». Для компаньона нужен адрес TCP.")
             return
         path = self.file.get()
         if op == "scan" and transport == USB:
@@ -1066,7 +1166,7 @@ class Flasher:
             self.checked = None
         self.busy = True
         self.controls()
-        status = {"info": "Проверка устройства…", "dfu-reset": "Подключение для перезагрузки…"}
+        status = {"info": "Проверка устройства…", "wifi-web-check": "Проверка веб-страницы…", "dfu-reset": "Подключение для перезагрузки…"}
         self.status.set(status.get(op, "Выполняется операция…"))
         self.percent.set("")
         self.progress.configure(value=0)
@@ -1085,7 +1185,7 @@ class Flasher:
     def library_context(self):
         transport = self.method.get()
         if self.is_wifi_web():
-            return dict(formats=(".mcfw",), device=None, usb=False, board=1, role=1)
+            return dict(formats=(".mcfw",), device=None, usb=False, board=self.web_board_id(), role=1)
         device = self.selected_device()
         slug = BOARD_NAMES.get(self.board.get()) or self.nrf_detected_board()
         if self.disk or transport == DFU:
@@ -1095,6 +1195,9 @@ class Flasher:
 
     def open_library(self, source=None):
         if self.busy:
+            return
+        if self.is_wifi_web() and not self.web_board_id():
+            self.notice("Укажите модель репитера для выбора из офлайн-библиотеки.")
             return
         if source is not None:
             self.launch("library", self.method.get(), dict(self.library_context(), source=source), "")
@@ -1119,6 +1222,8 @@ class Flasher:
             with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
                 if op == "catalog-uf2":
                     self.events.put(("catalog", firmware_catalog.catalog(firmware_catalog.uf2_target(board, target), path)))
+                elif op == "catalog-web":
+                    self.events.put(("catalog", firmware_catalog.catalog(firmware_catalog.web_repeater_target(target), path)))
                 elif op == "download":
                     file, _ = firmware_library.store(target, progress=progress)
                     self.events.put(("file", str(file)))
@@ -1130,11 +1235,13 @@ class Flasher:
                     result = firmware_library.sync(*target, source=path["source"], progress=progress)
                     print(f"Скачано: {result['downloaded']}. Уже в библиотеке: {result['existing']}.")
                     self.events.put(("library", ("saved", firmware_library.saved(path))))
+                elif op == "wifi-web-check":
+                    print(wifi_ota_page.check(target))
                 elif op == "wifi-web":
-                    url, code = target
-                    print(wifi_ota_page.upload(url, code, path, progress))
+                    url, code, board = target
+                    print(wifi_ota_page.upload(url, code, path, progress, board=board))
                 elif op == "library-check":
-                    self.events.put(("file", str(firmware_library.verify(target["path"], target["digest"]))))
+                    self.events.put(("file", str(firmware_library.verify(target["path"], target["digest"], source=target["source"]))))
                 elif op == "export":
                     import nrf_flash
                     nrf_flash.export_dfu_zip(path, target)
@@ -1247,6 +1354,8 @@ class Flasher:
                 self.update_summary()
             elif kind == "catalog":
                 self.pending_catalog = value
+            elif kind == "folder-error":
+                messagebox.showwarning("Папка прошивок", value, parent=self.root)
             elif kind == "library":
                 self.pending_library = value
             elif kind == "file":
@@ -1276,7 +1385,9 @@ class Flasher:
                         self.ports()
                     self.file.set("")
                     self.update_summary()
-                if success and operation == "wifi-web":
+                if success and operation == "wifi-web-check":
+                    self.status.set(wifi_ota_page.AVAILABLE)
+                elif success and operation == "wifi-web":
                     self.status.set(wifi_ota_page.ACCEPTED)
                 elif success and operation == "dfu-reset":
                     self.status.set("Команда отправлена. Проверьте запуск платы и повторите поиск Bluetooth.")
@@ -1346,6 +1457,16 @@ class Flasher:
         only_delta = tk.BooleanVar()
         filter_button = ttk.Checkbutton(panel, text=f"Только дельты .mcfd ({len(deltas)})", variable=only_delta)
         filter_button.grid(row=2, column=0, sticky="w", pady=(0, px(6)))
+        def open_folder():
+            def work():
+                try:
+                    firmware_library.open_folder(data["source"])
+                except (OSError, ValueError) as exc:
+                    self.events.put(("folder-error", str(exc)))
+            threading.Thread(target=work, daemon=True).start()
+
+        ttk.Button(panel, text="Открыть папку", style="Secondary.TButton", command=open_folder).grid(
+            row=2, column=0, columnspan=2, sticky="e", pady=(0, px(6)))
         if not deltas:
             filter_button.state(["disabled"])
         rows = tk.Listbox(panel, height=10, width=24, activestyle="none", background=FIELD,
@@ -1419,6 +1540,10 @@ class Flasher:
         versions = data["versions"]
         boards = [(0, "Все платы")] + sorted(data["boards"].items(), key=lambda pair: pair[1])
         roles = [(0, "Обе роли"), (2, "Компаньон"), (1, "Репитер")]
+        if self.is_wifi_web():
+            web_board = self.web_board_id()
+            boards = [(web_board, firmware_catalog.WEB_REPEATER_BOARDS[web_board])]
+            roles = [(1, "Репитер")]
         selectors = []
         for label, values in (
             ("Выпуск", [v["tag"] + (" · предварительный" if v["prerelease"] else "") for v in versions]),

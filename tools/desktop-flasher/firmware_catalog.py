@@ -30,6 +30,18 @@ BUILD_NUMBER = re.compile(r"-r([0-9]{1,10})$")
 DELTA_BASE = re.compile(r"\.from-r([0-9]{1,10})\.mcfd$")
 
 
+# ESP repeater profiles using the shared MeshCore-RS /update service.
+WEB_REPEATER_BOARDS = {1:"Heltec V4", 2:"Heltec V3", 3:"Seeed XIAO ESP32-C6",
+                       6:"Heltec Wireless Paper", 8:"LilyGO T3-S3"}
+
+
+def web_repeater_target(board):
+    if board not in WEB_REPEATER_BOARDS:
+        raise ValueError("Выберите модель ESP-репитера с поддержкой веб-обновления.")
+    return dict(board=board, role=1, web_repeater=True,
+                summary=f"{WEB_REPEATER_BOARDS[board]} · Репитер · Модель выбрана вручную")
+
+
 def device_summary(model, version, capacity, running):
     size = int.from_bytes(running[:4], "little") if len(running) >= 12 else 0
     base_hash = running[4:12].hex() if len(running) >= 12 else ""
@@ -173,6 +185,9 @@ def parse(releases, device, source=MESHCORE_RS):
     board, role = device["board"], device["role"]
     if board not in BOARDS or role not in ROLES:
         raise ValueError("Плата не сообщила поддерживаемую модель или роль прошивки.")
+    web = device.get("web_repeater", False)
+    if web and (board not in WEB_REPEATER_BOARDS or role != 1):
+        raise ValueError("Неподдерживаемая модель веб-репитера.")
     assets = []
     newest = 0
     unknown_build = False
@@ -194,20 +209,23 @@ def parse(releases, device, source=MESHCORE_RS):
                 asset_url(asset)
             except ValueError:
                 continue
-            if not device.get("uf2"):
+            if web:
+                if extension != ".mcfw" or not asset["build"]:
+                    continue
+            elif not device.get("uf2"):
                 newest = max(newest, asset["build"])
                 unknown_build |= not asset["build"]
                 if extension == ".uf2" or extension == ".mcfd" and base != device["build"]:
                     continue
             elif extension != ".uf2":
                 continue
-            asset["issue"] = update_issue(device, asset)
+            asset["issue"] = "" if web else update_issue(device, asset)
             assets.append(asset)
     assets.sort(key=lambda asset: (-asset["build"], asset["format"] != ".mcfd"))
     compatible = [i for i, asset in enumerate(assets) if not asset["issue"]]
-    recommended = next((i for i in compatible if not assets[i]["prerelease"]), compatible[0] if compatible else None)
+    recommended = None if web else next((i for i in compatible if not assets[i]["prerelease"]), compatible[0] if compatible else None)
     return dict(device=device, assets=assets, recommended=recommended,
-                latest_installed=not device.get("uf2") and newest > 0
+                latest_installed=not web and not device.get("uf2") and newest > 0
                 and newest == device["build"] and not unknown_build)
 
 

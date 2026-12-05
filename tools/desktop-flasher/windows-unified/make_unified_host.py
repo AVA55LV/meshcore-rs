@@ -5,12 +5,12 @@ from zipfile import ZipFile, ZIP_DEFLATED
 fast,legacy,modernzip,legacyzip,out=map(Path,sys.argv[1:])
 out.mkdir(parents=True,exist_ok=True)
 # The pinned modern runtime is reused, but the app's Python sources must match
-# the newly packaged GUI. Rebuild only those two entries before hashing.
+# the newly packaged GUI. Rebuild the relevant CLI/library entries before hashing.
 modern_source = modernzip
 modernzip = out / 'modern-with-wifi.zip'
 desktop = fast.parent
 changes = {f'engine/{name}': (desktop/name).read_bytes()
-           for name in ('wifi_ota_page.py','firmware_library.py')}
+           for name in ('ota_app.py','wifi_ota_page.py','firmware_library.py','firmware_catalog.py')}
 with ZipFile(modern_source) as original, ZipFile(modernzip, 'w', compression=ZIP_DEFLATED) as updated:
     for member in original.infolist():
         if member.filename not in changes:
@@ -21,9 +21,7 @@ def require_replace(src,a,b,n=1):
     assert src.count(a)==n,(a,src.count(a))
     return src.replace(a,b)
 s=(fast/'PortableLauncher.cs').read_text(encoding="utf-8-sig")
-s=require_replace(s,'AssemblyVersion("1.4.1.0")','AssemblyVersion("1.4.2.0")')
-s=require_replace(s,'AssemblyFileVersion("1.4.1.0")','AssemblyFileVersion("1.4.2.0")')
-s=require_replace(s,'AssemblyInformationalVersion("1.4.1")','AssemblyInformationalVersion("1.4.2")')
+assert all(s.count(version)==1 for version in ('AssemblyVersion("1.4.1.0")', 'AssemblyFileVersion("1.4.1.0")', 'AssemblyInformationalVersion("1.4.1")'))
 s=require_replace(s,'        bool verify = Array.IndexOf(args, "--verify-package") >= 0;', '''        bool verify = Array.IndexOf(args, "--verify-package") >= 0;
         bool legacyCheck = Array.IndexOf(args, "--legacy-check") >= 0;''')
 s=require_replace(s,'''            WriteLog(log, "launcher " + Environment.Version + " " + Environment.OSVersion.Version);
@@ -64,8 +62,8 @@ s=s[:start]+s[end:]
 s=require_replace(s,'            File.WriteAllText(Path.Combine(staging, ".ready"), BundleSha);','''            TestEmbeddedPython(staging);
             File.WriteAllText(Path.Combine(staging, ".ready"), BundleSha);''')
 (out/'CachedEngine.cs').write_text(s,encoding="utf-8")
-m=(fast/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app 1.4.1 · MeshCore','ota-app 1.4.2 · MeshCore')
-l=(legacy/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app · MeshCore Legacy (Windows 7 / 8.x)','ota-app 1.4.2 · MeshCore (режим совместимости)').replace('Legacy: USB и Wi-Fi, без Bluetooth LE','Режим совместимости: USB и Wi-Fi, без Bluetooth LE')
+m=(fast/'MeshCore.ps1').read_text(encoding='utf-8-sig')
+l=(legacy/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app 1.4.1 · MeshCore Legacy (Windows 7 / 8.x)','ota-app 1.4.1 · MeshCore (режим совместимости)').replace('Legacy: USB и Wi-Fi, без Bluetooth LE','Режим совместимости: USB и Wi-Fi, без Bluetooth LE')
 (out/'MeshCore.ps1').write_text(m,encoding='utf-8-sig')
 (out/'MeshCore.Legacy.ps1').write_text(l,encoding='utf-8-sig')
 (out/'BundleIdentity.cs').write_text('''internal static class BundleIdentity {

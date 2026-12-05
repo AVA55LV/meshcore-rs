@@ -1,5 +1,8 @@
 """Smoke-test the real Android screen on the CI emulator without flashing."""
 import re
+import shutil
+import socket
+import sys
 import subprocess
 import time
 import xml.etree.ElementTree as ET
@@ -32,13 +35,102 @@ def tap(node):
     adb("shell", "input", "tap", str((x+x1)//2), str((y+y1)//2))
 
 
-tap(find(lambda n: n.get("resource-id") == "ru.ommesh.otg:id/mode_tcp"))
-tap(find(lambda n: n.get("resource-id") == "ru.ommesh.otg:id/host"))
-adb("shell", "input", "text", "http://10.0.2.2/update")
+def live_http_fixture():
+    # The Android emulator exposes the host loopback at 10.0.2.2.
+    # Only the firmware's standard port is used; nothing listens externally.
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        server.bind(("127.0.0.1",80))
+        server.listen(1)
+        server.settimeout(35)
+        print("ready",flush=True)
+        client,_=server.accept()
+        with client:
+            client.settimeout(5)
+            request=b""
+            while b"\r\n\r\n" not in request and len(request)<2048:
+                block=client.recv(2048)
+                if not block: break
+                request+=block
+            assert request.startswith(b"GET /update HTTP/1.1\r\n"),request
+            assert b"?" not in request and b"Content-Length" not in request
+            assert request.endswith(b"\r\n\r\n") and request.count(b"\r\n\r\n")==1
+            body=b"<h2>MeshCore repeater: lab</h2> /update?code="
+            client.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                           +str(len(body)).encode()+b"\r\n\r\n"+body)
+        server.settimeout(2)
+        try:
+            extra,_=server.accept()
+        except TimeoutError:
+            pass
+        else:
+            extra.close()
+            raise AssertionError("Page-check made a second HTTP request.")
+        print("one GET, no upload",flush=True)
+
+
+if "--probe-fixture" in sys.argv:
+    live_http_fixture()
+    raise SystemExit(0)
+
+app_id="ru.ommesh.otg:id/"
+def control(name,scroll=False):
+    return find(lambda n:n.get("resource-id")==app_id+name,scroll=scroll)
+
+tap(control("mode_tcp"))
+tap(control("wifi_companion"))
+assert control("info").get("text") == "Проверить устройство"
+tap(control("wifi_repeater"))
+assert control("info").get("text") == "Проверить веб-страницу"
+tap(control("host"))
+adb("shell", "input", "text", "http://10.0.2.2/")
 adb("shell", "input", "keyevent", "4")
-button = find(lambda n: n.get("resource-id") == "ru.ommesh.otg:id/update", scroll=True)
-assert button.get("text") == "Прошить репитер по Wi-Fi", button.attrib
-assert button.get("enabled") == "true", button.attrib
-tap(button)
-find(lambda n: ".mcfw" in n.get("text", "") and "Офлайн" in n.get("text", ""))
-print("Android native Wi-Fi route opened file-selection guidance; no browser.")
+model=control("wifi_repeater_model")
+assert "Выберите модель репитера" in adb("exec-out","cat","/sdcard/ota-wifi-test-ui.xml")
+code=control("wifi_repeater_code")
+assert code.get("password")=="true",code.attrib
+tap(code)
+adb("shell","input","text","654321")
+adb("shell","input","keyevent","4")
+
+# Hosted Ubuntu runners allow passwordless sudo to bind port 80. If the
+# runner reserves low ports for the current UID, sudo is unnecessary.
+command=[sys.executable,__file__,"--probe-fixture"]
+sudo=shutil.which("sudo")
+if sudo:command=[sudo,"-n",*command]
+probe=subprocess.Popen(command,stdout=subprocess.PIPE,text=True)
+try:
+    assert probe.stdout.readline().strip()=="ready","Local HTTP fixture failed to bind"
+    tap(control("info",scroll=True))
+    find(lambda n:"не сообщает модель и версию" in n.get("text",""))
+    result,_=probe.communicate(timeout=10)
+    assert probe.returncode==0 and "one GET, no upload" in result,result
+finally:
+    if probe.poll() is None:probe.terminate()
+
+adb("shell","input","keyevent","4")
+# Choose an explicitly supported alternative board. No file attached:
+# updating is impossible even with a reachable page and a code.
+width,height=map(int,re.findall(r"(\d+)x(\d+)",adb("shell","wm","size"))[-1])
+adb("shell","input","swipe",str(width//2),str(height//3),str(width//2),str(height*3//4),"450")
+tap(control("wifi_repeater_model",scroll=True))
+tap(find(lambda n:n.get("text")=="Heltec V3"))
+tap(control("releases",scroll=True))
+find(lambda n:n.get("text")=="Источник прошивок")
+find(lambda n:n.get("text")=="OMCASM")
+adb("shell","input","keyevent","4")  # Do not fetch a live catalog in the smoke test.
+button=control("update",scroll=True)
+assert button.get("text")=="Прошить репитер по Wi-Fi",button.attrib
+assert button.get("enabled")=="false",button.attrib
+print("Android native repeater view: masked code, explicit model, one GET, GitHub chooser and no upload.")
+
+tap(find(lambda n: n.get("resource-id") == "ru.ommesh.otg:id/offline", scroll=True))
+tap(find(lambda n: n.get("text") == "MeshCore-RS"))
+find(lambda n: "MeshCore-RS · офлайн" in n.get("text", ""))
+open_folder = find(lambda n: n.get("text", "").casefold() == "открыть папку")
+assert open_folder.get("clickable") == "true", open_folder.attrib
+assert open_folder.get("enabled") == "true", open_folder.attrib
+tap(open_folder)
+find(lambda n: "documentsui" in n.get("package", "").lower() or
+               "documentsui" in n.get("resource-id", "").lower())
+print("Android offline source picker has an enabled folder button that opens DocumentsUI.")

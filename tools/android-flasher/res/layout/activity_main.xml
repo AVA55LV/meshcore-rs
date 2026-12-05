@@ -42,7 +42,7 @@
                     <RadioButton android:id="@+id/mode_usb" style="@style/ConnectionMode"
                         android:layout_marginEnd="6dp" android:text="USB" />
                     <RadioButton android:id="@+id/mode_tcp" style="@style/ConnectionMode"
-                        android:layout_marginEnd="6dp" android:text="Wi-Fi / TCP" />
+                        android:layout_marginEnd="6dp" android:text="Wi-Fi" />
                     <RadioButton android:id="@+id/mode_ble" style="@style/ConnectionMode"
                         android:text="Bluetooth" />
                 </RadioGroup>
@@ -63,14 +63,47 @@
                     android:layout_marginTop="8dp" android:text="Перезагрузить плату"
                     android:visibility="gone" />
 
+                <RadioGroup android:id="@+id/wifi_route_group"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="vertical" android:visibility="gone" android:saveEnabled="false">
+                    <RadioButton android:id="@+id/wifi_companion"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:minHeight="44dp" android:text="Компаньон (TCP)" />
+                    <RadioButton android:id="@+id/wifi_repeater"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:minHeight="44dp" android:text="Репитер (веб)" />
+                </RadioGroup>
+                <TextView android:id="@+id/wifi_address_label" style="@style/FieldLabel"
+                    android:layout_marginTop="6dp" android:labelFor="@id/host"
+                    android:visibility="gone" />
                 <EditText android:id="@+id/host"
                     android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:minHeight="48dp" android:background="@drawable/field"
                     android:paddingStart="12dp" android:paddingEnd="12dp"
-                    android:singleLine="true" android:inputType="textUri"
+                    android:singleLine="true" android:inputType="textUri" android:saveEnabled="false"
                     android:imeOptions="actionDone" android:hint="192.168.1.50:5000"
                     android:textColor="@color/ink" android:textColorHint="@color/muted"
                     android:textSize="15sp" android:visibility="gone" />
+
+                <LinearLayout android:id="@+id/wifi_repeater_code_form"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="vertical" android:visibility="gone">
+                    <TextView style="@style/FieldLabel" android:layout_marginTop="10dp"
+                        android:text="Модель репитера" android:labelFor="@id/wifi_repeater_model" />
+                    <Spinner android:id="@+id/wifi_repeater_model" style="@style/FieldSpinner"
+                        android:saveEnabled="false" />
+                    <TextView style="@style/FieldLabel" android:layout_marginTop="10dp"
+                        android:text="Одноразовый код репитера" android:labelFor="@id/wifi_repeater_code" />
+                    <EditText android:id="@+id/wifi_repeater_code"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:minHeight="48dp" android:background="@drawable/field"
+                        android:paddingStart="12dp" android:paddingEnd="12dp"
+                        android:singleLine="true" android:inputType="numberPassword" android:maxLength="6"
+                        android:importantForAutofill="no" android:saveEnabled="false"
+                        android:imeOptions="actionDone|flagNoPersonalizedLearning"
+                        android:textColor="@color/ink" android:textColorHint="@color/muted"
+                        android:textSize="15sp" android:hint="Шесть цифр из команды fw wifi" />
+                </LinearLayout>
 
                 <TextView android:id="@+id/device_details" style="@style/Body"
                     android:layout_marginTop="10dp" android:background="@drawable/field"
@@ -91,7 +124,7 @@
             </LinearLayout>
 
             <LinearLayout style="@style/Panel" android:layout_marginTop="12dp">
-                <TextView style="@style/SectionTitle" android:text="Прошивка" />
+                <TextView android:id="@+id/firmware_section_title" style="@style/SectionTitle" android:text="Прошивка" />
                 <LinearLayout android:id="@+id/device_update_card" style="@style/Panel"
                     android:layout_marginTop="10dp" android:background="@drawable/recommended_release"
                     android:visibility="gone">

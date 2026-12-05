@@ -1,5 +1,7 @@
-param([Parameter(Mandatory=$true)][string]$Launcher)
+﻿param([Parameter(Mandatory=$true)][string]$Launcher)
 $ErrorActionPreference='Stop'
+$entry=[Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $Launcher).Path)
+if ($entry.FileVersion -ne '1.4.1.0' -or $entry.ProductVersion -ne '1.4.1') { throw 'Incorrect launcher version' }
 $root=Join-Path ([IO.Path]::GetTempPath()) ('OTA Package Проверка ' + [Guid]::NewGuid().ToString('N'))
 $log=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ota-app\startup.log'
 function Invoke-Launcher([string]$flags,[int]$seconds) {

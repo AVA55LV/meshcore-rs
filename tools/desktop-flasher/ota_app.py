@@ -519,6 +519,9 @@ async def main(argv=None, *, progress=None):
     mode.add_argument("--scan-ble-combined", action="store_true", help="stream MeshCore and Nordic DFU discovery as JSON lines")
     mode.add_argument("--device-json", action="store_true", help="show the device information as JSON")
     mode.add_argument("--catalog", action="store_true", help="show releases for the selected device as JSON")
+    mode.add_argument("--web-repeater-catalog", action="store_true",
+                      help="show full .mcfw releases for a manually selected ESP repeater")
+    ap.add_argument("--web-board", type=int, help="board ID for --web-repeater-catalog")
     mode.add_argument("--download-release", help="download a catalog asset (base64-encoded JSON)")
     ap.add_argument("--download-dir", type=pathlib.Path, help="directory for the downloaded release")
     ap.add_argument("--catalog-source", choices=firmware_catalog.SOURCES, default=firmware_catalog.MESHCORE_RS,
@@ -541,6 +544,14 @@ async def main(argv=None, *, progress=None):
         except (OSError, TypeError, ValueError, KeyError) as exc:
             sys.exit(str(exc))
         print(json.dumps({"path": str(path)}, ensure_ascii=False))
+        return
+    if args.web_repeater_catalog:
+        try:
+            device = firmware_catalog.web_repeater_target(args.web_board)
+            result = await asyncio.to_thread(firmware_catalog.catalog, device, args.catalog_source)
+        except (OSError, ValueError) as exc:
+            sys.exit(str(exc))
+        print(json.dumps(result, ensure_ascii=False))
         return
     if args.catalog and args.uf2_board:
         try:

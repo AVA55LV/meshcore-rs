@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 
@@ -29,7 +30,74 @@ RELEASE_TAG = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?")
 IDENTITY = re.compile(r"^(" + "|".join(map(re.escape, BOARDS.values())) + r")-(repeater|companion)(?=[.-])")
 BOARD_IDS = {slug: board for board, slug in BOARDS.items()}
 ROLE_IDS = {name: role for role, name in ROLES.items()}
-DEFAULT_DIR = Path.home() / ".ota-app" / "firmware"
+def downloads_dir():
+    """OS Downloads; on freedesktop honor the configured directory without a shell."""
+    home = Path.home()
+    if sys.platform.startswith("linux"):
+        try:
+            result = subprocess.run(["xdg-user-dir", "DOWNLOAD"], check=True, capture_output=True,
+                                    text=True, timeout=2).stdout.strip()
+            path = Path(result)
+            if path.is_absolute() and path != home:
+                return path
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        try:
+            config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "user-dirs.dirs"
+            for line in config.read_text(encoding="utf-8").splitlines():
+                match = re.fullmatch(r'XDG_DOWNLOAD_DIR="((?:[^"\\]|\\["\\$])*)"', line.strip())
+                if match:
+                    raw = match[1]
+                    if raw.startswith("$HOME/"):
+                        raw = str(home) + raw[5:]
+                    path = Path(re.sub(r'\\(["\\$])', r"\1", raw))
+                    if path.is_absolute() and path != home:
+                        return path
+                    break
+        except (OSError, ValueError):
+            pass
+    return home / "Downloads"
+
+
+def default_directory():
+    base = downloads_dir().resolve()
+    return owned_path(base / "ota-app" / "Firmware", base)
+
+
+def legacy_directory():
+    return Path.home() / ".ota-app" / "firmware"
+
+
+def new_root(directory):
+    return Path(directory if directory is not None else default_directory()).expanduser().resolve()
+
+
+def legacy_root(directory, legacy):
+    root = legacy_directory() if directory is None and legacy is None else legacy
+    return Path(root).expanduser().resolve() if root is not None else None
+
+
+def open_folder(source, directory=None):
+    root = new_root(directory)
+    folder = library_dir(root, source)
+    owned_path(folder, root)
+    folder.mkdir(parents=True, exist_ok=True)
+    command = ["open" if sys.platform == "darwin" else "xdg-open", str(folder)]
+    try:
+        # Keep lookup/file managers away from the calling GUI thread.
+        if sys.platform == "win32":
+            os.startfile(str(folder))
+        else:
+            subprocess.run(command, check=True, timeout=8, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"Не удалось открыть папку. Путь: {folder}") from exc
+    return folder
+
+
+def owned_path(path, root):
+    if path == root or not path.is_relative_to(root) or path.resolve() != path:
+        raise ValueError("Недопустимый путь в библиотеке прошивок.")
+    return path
 
 
 def identify_name(name, source=MESHCORE_RS):
@@ -100,9 +168,10 @@ def library_dir(directory, source):
     return Path(directory) / ("library-omcasm" if source == OMCASM else "library")
 
 
-def index(directory=DEFAULT_DIR, *, source=MESHCORE_RS):
+def index(directory=None, *, source=MESHCORE_RS):
+    directory = new_root(directory)
     url = API if source == MESHCORE_RS else API_ROOT + source + "/releases?per_page=20"
-    catalog_path = library_dir(directory, source) / "catalog.json"
+    catalog_path = owned_path(library_dir(directory, source) / "catalog.json", directory)
     versions = build_index(json.loads(fetch(url)), source)
     if not versions:
         raise ValueError("В выпусках GitHub не найдено файлов для офлайн-набора.")
@@ -147,26 +216,66 @@ def read_record(path, source=MESHCORE_RS):
     if (record.get("source", MESHCORE_RS) != source or not identity or any(record.get(k) != v for k, v in identity.items()) or not firmware.is_file() or
             firmware.is_symlink() or not 0 < firmware.stat().st_size == record.get("size") <= MAX_SIZE or
             not isinstance(record.get("build"), int) or not isinstance(record.get("tag"), str) or
+            not RELEASE_TAG.fullmatch(record["tag"]) or path.parent.name != "release-" + record["tag"] or
             not isinstance(record.get("digest"), str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", record["digest"])):
         return None
     return dict(record, path=str(firmware.resolve()))
 
 
-def verify(path, digest, directory=DEFAULT_DIR):
-    file, root = Path(path).resolve(), Path(directory).expanduser().resolve()
-    if not file.is_relative_to(root) or file == root:
-        raise ValueError("Сохранённый файл повреждён или удалён. Скачайте его заново.")
-    source = OMCASM if file.relative_to(root).parts[0] in ("library-omcasm", "omcasm") else MESHCORE_RS
-    if (not identify_name(file.name, source) or not file.is_file() or
-            not 0 < file.stat().st_size <= MAX_SIZE or "sha256:" + hashlib.sha256(file.read_bytes()).hexdigest() != digest):
-        raise ValueError("Сохранённый файл повреждён или удалён. Скачайте его заново.")
-    return file
+def write_new(path, data):
+    """Exclusive creation, including on hosts with redirected removable Downloads."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("xb") as file:
+        try:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        except OSError:
+            try:
+                file.close()
+                path.unlink()
+            except OSError:
+                pass
+            raise
 
 
-def store(asset, directory=DEFAULT_DIR, *, progress=None):
-    directory = Path(directory).expanduser().resolve()
+def verify(path, digest, directory=None, *, legacy=None, source=None):
+    root = new_root(directory)
+    legacy = legacy_root(directory, legacy)
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError("Неверная контрольная сумма сохранённой прошивки.")
+    try:
+        file = Path(path).expanduser()
+        for candidate in (root, legacy):
+            if candidate is not None and file.is_relative_to(candidate) and file != candidate:
+                owned_path(file, candidate)
+                parts = file.relative_to(candidate).parts
+                if len(parts) not in (2, 3) or not parts[-2].startswith("release-"):
+                    break
+                origin = OMCASM if parts[0] in ("library-omcasm", "omcasm") else MESHCORE_RS
+                if source is not None and source != origin:
+                    break
+                record_path = file.with_name(file.name + ".json")
+                if parts[0] in ("library", "library-omcasm"):
+                    record = read_record(record_path, origin)
+                else:
+                    record = legacy_record(file, origin)
+                if record and record["digest"] == digest and record["path"] == str(file):
+                    data = file.read_bytes()
+                    if "sha256:" + hashlib.sha256(data).hexdigest() == digest:
+                        validate_firmware(record, data)
+                        return file
+                break
+    except (OSError, ValueError):
+        pass
+    raise ValueError("Сохранённый файл повреждён или удалён. Скачайте его заново.")
+
+
+def store(asset, directory=None, *, progress=None):
+    directory = new_root(directory)
     asset_url(asset)
-    file, metadata = paths(asset, directory)
+    file, metadata = (owned_path(p, directory) for p in paths(asset, directory))
+    saved = None
     try:
         saved = read_record(metadata, asset.get("source", MESHCORE_RS))
         if (saved and saved["size"] == asset["size"] and
@@ -176,13 +285,21 @@ def store(asset, directory=DEFAULT_DIR, *, progress=None):
     except (OSError, ValueError):
         pass
     data = download_data(asset, progress=progress)
-    write_atomic(file, data)
+    if saved:
+        # Existing app-owned entry; repairs preserve the offline library workflow.
+        write_atomic(file, data)
+    elif file.is_file():
+        if file.stat().st_size != len(data) or file.read_bytes() != data:
+            raise ValueError(f"Файл уже есть в «Загрузках», но отличается: {file.name}. Переместите его и повторите.")
+    else:
+        write_new(file, data)
     write_json(metadata, make_record(asset, data))
     return file, True
 
 
-def sync(tag, board, role, directory=DEFAULT_DIR, *, source=MESHCORE_RS, progress=None):
-    versions = json.loads((library_dir(directory, source) / "catalog.json").read_bytes())
+def sync(tag, board, role, directory=None, *, source=MESHCORE_RS, progress=None):
+    directory = new_root(directory)
+    versions = json.loads(owned_path(library_dir(directory, source) / "catalog.json", directory).read_bytes())
     version = next((v for v in versions if v["tag"] == tag), None)
     plan = [a for a in version["assets"] if (not board or board == a["board"]) and (not role or role == a["role"])] if version else []
     if not plan:
@@ -215,7 +332,7 @@ def legacy_record(path, source=MESHCORE_RS):
         return None
     data = path.read_bytes()
     build = struct.unpack_from("<I", data, 8)[0] if asset["format"] != ".uf2" and len(data) >= 12 else 0
-    asset.update(build=build, source=source, tag=f"r{build}" if build else "Ранее скачано", prerelease=False, size=len(data))
+    asset.update(build=build, source=source, tag=f"r{build}" if build else "legacy-uf2", prerelease=False, size=len(data))
     validate_firmware(asset, data)
     return dict(make_record(asset, data), path=str(path.resolve()))
 
@@ -224,10 +341,13 @@ def records(directory, source=MESHCORE_RS):
     root = Path(directory).expanduser().resolve()
     if not root.is_dir():
         return
-    for folder in library_dir(root, source).glob("release-*"):
+    source_folder = library_dir(root, source)
+    if source_folder.resolve() != source_folder:
+        return
+    for folder in sorted(source_folder.glob("release-*")):
         if not folder.is_dir() or folder.is_symlink():
             continue
-        for path in folder.glob("*.json"):
+        for path in sorted(folder.glob("*.json")):
             try:
                 record = read_record(path, source)
                 if record:
@@ -235,16 +355,45 @@ def records(directory, source=MESHCORE_RS):
             except (OSError, ValueError):
                 continue
     legacy_dir = root / "omcasm" if source == OMCASM else root
-    for folder in legacy_dir.glob("release-*"):
+    if legacy_dir.resolve() != legacy_dir:
+        return
+    for folder in sorted(legacy_dir.glob("release-*")):
         if not folder.is_dir() or folder.is_symlink():
             continue
-        for path in folder.iterdir():
+        for path in sorted(folder.iterdir()):
             try:
                 record = legacy_record(path, source)
                 if record:
                     yield record
             except (OSError, ValueError):
                 continue
+
+
+def migrate_record(asset, directory, source, old):
+    """Copy, don't remove old files; never clobber a destination collision."""
+    try:
+        file, metadata = (owned_path(p, directory) for p in paths(asset, directory))
+        old_file = verify(asset["path"], asset["digest"], old, source=source)
+        data = old_file.read_bytes()
+        if "sha256:" + hashlib.sha256(data).hexdigest() != asset["digest"]:
+            return None
+        if file.exists():
+            if not file.is_file() or file.stat().st_size != len(data) or file.read_bytes() != data:
+                return asset
+        else:
+            write_new(file, data)
+        if not metadata.exists():
+            payload = json.dumps(make_record(asset, data), ensure_ascii=False).encode("utf-8")
+            write_new(metadata, payload)
+        record = read_record(metadata, source)
+        return record if record and record["digest"] == asset["digest"] else asset
+    except (OSError, ValueError):
+        # If copying is blocked or collides, the verified original remains usable.
+        try:
+            verify(asset["path"], asset["digest"], old, source=source)
+            return asset
+        except (OSError, ValueError):
+            return None
 
 
 def local_issue(device, asset):
@@ -271,7 +420,9 @@ def file_label(asset):
     return f"{recommendation}{kind} · {asset['model']} · {asset['role_title']}"
 
 
-def saved(context, directory=DEFAULT_DIR):
+def saved(context, directory=None, *, legacy=None):
+    old = legacy_root(directory, legacy)
+    directory = new_root(directory)
     formats = context.get("formats", FORMATS)
     device = context.get("device")
     if device and (device["board"] not in BOARDS or device["role"] not in ROLES):
@@ -280,7 +431,19 @@ def saved(context, directory=DEFAULT_DIR):
     role = context.get("role", 0)
     all_files, selected = set(), {}
     source = context.get("source", MESHCORE_RS)
-    for asset in records(directory, source):
+    def candidates():
+        current = set()
+        for asset in records(directory, source):
+            current.add((asset["name"], asset["digest"], asset["build"]))
+            yield asset
+        if old is not None and old != directory:
+            for asset in records(old, source):
+                if (asset["name"], asset["digest"], asset["build"]) not in current:
+                    migrated = migrate_record(asset, directory, source, old)
+                    if migrated:
+                        yield migrated
+
+    for asset in candidates():
         key = asset["name"], asset["digest"], asset["build"]
         all_files.add(key)
         if (asset["format"] not in formats or (board and asset["board"] != board) or
@@ -294,7 +457,7 @@ def saved(context, directory=DEFAULT_DIR):
         selected[key] = dict(asset, model=BOARD_LABELS[asset["board"]], role_title=ROLE_LABELS[asset["role"]],
                              issue=issue, enabled=not issue or bool(usb_install), recommended=False)
     files = sorted(selected.values(), key=lambda a: (a["issue"] != "", a["prerelease"], -a["build"],
-                                                     a["format"] != ".mcfd", a["model"], a["role"]))
+                                                     a["format"] != ".mcfd", a["model"], a["role"], -a["base"], a["name"].casefold()))
     candidate = next((a for a in files if not a["issue"] and a["format"] != ".uf2"), None)
     if device and candidate:
         candidate["recommended"] = True
@@ -305,7 +468,8 @@ def saved(context, directory=DEFAULT_DIR):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--directory", type=Path)
+    parser.add_argument("--legacy-directory", type=Path)
     parser.add_argument("--source", choices=SOURCES, default=MESHCORE_RS)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("index")
@@ -321,13 +485,13 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "list":
-            result = saved(dict(json.loads(base64.b64decode(args.context, validate=True)), source=args.source), args.directory)
+            result = saved(dict(json.loads(base64.b64decode(args.context, validate=True)), source=args.source), args.directory, legacy=args.legacy_directory)
         elif args.command == "index":
             result = index(args.directory, source=args.source)
         elif args.command == "sync":
             result = sync(args.tag, args.board, args.role, args.directory, source=args.source, progress=cli_progress())
         else:
-            result = dict(path=str(verify(args.path, args.digest, args.directory)))
+            result = dict(path=str(verify(args.path, args.digest, args.directory, legacy=args.legacy_directory, source=args.source)))
     except (KeyError, OSError, ValueError) as exc:
         sys.exit(str(exc))
     print(json.dumps(result, ensure_ascii=True))

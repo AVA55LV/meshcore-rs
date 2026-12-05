@@ -4,6 +4,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import socket
 import struct
+import json
 import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +13,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import app
+import firmware_catalog
 import firmware_library
 import wifi_ota_page as ota
 
@@ -76,25 +78,54 @@ def repeater(state, status, reply, verified_page=True):
 class WifiOtaPageTest(unittest.TestCase):
     def gui(self, text):
         return SimpleNamespace(busy=False, method=SimpleNamespace(get=lambda: app.TCP), root=object(),
-            file=SimpleNamespace(get=lambda: "r1-repeater.mcfw"),
+            file=SimpleNamespace(get=lambda: "r1-repeater.mcfw"), web_board_id=lambda: 1,
+            web_code=SimpleNamespace(get=lambda: CODE, set=Mock()),
             address=SimpleNamespace(get=lambda: text), notice=Mock(), launch=Mock())
 
     def test_explicit_upload_preserves_local_selection(self):
-        for op in ("info", "update"):
-            ui=self.gui(URL)
-            with patch("app.simpledialog.askstring", return_value=CODE) as confirm:
-                app.Flasher.start(ui, op)
-            ui.launch.assert_called_once_with("wifi-web", app.TCP, (URL,CODE), "r1-repeater.mcfw")
-            self.assertEqual(confirm.call_args.kwargs["show"], "*")
-            self.assertIn("на свой страх и риск", confirm.call_args.args[1])
-            ui.notice.assert_not_called()
+        ui=self.gui(URL)
+        ui.wifi_choice=app.WIFI_REPEATER
+        with patch("app.messagebox.askyesno", return_value=True) as confirm:
+            app.Flasher.start(ui, "update")
+        ui.launch.assert_called_once_with("wifi-web", app.TCP, (URL,CODE,1), "r1-repeater.mcfw")
+        self.assertEqual(confirm.call_args.kwargs["default"], "no")
+        ui.web_code.set.assert_called_once_with("")
+        self.assertNotIn(CODE, confirm.call_args.args[1])
+        self.assertIn("на свой страх и риск", confirm.call_args.args[1])
+        ui.notice.assert_not_called()
+
+    def test_web_check_is_get_only_and_has_no_code_or_selected_file(self):
+        ui=self.gui(URL)
+        ui.wifi_choice=app.WIFI_REPEATER
+        ui.file.get=lambda: self.fail("checking a page must not read the file")
+        with patch("app.messagebox.askyesno") as dialog:
+            app.Flasher.start(ui, "info")
+        dialog.assert_not_called()
+        ui.launch.assert_called_once_with("wifi-web-check", app.TCP, URL, "")
+        records=[]
+        with repeater(records, 200, b"") as port:
+            self.assertEqual(ota._check_at("127.0.0.1",port), ota.AVAILABLE)
+        self.assertEqual(records,[("GET","/update")])
+        self.assertIn("не подтверждены", ota.AVAILABLE)
+
+    def test_explicit_companion_never_uses_the_web_route(self):
+        ui=self.gui(URL)
+        ui.wifi_choice=app.WIFI_COMPANION
+        app.Flasher.start(ui, "info")
+        ui.launch.assert_not_called()
+        ui.notice.assert_called_once()
+        ui=self.gui("192.168.1.37")
+        ui.wifi_choice=app.WIFI_REPEATER
+        app.Flasher.start(ui, "info")
+        ui.launch.assert_not_called()
+        ui.notice.assert_called_once()
 
     def test_https_query_userinfo_and_invalid_hosts_never_launch_anything(self):
         for value in (URL + "?code="+CODE, URL+"#fragment", "https://10.0.0.1/update",
                       "http://10.0.0.256/update", "http://192.168.1.37@bad.test/update",
                       "http://192.168.001.37/update", "http://8.8.8.8/update",
                       "http://172.32.0.1/update", "http://192.168.1.37:5000/update"):
-            with self.subTest(value=value), patch("app.simpledialog.askstring") as dialog:
+            with self.subTest(value=value), patch("app.messagebox.askyesno") as dialog:
                 ui = self.gui(value)
                 app.Flasher.start(ui, "update")
                 dialog.assert_not_called()
@@ -104,9 +135,8 @@ class WifiOtaPageTest(unittest.TestCase):
     def test_no_upload_on_probe_queue_catalog_or_cancel(self):
         ui = self.gui(URL)
         ui.is_wifi_web = lambda: app.Flasher.is_wifi_web(ui)
-        with patch("app.simpledialog.askstring", return_value=None) as dialog:
+        with patch("app.messagebox.askyesno", return_value=False) as dialog:
             app.Flasher.queue_device_check(ui)
-            app.Flasher.start(ui, "catalog")
             dialog.assert_not_called()
             app.Flasher.start(ui, "update")
             dialog.assert_called_once()
@@ -114,12 +144,14 @@ class WifiOtaPageTest(unittest.TestCase):
 
     def test_rejects_delta_and_invalid_code(self):
         ui = self.gui(URL)
-        with patch("app.simpledialog.askstring", return_value="000000"):
+        ui.web_code.get=lambda: "000000"
+        with patch("app.messagebox.askyesno") as dialog:
             app.Flasher.start(ui, "update")
+            dialog.assert_not_called()
         ui.notice.assert_called_once()
         ui.launch.assert_not_called()
         ui.file.get=lambda: "delta.mcfd"
-        with patch("app.simpledialog.askstring") as dialog:
+        with patch("app.messagebox.askyesno") as dialog:
             app.Flasher.start(ui, "update")
         dialog.assert_not_called()
 
@@ -149,10 +181,51 @@ class WifiOtaPageTest(unittest.TestCase):
                 self.assertEqual([x["name"] for x in files], [image.name])
                 retrieved = firmware_library.verify(files[0]["path"], files[0]["digest"], root)
                 with patch.object(ota, "_upload_at",
-                                  side_effect=lambda host, _, code, candidate, progress:
-                                      native("127.0.0.1", port, code, candidate, progress)):
-                    self.assertEqual(ota.upload(URL, CODE, retrieved), ota.ACCEPTED)
+                                  side_effect=lambda host, _, code, candidate, progress, *, board:
+                                      native("127.0.0.1", port, code, candidate, progress, board=board)):
+                    self.assertEqual(ota.upload(URL, CODE, retrieved, board=1), ota.ACCEPTED)
             self.assertEqual(records[1][3], data)
+
+    def test_all_esp_models_only_exact_release_and_repeater_are_eligible(self):
+        for board, label in firmware_catalog.WEB_REPEATER_BOARDS.items():
+            repo=firmware_catalog.OMCASM
+            other=2 if board==1 else 1
+            base=firmware_catalog.BOARDS[board]
+            names=[f"{base}-repeater.mcfw", f"{base}-companion.mcfw",
+                   f"{base}-repeater.from-r1.mcfd", f"{firmware_catalog.BOARDS[other]}-repeater.mcfw"]
+            rel=[dict(tag_name="build-r12",assets=[dict(name=n,size=32768,
+                   browser_download_url=f"https://github.com/{repo}/releases/download/build-r12/{n}") for n in names])]
+            with patch.object(firmware_catalog,"fetch",return_value=json.dumps(rel).encode()):
+                cat=firmware_catalog.catalog(firmware_catalog.web_repeater_target(board),repo)
+            self.assertEqual([(a["name"],a["board"],a["role"],a["source"]) for a in cat["assets"]],
+                             [(names[0],board,1,repo)])
+            self.assertIsNone(cat["recommended"])
+            self.assertFalse(cat["latest_installed"])
+            records=[]
+            data=bytearray(fixture())
+            data[5]=board
+            with repeater(records,200,b"OK: image verified, rebooting into it") as port:
+                with self.assertRaises(ota.UploadError):
+                    ota._upload_at("127.0.0.1",port,CODE,data,board=other)
+                self.assertEqual(records,[])
+                self.assertEqual(ota._upload_at("127.0.0.1",port,CODE,data,board=board),ota.ACCEPTED)
+            self.assertEqual(records[-1][-1],data)
+        with self.assertRaises(ValueError):
+            firmware_catalog.web_repeater_target(9)
+        self.assertEqual(ota.validated("http://192.168.4.1/"),"http://192.168.4.1/update")
+
+    def test_github_and_offline_routes_have_a_manually_selected_board(self):
+        ui=self.gui(URL)
+        ui.web_board_id=lambda: 2
+        app.Flasher.start(ui,"catalog",catalog_source=firmware_catalog.OMCASM)
+        ui.launch.assert_called_once_with("catalog-web",app.TCP,2,firmware_catalog.OMCASM)
+        ui.is_wifi_web=lambda: True
+        self.assertEqual(app.Flasher.library_context(ui),dict(formats=(".mcfw",),device=None,usb=False,board=2,role=1))
+        ui.web_board_id=lambda: 0
+        ui.launch.reset_mock()
+        app.Flasher.start(ui,"catalog")
+        ui.notice.assert_called_once()
+        ui.launch.assert_not_called()
 
     def test_exact_native_post_and_no_retry_or_code_in_error(self):
         data = fixture()
@@ -166,10 +239,10 @@ class WifiOtaPageTest(unittest.TestCase):
             records = []
             with self.subTest(status=status), repeater(records,status,body) as port:
                 if status == 200:
-                    self.assertEqual(ota._upload_at("127.0.0.1",port,CODE,data),expected)
+                    self.assertEqual(ota._upload_at("127.0.0.1",port,CODE,data,board=1),expected)
                 else:
                     with self.assertRaises(ota.UploadError) as fault:
-                        ota._upload_at("127.0.0.1",port,CODE,data)
+                        ota._upload_at("127.0.0.1",port,CODE,data,board=1)
                     self.assertIn(expected,str(fault.exception))
                     self.assertNotIn(CODE,str(fault.exception))
             self.assertEqual(records[0],("GET","/update"))
@@ -182,9 +255,9 @@ class WifiOtaPageTest(unittest.TestCase):
         records=[]
         with repeater(records, 200, b"", verified_page=False) as port:
             with self.assertRaises(ota.UploadError):
-                ota._upload_at("127.0.0.1",port,CODE,fixture())
+                ota._upload_at("127.0.0.1",port,CODE,fixture(),board=1)
             for index in (5,6,16,53,151):
                 data=bytearray(fixture()); data[index]^=1
                 with self.assertRaises(ota.UploadError):
-                    ota._upload_at("127.0.0.1",port,CODE,data)
+                    ota._upload_at("127.0.0.1",port,CODE,data,board=1)
         self.assertEqual(records,[("GET","/update")])

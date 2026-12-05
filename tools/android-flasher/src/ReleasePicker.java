@@ -39,7 +39,8 @@ final class ReleasePicker {
         TextView model=view(content,"catalog_model");
         TextView context=view(content,"catalog_context");
         model.setText(target.uf2?target.model:target.model+" · "+FirmwareReleases.roleTitle(target.role));
-        context.setText(target.uf2?"Выберите роль прошивки":target.installed>0?
+        context.setText(target.webRepeater?"Полные .mcfw. Веб-страница не сообщает установленную сборку.":
+            target.uf2?"Выберите роль прошивки":target.installed>0?
             "Установлена сборка №"+target.installed:"Номер установленной сборки неизвестен");
 
         if(target.uf2){
@@ -77,6 +78,18 @@ final class ReleasePicker {
     private void render(int role) {
         selectedRole=role;
         List<FirmwareReleases.Asset> filtered=FirmwareReleases.forChannel(assets,role,testChannel);
+        if(target.webRepeater){
+            view(content,"catalog_recommended").setVisibility(View.GONE);
+            view(content,"catalog_more").setVisibility(View.GONE);
+            TextView message=view(content,"catalog_message");
+            message.setVisibility(filtered.isEmpty()?View.VISIBLE:View.GONE);
+            if(filtered.isEmpty())message.setText(noRecommendation(role,true));
+            LinearLayout rows=view(content,"catalog_entries");
+            rows.removeAllViews();
+            rows.setVisibility(filtered.isEmpty()?View.GONE:View.VISIBLE);
+            addRows(rows,filtered,"Прикрепить полный образ .mcfw");
+            return;
+        }
         List<FirmwareReleases.Asset> updates=new ArrayList<>();
         List<FirmwareReleases.Asset> other=new ArrayList<>();
         for(FirmwareReleases.Asset asset:filtered){

@@ -33,24 +33,37 @@ async def to_thread(function, /, *args, **kwargs):
 ''')
 p=engine/'ota_app.py'
 replace(p,'import firmware_catalog\n','import firmware_catalog\nfrom legacy_compat import to_thread\n')
-replace(p,'asyncio.to_thread(','to_thread(',3)
-# Preserve containment validation even on Python 3.8, including resolved links.
+replace(p,'asyncio.to_thread(','to_thread(',4)
+# Python 3.8 does not expose Path.is_relative_to. Keep all other path
+# checks (including resolved-path equality, roots, and repository isolation).
 p=engine/'firmware_library.py'
-replace(p,'''    if not file.is_relative_to(root) or file == root:
-        raise ValueError("Сохранённый файл повреждён или удалён. Скачайте его заново.")
-    source = OMCASM if file.relative_to(root).parts[0] in ("library-omcasm", "omcasm") else MESHCORE_RS''','''    try:
-        parts = file.relative_to(root).parts
+s=p.read_text(encoding="utf-8")
+s, relative_calls = re.subn(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\.is_relative_to\(([A-Za-z_][A-Za-z0-9_]*)\)",
+    r"_path_is_relative_to(\1, \2)", s)
+assert ".is_relative_to(" not in s, "unhandled pathlib call for Python 3.8"
+if relative_calls:
+    marker="\n\ndef library_dir("
+    assert s.count(marker)==1
+    s=s.replace(marker, """
+
+
+def _path_is_relative_to(file, root):
+    try:
+        file.relative_to(root)
     except ValueError:
-        parts = ()
-    if not parts:
-        raise ValueError("Сохранённый файл повреждён или удалён. Скачайте его заново.")
-    source = OMCASM if parts[0] in ("library-omcasm", "omcasm") else MESHCORE_RS''')
+        return False
+    return True
+
+
+def library_dir(""")
+p.write_text(s,encoding="utf-8")
 # Disable unsupported Bluetooth in the selectable legacy UI. Keep "export DFU
 # ZIP" available when using local UF2; that conversion does not need a radio.
 for name in ('PortableLauncher.cs','CachedEngine.cs','MeshCore.ps1'):
     shutil.copyfile(single/name,target/name)
 p=target/'MeshCore.ps1'
-replace(p,"$form.Text = 'ota-app 1.4.1 · MeshCore'","$form.Text = 'ota-app · MeshCore Legacy (Windows 7 / 8.x)'")
+replace(p,"$form.Text = 'ota-app 1.4.1 · MeshCore'","$form.Text = 'ota-app 1.4.1 · MeshCore Legacy (Windows 7 / 8.x)'")
 replace(p,'''        $tile.Tag.Fill = if ($active)''','''        if ($tile.Tag.Mode -eq 1) {
             $tile.Enabled = $false
             $tile.AccessibleDescription = 'Bluetooth LE недоступен в Legacy. Используйте USB или Wi-Fi.'
@@ -65,8 +78,6 @@ replace(p,'''    $transport = $method.SelectedIndex
     }
     if ($mode -eq 'List')''')
 replace(p,"$status = Add-Control Label 'Готово к работе'", "$status = Add-Control Label 'Legacy: USB и Wi-Fi, без Bluetooth LE'")
-p=target/'PortableLauncher.cs'
-replace(p,'[assembly: AssemblyInformationalVersion("1.4.1")]','[assembly: AssemblyInformationalVersion("1.4.1-legacy-test")]')
 p=target/'CachedEngine.cs'
 replace(p,'"engine/python311.dll"','"engine/python38.dll"')
 replace(p,'"engine/python311.zip"','"engine/python38.zip"')

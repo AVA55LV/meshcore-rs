@@ -130,7 +130,13 @@ final class FirmwareLibrary {
         return new Result(verify(stored,directory),true);
     }
 
+    interface Stored { void accepted(FirmwareReleases.Asset asset,Result stored); }
+
     static int sync(List<FirmwareReleases.Asset> files,File directory,Ota.Progress progress)throws Exception{
+        return sync(files,directory,progress,(asset,stored)->{});
+    }
+
+    static int sync(List<FirmwareReleases.Asset> files,File directory,Ota.Progress progress,Stored stored)throws Exception{
         long length=0;
         for(FirmwareReleases.Asset file:files)length+=file.size;
         Ota.need(length>0&&length<=Integer.MAX_VALUE,"Недопустимый размер офлайн-набора.");
@@ -142,6 +148,7 @@ final class FirmwareLibrary {
             try{
                 Result result=store(asset,directory, (label,count,ignored)->progress.update(stage,offset+count,bytes));
                 if(result.downloaded)downloaded++;
+                stored.accepted(asset,result);
             }catch(Exception error){
                 throw new IOException("В наборе сохранено "+ready+" из "+files.size()+" файлов. "+
                     asset.name+". "+error.getMessage(),error);
@@ -173,7 +180,8 @@ final class FirmwareLibrary {
         for(Entry item:entries(directory,source)){
             String key=item.key();
             all.add(key);
-            if(web&&(item.format!=FirmwareFormat.MCFW||item.board!=1||item.role!=1))continue;
+            if(web&&(!WifiOtaPage.supportsBoard(board)||item.format!=FirmwareFormat.MCFW||
+                item.board!=board||item.role!=FirmwareReleases.REPEATER))continue;
             if(source==FirmwareReleases.Source.OMCASM&&(item.format==FirmwareFormat.BIN||
                 item.format==FirmwareFormat.UF2&&!canUseOmcasmUf2(item,mode,board))){
                 item.exportOnly=true;
@@ -210,7 +218,11 @@ final class FirmwareLibrary {
         if(order==0)order=Long.compare(second.build,first.build);
         if(order==0)order=Boolean.compare(first.format!=FirmwareFormat.MCFD,second.format!=FirmwareFormat.MCFD);
         if(order==0)order=MODELS[first.board].compareTo(MODELS[second.board]);
-        return order==0?Integer.compare(first.role,second.role):order;
+        if(order==0)order=Integer.compare(first.role,second.role);
+        if(order==0)order=Long.compare(second.base,first.base);
+        if(order==0)order=first.tag.compareTo(second.tag);
+        if(order==0)order=first.file.getName().compareTo(second.file.getName());
+        return order==0?first.digest.compareTo(second.digest):order;
     }
 
     private static String issue(Entry file,FirmwareReleases.Target target,Ota.Device device,int mode){
@@ -242,7 +254,7 @@ final class FirmwareLibrary {
         return new File(directory,source==FirmwareReleases.Source.OMCASM?"library-omcasm":"library");
     }
 
-    private static List<Entry> entries(File directory,FirmwareReleases.Source source){
+    static List<Entry> entries(File directory,FirmwareReleases.Source source){
         List<Entry> found=new ArrayList<>();
         for(File folder:children(sourceFolder(directory,source))){
             if(!folder.isDirectory()||!folder.getName().startsWith("release-"))continue;

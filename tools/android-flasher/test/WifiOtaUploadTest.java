@@ -77,7 +77,7 @@ public class WifiOtaUploadTest {
             daemon.setDaemon(true);
             daemon.start();
             try{
-                String accepted=WifiOtaUpload.uploadAt("127.0.0.1",server.getLocalPort(),SECRET,IMAGE,null);
+                String accepted=WifiOtaUpload.uploadAt("127.0.0.1",server.getLocalPort(),SECRET,IMAGE,1,null);
                 if(!expected.equals(WifiOtaUpload.ACCEPTED)||!accepted.equals(expected))
                     throw new AssertionError("unexpected success");
             }catch(IOException e){
@@ -88,11 +88,55 @@ public class WifiOtaUploadTest {
         }
     }
 
+    static void readOnlyCheck(int status, String body, boolean success)throws Exception {
+        try(ServerSocket server=new ServerSocket(0,4,InetAddress.getByName("127.0.0.1"))){
+            server.setSoTimeout(1200);
+            FutureTask<Void> fixture=new FutureTask<>(()->{
+                try(Socket get=server.accept()){
+                    String request=head(get);
+                    if(!request.startsWith("GET /update HTTP/1.1\r\n") ||
+                       request.contains("Content-Length")||request.contains(SECRET)||request.contains("?"))
+                        throw new AssertionError("Expected one GET without body or code.");
+                    send(get,status,body);
+                }
+                try(Socket unexpected=server.accept()){
+                    throw new AssertionError("A check attempted a second request or a POST.");
+                }catch(SocketTimeoutException done){}
+                return null;
+            });
+            new Thread(fixture).start();
+            try{
+                String message=WifiOtaUpload.checkPageAt("127.0.0.1",server.getLocalPort());
+                if(!success||!message.equals(WifiOtaUpload.PAGE_AVAILABLE)||message.contains(SECRET))
+                    throw new AssertionError(message);
+            }catch(IOException expected){
+                if(success||!expected.getMessage().contains("недоступно"))throw expected;
+            }
+            fixture.get(3,TimeUnit.SECONDS);
+        }
+    }
+
     public static void main(String[] args)throws Exception{
-        WifiOtaUpload.validate(IMAGE);
+        readOnlyCheck(200,"<h2>MeshCore repeater: lab</h2> /update?code=",true);
+        readOnlyCheck(200,"<h2>wrong page</h2>",false);
+        readOnlyCheck(302,"<h2>MeshCore repeater: lab</h2> /update?code=",false);
+        try{
+            WifiOtaUpload.checkPage("http://127.0.0.1/update");
+            throw new AssertionError("Non-LAN request allowed");
+        }catch(IOException expected){}
+        WifiOtaUpload.validate(IMAGE,1);
+        for(int board:new int[]{2,3,6,8}){
+            byte[] alternate=IMAGE.clone();
+            alternate[5]=(byte)board;
+            WifiOtaUpload.validate(alternate,board);
+            try { WifiOtaUpload.validate(alternate,1); throw new AssertionError("Accepted another model"); }
+            catch(IOException expected){}
+        }
+        try { WifiOtaUpload.validate(IMAGE,0); throw new AssertionError("Missing model accepted"); }
+        catch(IOException expected){}
         for(int pos:new int[]{5,6,16,53,151}){
             byte[] damaged=IMAGE.clone();damaged[pos]^=1;
-            try { WifiOtaUpload.validate(damaged); throw new AssertionError("accepted corrupt/foreign image"); }
+            try { WifiOtaUpload.validate(damaged,1); throw new AssertionError("accepted corrupt/foreign image"); }
             catch(IOException expected){}
         }
         scenario(200,"OK: image verified, rebooting into it\n",true,WifiOtaUpload.ACCEPTED);

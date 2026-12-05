@@ -27,6 +27,6 @@ else:
     output=EXE(pyz,a.scripts,a.binaries,a.datas,[],**common)
 if mac:
     app=BUNDLE(output,name="MeshCore.app",icon=str(root/"ommesh.ico"),
-               bundle_identifier="ru.ommesh.meshcoreflasher", version="1.4.0",
+               bundle_identifier="ru.ommesh.meshcoreflasher", version="1.4.1",
                info_plist={"NSBluetoothAlwaysUsageDescription":"Поиск и обновление устройств MeshCore.",
                            "NSBluetoothPeripheralUsageDescription":"Подключение к MeshCore по Bluetooth."})

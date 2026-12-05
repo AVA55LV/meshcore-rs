@@ -1,0 +1,212 @@
+name: OTA 1.4.1 Downloads draft
+on:
+  push:
+    branches: [ota-app-downloads-141]
+    paths: [.github/workflows/ota-offline-downloads-draft.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: tools/desktop-flasher
+jobs:
+  candidates:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15-intel, arch: universal2, package: macOS-Apple-Silicon.zip}
+          - {os: ubuntu-22.04, arch: x86_64, package: Linux-PC-x86_64.tar.gz}
+          - {os: ubuntu-22.04-arm, arch: aarch64, package: Linux-Raspberry-Pi-ARM64.tar.gz}
+          - {os: ubuntu-24.04-arm, arch: armv7l, package: Linux-Raspberry-Pi-ARMv7-32bit.tar.gz}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Linux' && matrix.arch != 'armv7l'
+        with:
+          python-version: "3.11"
+          architecture: ${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}
+      - if: runner.os == 'Linux' && matrix.arch != 'armv7l'
+        run: sudo apt-get update -qq && sudo apt-get install -y xvfb xauth python3-tk libtk8.6
+      - if: runner.os == 'Linux' && matrix.arch != 'armv7l'
+        run: bash build.sh ${{ matrix.arch }}
+      - if: runner.os == 'macOS'
+        run: bash build-macos-universal.sh
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.arch == 'armv7l'
+        with:
+          platforms: arm
+      - if: matrix.arch == 'armv7l'
+        run: |
+          docker run --rm --platform linux/arm/v7 -v "$(dirname "$PWD"):/tools" -w /tools/desktop-flasher arm32v7/debian:bookworm bash -ec '
+            apt-get update -qq && apt-get install -y python3-venv python3-dev python3-tk build-essential binutils zlib1g-dev xvfb xauth libffi-dev libssl-dev python3-cryptography python3-pil python3-cffi python3-yaml
+            python3 -m venv --system-site-packages /tmp/venv
+            . /tmp/venv/bin/activate
+            sed "s/cryptography==43.0.3/cryptography>=38,<=43.0.3/" requirements.txt > /tmp/arm-req.txt
+            sed "s/-r requirements.txt/-r \/tmp\/arm-req.txt/" build.sh | bash -s armv7l'
+      - if: runner.os == 'Linux'
+        name: Validate archive layout
+        run: |
+          p="out/MeshCore-${{ matrix.package }}"
+          tar -tzf "$p" > /tmp/meshcore-archive.txt
+          grep -Fx 'MeshCore' /tmp/meshcore-archive.txt
+          grep -q '^_internal/' /tmp/meshcore-archive.txt
+          sha256sum "$p"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloads-desktop-${{ matrix.arch }}
+          retention-days: 10
+          path: tools/desktop-flasher/out/MeshCore-${{ matrix.package }}
+          if-no-files-found: error
+  verify_mac_arm:
+    needs: candidates
+    timeout-minutes: 12
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads-desktop-universal2
+          path: mac-check
+      - name: Smoke-test the same exact universal archive on Apple Silicon
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          mkdir unpacked
+          ditto -x -k mac-check/MeshCore-macOS-Apple-Silicon.zip unpacked
+          lipo unpacked/MeshCore.app/Contents/MacOS/MeshCore -verify_arch arm64 x86_64
+          codesign --verify --deep --strict unpacked/MeshCore.app
+          arch -arm64 unpacked/MeshCore.app/Contents/MacOS/MeshCore --smoke-test
+          cat > window.swift <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+          import Foundation
+          let url = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
+          let id = Bundle(url: url)?.bundleIdentifier ?? ""
+          guard !id.isEmpty else { exit(2) }
+          for _ in 0..<120 {
+              let apps = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+              let pids = Set(apps.filter { $0.bundleURL?.standardizedFileURL.path == url.path }.map(\.processIdentifier))
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+              if windows.contains(where: {
+                  guard let pid = $0[kCGWindowOwnerPID as String] as? Int32, pids.contains(pid),
+                        let layer = $0[kCGWindowLayer as String] as? Int, layer == 0,
+                        let bounds = $0[kCGWindowBounds as String] as? [String: CGFloat],
+                        let width = bounds["Width"], let height = bounds["Height"] else { return false }
+                  return width >= 300 && height >= 200
+              }) {
+                  print("Visible OTA window for \(url.path)")
+                  apps.filter { pids.contains($0.processIdentifier) }.forEach { _ = $0.terminate() }
+                  exit(0)
+              }
+              Thread.sleep(forTimeInterval: 0.25)
+          }
+          fputs("No visible OTA window for \(url.path)\n", stderr)
+          exit(1)
+          SWIFT
+          swiftc window.swift -o check-window
+          open -n "$PWD/unpacked/MeshCore.app"
+          ./check-window "$PWD/unpacked/MeshCore.app"
+  windows_build:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    defaults:
+      run:
+        working-directory: .
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Tests for HTTP wire format, firmware library and WinForms dispatch
+        shell: pwsh
+        run: |
+          python -m pip install -r tools/desktop-flasher/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/desktop-flasher -p test_firmware_library.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/desktop-flasher -p test_wifi_ota_page.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & tools/desktop-flasher/test-wifi-ota-page.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build native front door and verify both bundled modes
+        shell: pwsh
+        run: |
+          & tools/desktop-flasher/windows-unified/build-unified.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloads-windows-unified
+          retention-days: 10
+          path: |
+            unified-out/ota-app-1.4.1-Windows-x86-x64.exe
+            unified-out/verified.sha256
+          if-no-files-found: error
+  windows_verify:
+    needs: windows_build
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    defaults:
+      run:
+        working-directory: .
+    runs-on: windows-2025
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads-windows-unified
+          path: verified
+      - name: Verify the exact same unified EXE on Windows Server 2025
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe = (Resolve-Path 'verified/ota-app-1.4.1-Windows-x86-x64.exe').Path
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne (Get-Content 'verified/verified.sha256' -Raw).Trim()) { throw 'Artifact mismatch' }
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools/desktop-flasher/windows-unified/Test-Unified.ps1 $exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+  create_draft:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app-downloads-141'
+    needs: [candidates, verify_mac_arm, windows_verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: ota-1.4.1-draft-only
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Fetch Android verification tools
+        run: |
+          bash tools/android-flasher/install-ci-sdk.sh "$RUNNER_TEMP/ota-release-sdk" sign
+          echo "ANDROID_HOME=$RUNNER_TEMP/ota-release-sdk" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: downloads-*
+          path: validated
+      - name: Wait for the pinned signed Android build and create a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/desktop-flasher/draft-offline-141.sh
