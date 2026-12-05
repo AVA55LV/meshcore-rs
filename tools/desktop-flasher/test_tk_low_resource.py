@@ -12,6 +12,14 @@ import app
 
 
 class TkStartupTest(unittest.TestCase):
+    def test_usb_identity_describes_interface_not_board(self):
+        from types import SimpleNamespace
+        import app
+        port=SimpleNamespace(device="COM7", description="USB Serial Device (COM7)", vid=0x303a, pid=0x1001)
+        self.assertEqual(app.usb_port_label(port), "USB JTAG/serial debug unit (COM7)")
+        port.vid=0xaaaa
+        self.assertEqual(app.usb_port_label(port), "USB Serial Device (COM7)")
+
     def test_cold_import_does_not_load_transports(self):
         subprocess.run([sys.executable, "-c",
                         "import app,sys;"

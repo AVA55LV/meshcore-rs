@@ -853,6 +853,8 @@ function Poll-PortLabels {
                 foreach ($entry in $rows) {
                     if ($entry.port -in $ports.Values -and $entry.port -match '^COM[0-9]+$') {
                         $safeName = ([string]$entry.name -replace '[\p{C}]',' ').Trim()
+                        if ($entry.vid -eq 12346 -and $entry.pid -eq 4097) { $safeName = 'USB JTAG/serial debug unit' }
+                        $safeName = ($safeName -replace ('\s*\(' + [regex]::Escape($entry.port) + '\)$'), '').Trim()
                         if ($safeName -and $safeName -ne $entry.port) {
                             $portLabels.Names[$entry.port] = "$safeName ($($entry.port))"
                         }
@@ -884,7 +886,7 @@ function Poll-PortLabels {
     try {
         $start = [Diagnostics.ProcessStartInfo]::new()
         $start.FileName = $exe
-        $start.Arguments = '-I -X utf8 -c ' + (Quote-Argument 'import json;from serial.tools import list_ports;print(json.dumps([{"port":p.device,"name":p.description} for p in list_ports.comports()]))')
+        $start.Arguments = '-I -X utf8 -c ' + (Quote-Argument 'import json;from serial.tools import list_ports;print(json.dumps([{"port":p.device,"name":p.description,"vid":p.vid,"pid":p.pid} for p in list_ports.comports()]))')
         $start.WorkingDirectory = $appDirectory
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true

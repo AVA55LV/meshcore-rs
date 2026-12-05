@@ -180,6 +180,14 @@ class Appearance:
         return header
 
 
+def usb_port_label(port):
+    description = str(port.description or "").strip()
+    if (getattr(port, "vid", None), getattr(port, "pid", None)) == (0x303A, 0x1001):
+        description = "USB JTAG/serial debug unit"
+    description = re.sub(r"\s*\(" + re.escape(port.device) + r"\)$", "", description, flags=re.I).strip()
+    return f"{description} ({port.device})" if description and description != port.device else port.device
+
+
 def file_formats(transport, disk=False):
     if transport == DFU or disk:
         return (".uf2",)
@@ -640,7 +648,7 @@ class Flasher:
         def run():
             try:
                 ports = sorted(list_ports.comports())
-                labels = {f"{port.description} ({port.device})": port.device for port in ports}
+                labels = {usb_port_label(port): port.device for port in ports}
             except Exception as exc:
                 self.events.put(("ports", (token, None, str(exc) or type(exc).__name__)))
             else:

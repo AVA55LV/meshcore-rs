@@ -33,7 +33,7 @@ async def to_thread(function, /, *args, **kwargs):
 ''')
 p=engine/'ota_app.py'
 replace(p,'import firmware_catalog\n','import firmware_catalog\nfrom legacy_compat import to_thread\n')
-replace(p,'asyncio.to_thread(','to_thread(',4)
+replace(p,'asyncio.to_thread(','to_thread(',5)
 # Python 3.8 does not expose Path.is_relative_to. Keep all other path
 # checks (including resolved-path equality, roots, and repository isolation).
 p=engine/'firmware_library.py'

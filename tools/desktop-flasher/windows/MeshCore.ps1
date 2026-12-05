@@ -886,6 +886,10 @@ function Get-PortLabels($current) {
             $port = $Matches[1]
             if ($port -notin $current) { continue }
             $labels[$port] = $device.Name
+            if ($device.PNPDeviceID -match '^USB\\VID_303A&PID_1001(?:&|\\|$)') {
+                $labels[$port] = "USB JTAG/serial debug unit ($port)"
+                continue
+            }
             if ($device.PNPDeviceID -notlike 'USB\*') { continue }
             try {
                 $id = $device.PNPDeviceID
@@ -894,7 +898,10 @@ function Get-PortLabels($current) {
                     $parentId = (Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_Parent -ErrorAction Stop).Data
                     $description = (Get-PnpDeviceProperty -InstanceId $parentId -KeyName DEVPKEY_Device_BusReportedDeviceDesc -ErrorAction Stop).Data
                 }
-                if ($description -is [string] -and $description.Trim()) { $labels[$port] = "$($description.Trim()) ($port)" }
+                if ($description -is [string] -and $description.Trim()) {
+                    $description = ($description.Trim() -replace ('\s*\(' + [regex]::Escape($port) + '\)$'), '').Trim()
+                    if ($description -and $description -ne $port) { $labels[$port] = "$description ($port)" }
+                }
             } catch { }
         }
     } catch { }
