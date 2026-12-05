@@ -42,6 +42,13 @@ def web_repeater_target(board):
                 summary=f"{WEB_REPEATER_BOARDS[board]} · Репитер · Модель выбрана вручную")
 
 
+def factory_target(board, role):
+    if board not in WEB_REPEATER_BOARDS or role not in ROLES:
+        raise ValueError("Выберите модель ESP и роль прошивки.")
+    return dict(board=board, role=role, factory=True,
+                summary=f"{WEB_REPEATER_BOARDS[board]} · {ROLE_LABELS[role]} · Установка по USB")
+
+
 def device_summary(model, version, capacity, running):
     size = int.from_bytes(running[:4], "little") if len(running) >= 12 else 0
     base_hash = running[4:12].hex() if len(running) >= 12 else ""
@@ -186,6 +193,7 @@ def parse(releases, device, source=MESHCORE_RS):
     if board not in BOARDS or role not in ROLES:
         raise ValueError("Плата не сообщила поддерживаемую модель или роль прошивки.")
     web = device.get("web_repeater", False)
+    full_only = web or device.get("factory", False)
     if web and (board not in WEB_REPEATER_BOARDS or role != 1):
         raise ValueError("Неподдерживаемая модель веб-репитера.")
     assets = []
@@ -209,7 +217,7 @@ def parse(releases, device, source=MESHCORE_RS):
                 asset_url(asset)
             except ValueError:
                 continue
-            if web:
+            if full_only:
                 if extension != ".mcfw" or not asset["build"]:
                     continue
             elif not device.get("uf2"):
@@ -219,13 +227,13 @@ def parse(releases, device, source=MESHCORE_RS):
                     continue
             elif extension != ".uf2":
                 continue
-            asset["issue"] = "" if web else update_issue(device, asset)
+            asset["issue"] = "" if full_only else update_issue(device, asset)
             assets.append(asset)
     assets.sort(key=lambda asset: (-asset["build"], asset["format"] != ".mcfd"))
     compatible = [i for i, asset in enumerate(assets) if not asset["issue"]]
-    recommended = None if web else next((i for i in compatible if not assets[i]["prerelease"]), compatible[0] if compatible else None)
+    recommended = None if full_only else next((i for i in compatible if not assets[i]["prerelease"]), compatible[0] if compatible else None)
     return dict(device=device, assets=assets, recommended=recommended,
-                latest_installed=not web and not device.get("uf2") and newest > 0
+                latest_installed=not full_only and not device.get("uf2") and newest > 0
                 and newest == device["build"] and not unknown_build)
 
 

@@ -93,6 +93,14 @@ class TkParityTest(unittest.TestCase):
             self.assertTrue(opened.wait(2))
             folder.assert_called_once_with(source)
 
+    def test_update_requires_file_and_disables_again_when_cleared(self):
+        self.ui.pick_mode(app.USB)
+        self.assertIn("disabled",self.ui.buttons["update"].state())
+        self.ui.file.set("board.mcfd")
+        self.assertNotIn("disabled",self.ui.buttons["update"].state())
+        self.ui.file.set("")
+        self.assertIn("disabled",self.ui.buttons["update"].state())
+
     def test_wifi_role_switch_uses_read_only_web_check(self):
         self.ui.pick_mode(app.TCP)
         self.root.update()
@@ -103,15 +111,18 @@ class TkParityTest(unittest.TestCase):
         self.assertIn(".mcfw",self.ui.formats.get())
         self.assertTrue(self.ui.web_form.winfo_manager())
         self.assertEqual(self.ui.web_board.get(),"")
-        self.assertEqual(self.ui.web_code_entry.cget("show"),"*")
+        self.assertEqual(self.ui.web_code_entry.cget("show"),"")
         self.assertEqual(str(self.ui.github.cget("state")),"normal")
         self.assertNotIn(".mcfd",self.ui.formats.get())
         url="http://192.168.1.37/update"
         self.ui.address.set(url)
+        self.ui.web_code_entry.insert(0,"054321")
+        self.assertEqual(self.ui.web_code_entry.get(),"054321")
         with patch.object(self.ui,"launch") as launch:
             self.ui.info.invoke()
         launch.assert_called_once_with("wifi-web-check", app.TCP, url, "")
         self.ui.wifi_mode_buttons[0].invoke()
+        self.assertEqual(self.ui.web_code.get(),"")
         self.assertEqual(self.ui.info.cget("text"),"Проверить устройство")
         self.assertIn(".mcfd",self.ui.formats.get())
 

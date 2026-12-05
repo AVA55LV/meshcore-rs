@@ -184,7 +184,7 @@ $webCodeLabel = Add-Control Label 'Код из fw wifi' 287 153 126 21 $connecti
 $webCodeLabel.Font = $smallFont
 $webCodeLabel.ForeColor = $palette.Muted
 $webCode = Add-Control TextBox '' 420 149 96 24 $connection
-$webCode.UseSystemPasswordChar = $true
+$webCode.UseSystemPasswordChar = $false
 $webCode.MaxLength = 6
 $webCode.AccessibleName = 'Шестизначный код обновления репитера'
 $webCode.Visible = $webCodeLabel.Visible = $false
@@ -595,7 +595,7 @@ function Set-Controls {
     $find.Text = if ($wifi) { 'Найти компаньона' } elseif ($ble -or $dfu) { 'Найти Bluetooth-устройства' } else { 'Найти устройства' }
     $showUsbTools = $usb -and -not $drive
     $usbFlash.Visible = $showUsbTools
-    $usbFlash.Enabled = -not $busy -and (Get-FirmwareExtension) -ne '.mcfd'
+    $usbFlash.Enabled = -not $busy
     $info.Visible = -not $dfu
     $info.Text = if ($web) { 'Найти страницу' } else { 'Проверить устройство' }
     $tips.SetToolTip($info, $(if ($web) { 'Проверяет URL, а если он пуст, ищет страницу по 192.168.4.1. Без файла и кода.' } else { 'Читает модель устройства и установленную сборку.' }))
@@ -611,7 +611,7 @@ function Set-Controls {
     $fileFit.Visible = [bool]$fit
     $invalidSelection = $seen.kind -eq 'ambiguous' -or ($dfu -and $seen.kind -ne 'dfu') -or
         ($ble -and $seen.kind -eq 'dfu')
-    $update.Enabled = -not $busy -and ($web -or (-not $fit.Blocked -and -not $invalidSelection))
+    $update.Enabled = -not $busy -and ((Get-FirmwareExtension) -in @(Get-Formats)) -and -not $fit.Blocked -and -not $invalidSelection
     if ($web) {
         $hasWebBoard = [bool](Get-WifiWebBoard)
         $browse.Enabled = $catalog.Enabled = $offline.Enabled = -not $busy -and $hasWebBoard
@@ -1091,18 +1091,19 @@ $address.Add_KeyDown({
 })
 $method.SelectedIndex = 0
 
-$browse.Add_Click({
+function Select-LocalFirmware([string[]]$formats) {
     $dialog = New-Object Windows.Forms.OpenFileDialog
     try {
         $dialog.Title = 'Выберите прошивку для вашей модели MeshCore'
-        $pattern = ((Get-Formats) | ForEach-Object { '*' + $_ }) -join ';'
+        $pattern = ($formats | ForEach-Object { '*' + $_ }) -join ';'
         $dialog.Filter = "Файлы прошивки ($pattern)|$pattern"
         if ($dialog.ShowDialog($form) -eq 'OK') {
             Set-OperationProgress ''
             Set-Firmware $dialog.FileName
         }
     } finally { $dialog.Dispose() }
-})
+}
+$browse.Add_Click({ Select-LocalFirmware @(Get-Formats) })
 $clearFile.Add_Click({
     if ((Get-FirmwareExtension) -eq '.uf2' -and $state.Drive) {
         $state.Drive = $null
@@ -1202,6 +1203,11 @@ function Show-Catalog($data,[switch]$WebRepeater) {
         $more = Add-Control Button 'Другие файлы' 18 235 198 36 $dialog
         $primary = Add-Control Button 'Скачать' 470 235 192 36 $dialog 'Primary'
         $primary.DialogResult = 'OK'
+        if (!$WebRepeater -and $method.SelectedIndex -eq 0 -and !(Uses-Uf2Drive)) {
+            $roles = Add-Control Button 'Репитер / Компаньон…' 18 277 220 32 $dialog
+            $roles.DialogResult = 'Retry'
+            $roles.Anchor = 'Bottom, Left'
+        }
         $close = Add-Control Button 'Закрыть' 542 277 120 32 $dialog 'Quiet'
         foreach ($button in @($more,$primary,$close)) { $button.Font = $dialog.Font }
         $close.Anchor = 'Bottom, Right'
@@ -1246,7 +1252,7 @@ function Show-Catalog($data,[switch]$WebRepeater) {
                 $card.BackColor = $palette.Field
                 $cardDetail.Text = ''
                 if ($recommended) {
-                    $cardTitle.Text = if ($WebRepeater) { "Доступно · $($recommended.tag)" } else { "Рекомендуем · $($recommended.tag)" }
+                     $cardTitle.Text = if ($WebRepeater -or $data.device.factory) { "Доступно · $($recommended.tag)" } else { "Рекомендуем · $($recommended.tag)" }
                     $cardDetail.Text = Get-AssetDetails $recommended
                     $card.BackColor = $palette.AccentLight
                 } elseif (!$WebRepeater -and $data.latest_installed) {
@@ -1277,7 +1283,9 @@ function Show-Catalog($data,[switch]$WebRepeater) {
         $testing.Add_CheckedChanged({ if ($testing.Checked) { & $refreshChannel } })
         $more.Add_Click({ $pick.Open = -not $pick.Open; & $toggleMore })
         & $refreshChannel
-        if ($dialog.ShowDialog($form) -eq 'OK' -and $pick.Asset) {
+        $result = $dialog.ShowDialog($form)
+        if ($result -eq 'Retry') { return @{ ChooseRole = $true } }
+        if ($result -eq 'OK' -and $pick.Asset) {
             return $pick.Asset
         }
     } finally { $dialog.Dispose() }
@@ -2037,13 +2045,14 @@ function Finish-Engine([int]$exitCode) {
             $data = ConvertFrom-Json $state.Text
             $webCatalog = $state.Mode -eq 'WifiWebCatalog'
             if ($webCatalog -and (!(Test-WifiWeb) -or $data.source -cne $state.WifiCatalogSource -or (Get-WifiWebBoard) -ne $state.WifiCatalogBoard)) { return }
-            if (!$webCatalog -and $data.device.summary) {
+            if (!$webCatalog -and !$data.device.factory -and $data.device.summary) {
                 $state.Device = $data.device
                 $state.DeviceKey = Get-ContextKey
             }
             $status.Text = 'Каталог выпусков загружен.'
             Set-Controls
             $asset = Show-Catalog $data -WebRepeater:$webCatalog
+            if ($asset -and $asset.ChooseRole) { Show-FactoryFiles -CatalogOnly; return }
             if ($asset -and (!$webCatalog -or ((Test-WifiWeb) -and (Test-WifiCatalogAsset $asset $state.WifiCatalogSource $state.WifiCatalogBoard)))) {
                 $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $asset -Depth 6 -Compress)))
                 Start-Engine 'Download' 'ota_app.py' @('--download-release',$encoded,'--download-dir',(Get-DownloadDirectory))
@@ -2233,6 +2242,60 @@ function Receive-EngineOutput {
 }
 $timer.Add_Tick({ Receive-EngineOutput })
 
+function Show-FactoryFiles([switch]$CatalogOnly) {
+    if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
+    $dialog = New-LibraryDialog $(if ($CatalogOnly) { 'Роль и модель прошивки' } else { 'Установить со стиранием данных' }) 540 325
+    try {
+        $null = Add-Control Label 'Для GitHub и офлайна выберите точную модель ESP и роль.' 16 55 507 24 $dialog
+        $model = Add-Control ComboBox '' 16 83 255 28 $dialog
+        $model.DropDownStyle = 'DropDownList'
+        $model.Items.AddRange([object[]]@('Heltec V4','Heltec V3','Seeed XIAO ESP32-C6','Heltec Wireless Paper','LilyGO T3-S3'))
+        $models = @(1,2,3,6,8)
+        $role = Add-Control ComboBox '' 286 83 238 28 $dialog
+        $role.DropDownStyle = 'DropDownList'
+        $role.Items.AddRange([object[]]@('Репитер','Компаньон'))
+        $current = Add-Control Button 'Использовать выбранный файл' 16 127 252 34 $dialog
+        $current.DialogResult = 'Yes'
+        $current.Enabled = (Get-FirmwareExtension) -in @('.mcfw','.bin')
+        $local = Add-Control Button 'Выбрать файл с ПК' 286 127 238 34 $dialog
+        $local.DialogResult = 'Retry'
+        $github = Add-Control Button 'Из GitHub' 16 171 252 34 $dialog
+        $github.DialogResult = 'OK'
+        $offlineChoice = Add-Control Button 'Офлайн' 286 171 238 34 $dialog
+        $offlineChoice.DialogResult = 'Ignore'
+        if ($CatalogOnly) { $current.Visible = $local.Visible = $offlineChoice.Visible = $false }
+        $github.Enabled = $offlineChoice.Enabled = $false
+        $enable = { $github.Enabled = $offlineChoice.Enabled = $model.SelectedIndex -ge 0 -and $role.SelectedIndex -ge 0 }
+        $model.Add_SelectedIndexChanged($enable)
+        $role.Add_SelectedIndexChanged($enable)
+        $hint = if ($CatalogOnly) { 'Будут показаны полные образы. Выбор другой роли не запускает запись.' } else { 'Выбор файла не запускает запись. Для прошивки снова откройте установку со стиранием.' }
+        $null = Add-Control Label $hint 16 216 506 47 $dialog
+        $cancel = Add-Control Button 'Отмена' 396 270 128 34 $dialog 'Quiet'
+        $cancel.DialogResult = 'Cancel'
+        $dialog.CancelButton = $cancel
+        $choice = $dialog.ShowDialog($form)
+        if ($choice -eq 'Yes' -and $current.Enabled) { Start-Ota 'NewNode'; return }
+        if ($choice -eq 'Retry') {
+            # Attach only; canceling the system picker cannot flash an old selection.
+            Select-LocalFirmware @('.mcfw','.bin')
+            return
+        }
+        if ($choice -notin @('OK','Ignore') -or !$github.Enabled) { return }
+        $boardId = $models[$model.SelectedIndex]
+        $roleId = $role.SelectedIndex + 1
+        $source = Select-FirmwareSource
+        if (!$source -or $state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
+        if ($choice -eq 'OK') {
+            Start-Engine 'Catalog' 'ota_app.py' @('--factory-catalog',"$boardId","$roleId",'--catalog-source',$source)
+        } else {
+            $state.LibrarySource = $source
+            $context = @{device=$null; board=$boardId; role=$roleId; formats=@('.mcfw'); usb=$true}
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $context -Compress)))
+            Start-Library 'Library' @('list',$encoded)
+        }
+    } finally { $dialog.Dispose() }
+}
+
 function Show-UsbRecovery {
     if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
     $dialog = New-Object Windows.Forms.Form
@@ -2258,7 +2321,7 @@ function Show-UsbRecovery {
         $dialog.CancelButton = $close
         switch ($dialog.ShowDialog($form)) {
             'Yes' { Start-Ota 'USBFlash' }
-            'No' { Start-Ota 'NewNode' }
+            'No' { Show-FactoryFiles }
         }
     } finally { $dialog.Dispose() }
 }
@@ -2428,15 +2491,22 @@ try {
         if ($SmokeTest) {
             Show-Library @{source='cm4ker/omcasm'; files=@(); total=0} -TestLayout
             $previousMode = $method.SelectedIndex
+            $method.SelectedIndex = 0
+            Set-Firmware ''
+            if ($update.Enabled) { throw 'USB update must be disabled without firmware.' }
+            Set-Firmware 'test.mcfd'
+            if (!$update.Enabled) { throw 'A selected USB delta should enable Update.' }
+            Set-Firmware ''
+            if ($update.Enabled) { throw 'Clearing firmware must disable Update.' }
             $method.SelectedIndex = 2
             Set-Firmware ''
             $wifiProfile.SelectedIndex = 1
             Set-WifiProfile
             if (!$info.Enabled -or $info.Text -ne 'Найти страницу' -or $update.Enabled -or $targetLabel.Text -notlike '*ссылка*' -or
                 $wifiProfile.Right -gt $webCodeLabel.Left -or $webCodeLabel.Right -gt $webCode.Left -or
-                $webCode.Right -gt $connection.ClientSize.Width -or !$webCode.UseSystemPasswordChar -or
+                $webCode.Right -gt $connection.ClientSize.Width -or $webCode.UseSystemPasswordChar -or $webCode.PasswordChar -ne [char]0 -or
                 $webBoard.Bottom -gt $deviceDetails.Top -or (Get-WifiWebBoard)) {
-                throw 'Wi-Fi web mode must start with an empty endpoint and a masked code field, without overlapping controls.'
+                throw 'Wi-Fi web mode must start with an empty endpoint and a visible code field, without overlapping controls.'
             }
             $address.Text = 'http://192.168.1.50/update'
             if (!$info.Enabled -or $info.Text -ne 'Найти страницу' -or $update.Enabled -or

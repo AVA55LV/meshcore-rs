@@ -522,6 +522,8 @@ async def main(argv=None, *, progress=None):
     mode.add_argument("--catalog", action="store_true", help="show releases for the selected device as JSON")
     mode.add_argument("--web-repeater-catalog", action="store_true",
                       help="show full .mcfw releases for a manually selected ESP repeater")
+    mode.add_argument("--factory-catalog", nargs=2, type=int, metavar=("BOARD", "ROLE"),
+                      help="list complete ESP USB packages without connecting to a running node")
     ap.add_argument("--web-board", type=int, help="board ID for --web-repeater-catalog")
     mode.add_argument("--download-release", help="download a catalog asset (base64-encoded JSON)")
     ap.add_argument("--download-dir", type=pathlib.Path, help="directory for the downloaded release")
@@ -553,9 +555,10 @@ async def main(argv=None, *, progress=None):
             sys.exit(str(exc))
         print(json.dumps({"path": str(path)}, ensure_ascii=False))
         return
-    if args.web_repeater_catalog:
+    if args.factory_catalog or args.web_repeater_catalog:
         try:
-            device = firmware_catalog.web_repeater_target(args.web_board)
+            device = (firmware_catalog.factory_target(*args.factory_catalog) if args.factory_catalog else
+                      firmware_catalog.web_repeater_target(args.web_board))
             result = await asyncio.to_thread(firmware_catalog.catalog, device, args.catalog_source)
         except (OSError, ValueError) as exc:
             sys.exit(str(exc))

@@ -178,7 +178,7 @@ jobs:
           if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne (Get-Content 'verified/verified.sha256' -Raw).Trim()) { throw 'Artifact mismatch' }
           powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools/desktop-flasher/windows-unified/Test-Unified.ps1 $exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-  create_draft:
+  refresh_draft:
     if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app-downloads-141'
     needs: [candidates, verify_mac_arm, windows_verify]
     runs-on: ubuntu-24.04
@@ -208,7 +208,7 @@ jobs:
         with:
           pattern: downloads-*
           path: validated
-      - name: Wait for the pinned signed Android build and create a draft
+      - name: Wait for the pinned signed Android build and refresh the existing draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tools/desktop-flasher/draft-offline-141.sh
+        run: bash tools/desktop-flasher/refresh-offline-141.sh

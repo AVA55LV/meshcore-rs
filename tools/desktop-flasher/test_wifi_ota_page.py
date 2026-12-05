@@ -82,6 +82,21 @@ class WifiOtaPageTest(unittest.TestCase):
             web_code=SimpleNamespace(get=lambda: CODE, set=Mock()),
             address=SimpleNamespace(get=lambda: text), notice=Mock(), launch=Mock())
 
+    def test_factory_catalog_filters_model_role_and_full_images_without_device(self):
+        tag = "v1.19.0-r300"
+        names = ["heltec-v4-companion-r300.mcfw", "heltec-v4-repeater-r300.mcfw",
+                 "heltec-v4-companion-r300.from-r299.mcfd", "heltec-v3-companion-r300.mcfw"]
+        release = {"tag_name": tag, "assets": [
+            {"name": n, "size": 500, "browser_download_url":
+                f"https://github.com/cm4ker/meshcore-rs/releases/download/{tag}/{n}"} for n in names]}
+        target = firmware_catalog.factory_target(1, 2)
+        catalog = firmware_catalog.parse([release], target)
+        self.assertEqual([x["name"] for x in catalog["assets"]], names[:1])
+        self.assertFalse(catalog["latest_installed"])
+        self.assertFalse(firmware_catalog.parse([release], target, firmware_catalog.OMCASM)["assets"])
+        with self.assertRaises(ValueError):
+            firmware_catalog.factory_target(7, 2)
+
     def test_find_only_checks_one_web_page_or_browses_advertisements(self):
         ui=self.gui("")
         ui.wifi_choice=app.WIFI_REPEATER

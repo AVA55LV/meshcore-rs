@@ -356,7 +356,7 @@ class Flasher:
         self.web_board.bind("<<ComboboxSelected>>", self.web_board_changed)
         ttk.Label(self.web_form, text="Свежий шестизначный код", style="FieldTitle.TLabel").grid(sticky="w")
         self.web_code = tk.StringVar()
-        self.web_code_entry = ttk.Entry(self.web_form, textvariable=self.web_code, show="*", width=1,
+        self.web_code_entry = ttk.Entry(self.web_form, textvariable=self.web_code, width=1,
                                         validate="key", validatecommand=(root.register(self.web_code_edit), "%P"),
                                         style="Mesh.TEntry")
         self.web_code_entry.grid(sticky="ew", pady=(px(4), 0))
@@ -423,6 +423,7 @@ class Flasher:
         self.address.bind("<Return>", self.target_changed)
         self.address_text.trace_add("write", self.address_changed)
         self.file.trace_add("write", self.file_changed)
+        self.web_code.trace_add("write", lambda *_: self.controls())
         self.changed()
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self.poll)
@@ -508,15 +509,72 @@ class Flasher:
             return
         menu = tk.Menu(self.root, tearoff=False)
         menu.add_command(label="Восстановить без полного стирания", command=lambda: self.start("usb"))
-        menu.add_command(label="Установить со стиранием данных…", command=lambda: self.start("new"))
+        menu.add_command(label="Установить со стиранием данных…", command=self.open_factory_files)
         try:
             button = self.buttons["recovery"]
             menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
         finally:
             menu.grab_release()
 
-    def choose(self):
-        formats = (".mcfw",) if self.is_wifi_web() else file_formats(self.method.get(), self.disk is not None)
+    def open_factory_files(self, catalog_only=False):
+        if self.busy or self.method.get() != USB or self.disk:
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Роль и модель прошивки" if catalog_only else "Установить со стиранием данных")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=self.appearance.px(14))
+        frame.pack(fill="both", expand=True)
+        has_image = pathlib.Path(self.file.get()).suffix.lower() in (".mcfw", ".bin")
+        boards = firmware_catalog.WEB_REPEATER_BOARDS
+        roles = firmware_catalog.ROLE_LABELS
+        ttk.Label(frame, text="Модель ESP и роль нужны для выбора из GitHub или офлайн.").pack(anchor="w")
+        model = ttk.Combobox(frame, values=list(boards.values()), state="readonly")
+        model.pack(fill="x", pady=4)
+        role = ttk.Combobox(frame, values=list(roles.values()), state="readonly")
+        role.pack(fill="x", pady=4)
+        source = ttk.Combobox(frame, values=list(firmware_catalog.SOURCE_LABELS.values()), state="readonly")
+        source.current(0)
+        source.pack(fill="x", pady=4)
+        def select(kind):
+            if self.busy or self.method.get() != USB or self.disk:
+                dialog.destroy()
+                return
+            if kind == "current":
+                dialog.destroy()
+                self.start("new")
+                return
+            if kind == "local":
+                dialog.destroy()
+                self.choose((".mcfw", ".bin"))
+                return
+            if model.current() < 0 or role.current() < 0:
+                messagebox.showinfo("Установка по USB", "Выберите модель ESP и роль.", parent=dialog)
+                return
+            board_id = list(boards)[model.current()]
+            role_id = list(roles)[role.current()]
+            repo = list(firmware_catalog.SOURCE_LABELS)[source.current()]
+            dialog.destroy()
+            if kind == "online":
+                self.launch("catalog-factory", USB, firmware_catalog.factory_target(board_id, role_id), repo)
+            else:
+                self.launch("library", USB, dict(board=board_id, role=role_id, formats=(".mcfw",),
+                                                 usb=True, source=repo), "")
+        for label, kind in (("Использовать выбранный файл", "current"), ("Выбрать файл с диска", "local"),
+                            ("Из GitHub", "online"), ("Офлайн", "offline")):
+            if catalog_only and kind != "online":
+                continue
+            button = ttk.Button(frame, text=label, command=lambda kind=kind: select(kind))
+            button.pack(fill="x", pady=3)
+            if kind == "current" and not has_image:
+                button.state(["disabled"])
+        ttk.Label(frame, text="Выбор другой роли не запускает прошивку.\n" if catalog_only else
+                             "После выбора из GitHub или офлайн снова откройте установку\n"
+                             "со стиранием, чтобы проверить файл и подтвердить запись.").pack(anchor="w")
+        ttk.Button(frame, text="Отмена", command=dialog.destroy).pack(anchor="e", pady=(5, 0))
+
+    def choose(self, formats=None):
+        formats = formats if formats is not None else ((".mcfw",) if self.is_wifi_web() else file_formats(self.method.get(), self.disk is not None))
         patterns = tuple(pattern for ext in formats for pattern in ("*" + ext, "*" + ext.upper()))
         path = filedialog.askopenfilename(parent=self.root, filetypes=[("Прошивка", patterns)])
         if path and pathlib.Path(path).suffix.lower() in formats:
@@ -926,8 +984,12 @@ class Flasher:
             self.file_hint.grid()
         else:
             self.file_hint.grid_remove()
+        ext = pathlib.Path(self.file.get()).suffix.lower()
+        selected = ext in ((".mcfw",) if web else file_formats(transport, self.disk is not None))
+        ready = selected and (bool(wifi_ota_page.validated(self.address.get()) and self.web_board_id() and wifi_ota_page.code_valid(self.web_code.get()))
+                              if web else not issue and not is_direct_esp_file(self.file.get()))
         self.buttons["update"].configure(text="Прошить репитер по Wi-Fi" if web else caption,
-                                         state="disabled" if self.busy or (issue and not web) else "normal")
+                                         state="normal" if not self.busy and ready else "disabled")
         if transport == USB and not (self.disk or is_uf2):
             self.buttons["recovery"].grid()
             self.buttons["recovery"].configure(state="disabled" if self.busy else "normal")
@@ -1234,6 +1296,8 @@ class Flasher:
             with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
                 if op == "catalog-uf2":
                     self.events.put(("catalog", firmware_catalog.catalog(firmware_catalog.uf2_target(board, target), path)))
+                elif op == "catalog-factory":
+                    self.events.put(("catalog", firmware_catalog.catalog(target, path)))
                 elif op == "catalog-web":
                     self.events.put(("catalog", firmware_catalog.catalog(firmware_catalog.web_repeater_target(target), path)))
                 elif op == "download":
@@ -1683,6 +1747,11 @@ class Flasher:
         ttk.Label(frame, text=catalog["device"]["summary"], wraplength=width - px(34),
                   style="Screen.TLabel").pack(anchor="w", pady=(0, px(10)))
 
+        if self.method.get() == USB and not self.disk:
+            def roles():
+                dialog.destroy()
+                self.open_factory_files(catalog_only=True)
+            ttk.Button(frame, text="Репитер / Компаньон…", command=roles).pack(anchor="w", pady=(0, px(8)))
         channels = ttk.Frame(frame, style="Screen.TFrame")
         channels.pack(fill="x", pady=(0, px(12)))
         channels.columnconfigure((0, 1), weight=1, uniform="channel")
@@ -1733,7 +1802,8 @@ class Flasher:
                 featured = ttk.Frame(content, style="Recommendation.TFrame", padding=px(14))
                 featured.pack(fill="x")
                 featured.columnconfigure(0, weight=1)
-                ttk.Label(featured, text="Подходит для вашего устройства", style="RecommendTitle.TLabel").grid(
+                ttk.Label(featured, text="Для выбранной модели и роли" if catalog["device"].get("factory")
+                          else "Подходит для вашего устройства", style="RecommendTitle.TLabel").grid(
                     row=0, column=0, sticky="w")
                 ttk.Label(featured, text=choice["tag"], style="RecommendBuild.TLabel", wraplength=width - px(72)).grid(
                     row=1, column=0, sticky="w", pady=(px(4), 0))
