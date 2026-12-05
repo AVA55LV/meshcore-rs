@@ -63,7 +63,7 @@ p.write_text(s,encoding="utf-8")
 for name in ('PortableLauncher.cs','CachedEngine.cs','MeshCore.ps1'):
     shutil.copyfile(single/name,target/name)
 p=target/'MeshCore.ps1'
-replace(p,"$form.Text = 'ota-app 1.5.0 · MeshCore'","$form.Text = 'ota-app 1.5.0 · MeshCore Legacy (Windows 7 / 8.x)'")
+replace(p,"$form.Text = 'MeshCore OTA 1.5.0'","$form.Text = 'MeshCore OTA 1.5.0 Legacy (Windows 7 / 8.x)'")
 replace(p,'''        $tile.Tag.Fill = if ($active)''','''        if ($tile.Tag.Mode -eq 1) {
             $tile.Enabled = $false
             $tile.AccessibleDescription = 'Bluetooth LE недоступен в Legacy. Используйте USB или Wi-Fi.'

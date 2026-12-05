@@ -63,7 +63,7 @@ s=require_replace(s,'            File.WriteAllText(Path.Combine(staging, ".ready
             File.WriteAllText(Path.Combine(staging, ".ready"), BundleSha);''')
 (out/'CachedEngine.cs').write_text(s,encoding="utf-8")
 m=(fast/'MeshCore.ps1').read_text(encoding='utf-8-sig')
-l=(legacy/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app 1.5.0 · MeshCore Legacy (Windows 7 / 8.x)','ota-app 1.5.0 · MeshCore (режим совместимости)').replace('Legacy: USB и Wi-Fi, без Bluetooth LE','Режим совместимости: USB и Wi-Fi, без Bluetooth LE')
+l=(legacy/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('MeshCore OTA 1.5.0 Legacy (Windows 7 / 8.x)','MeshCore OTA 1.5.0 (режим совместимости)').replace('Legacy: USB и Wi-Fi, без Bluetooth LE','Режим совместимости: USB и Wi-Fi, без Bluetooth LE')
 (out/'MeshCore.ps1').write_text(m,encoding='utf-8-sig')
 (out/'MeshCore.Legacy.ps1').write_text(l,encoding='utf-8-sig')
 (out/'BundleIdentity.cs').write_text('''internal static class BundleIdentity {
