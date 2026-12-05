@@ -4,7 +4,7 @@ import re, json, sys
 
 root = Path(__file__).resolve().parents[1]
 src = Path(__file__).with_name("meshcore-rs-console.tsv")
-rows = [line.split("\t") for line in src.read_text().splitlines() if line and not line.startswith("#")]
+rows = [line.split("\t") for line in src.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
 assert all(len(row) == 5 and row[1] in {"read", "action"} and row[0] in {"both", "rep", "comp"} for row in rows)
 assert len({r[2] for r in rows}) == len(rows)
 for r in rows:
@@ -23,7 +23,7 @@ targets = [("desktop-flasher/usb_text_console.py", "py"), ("desktop-flasher/wind
            ("desktop-flasher/windows-fast-release/MeshCore.ps1", "ps1"), ("android-flasher/src/UsbConsoleCommands.java", "java")]
 for name, lang in targets:
     f = root / name
-    a = f.read_bytes().decode("utf-8")
+    a = f.read_bytes().decode("utf-8").replace("\r\n", "\n")
     b = re.sub(r"(?<=CONSOLE_CATALOG_BEGIN\n).*?(?=\n[^\n]*CONSOLE_CATALOG_END)",
                lambda _: payload[lang], a, count=1, flags=re.S)
     assert a != b or payload[lang] in a, name

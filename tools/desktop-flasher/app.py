@@ -125,6 +125,14 @@ class Appearance:
         self.button("Page", SCREEN, ACCENT_LIGHT, ACCENT, disabled_fill=SCREEN)
         self.button("RecommendAction", ACCENT, BRAND, PANEL, disabled_fill=DISABLED)
 
+        # Radio semantics without an extra indicator: keyboard accessible segmented filters.
+        self.style.layout("Catalog.TRadiobutton", self.style.layout("TButton"))
+        self.style.configure("Catalog.TRadiobutton", background=FIELD, foreground=MUTED,
+                             font=self.strong, relief="flat", borderwidth=0,
+                             padding=(self.px(10), self.px(6)))
+        self.style.map("Catalog.TRadiobutton",
+                       background=[("selected", ACCENT), ("active", ACCENT_LIGHT)],
+                       foreground=[("selected", PANEL)])
         for widget in ("TEntry", "TCombobox"):
             name = f"Mesh.{widget}"
             self.style.configure(name, foreground=INK, fieldbackground=FIELD, background=FIELD,
@@ -1583,6 +1591,9 @@ class Flasher:
                 return
             self.launch("catalog-uf2", transport, role, catalog_source, board)
             return
+        if op == "catalog" and transport == USB:
+            self.launch("catalog-usb-index", USB, catalog_source, "")
+            return
         if op != "scan" and not target:
             self.notice("Выберите порт или устройство либо укажите адрес платы.")
             return
@@ -1723,8 +1734,9 @@ class Flasher:
                     self.events.put(("file", str(file)))
                 elif op == "library":
                     self.events.put(("library", ("saved", firmware_library.saved(target))))
-                elif op == "library-index":
-                    self.events.put(("library", ("index", firmware_library.index(source=target))))
+                elif op in ("library-index", "catalog-usb-index"):
+                    page = "usb-catalog" if op == "catalog-usb-index" else "index"
+                    self.events.put(("library", (page, firmware_library.index(source=target))))
                 elif op == "library-sync":
                     result = firmware_library.sync(*target, source=path["source"], progress=progress)
                     print(f"Скачано: {result['downloaded']}. Уже в библиотеке: {result['existing']}.")
@@ -1934,7 +1946,9 @@ class Flasher:
                     self.pending_library = None
                     if page == "saved":
                         self.show_library(data)
-                    else:
+                    elif page == "usb-catalog" and self.method.get() == USB and not self.disk:
+                        self.show_usb_catalog(data)
+                    elif page == "index":
                         self.show_library_index(data)
         self.root.after(100 if self.busy or self.bt_scan_active or self.port_search is not None else 400, self.poll)
 
@@ -2063,6 +2077,88 @@ class Flasher:
         refresh()
         height = min(px(470), self.root.winfo_screenheight() - px(75))
         dialog.geometry(f"{min(px(640), self.root.winfo_screenwidth()-px(36))}x{height}")
+
+    def show_usb_catalog(self, data):
+        dialog, panel = self.library_window("Прошивки из GitHub", data["source"])
+        px = self.appearance.px
+        info = "Можно скачать без подключения платы. Выбор файла не запускает прошивку."
+        ttk.Label(panel, text=info, style="Surface.TLabel", wraplength=px(620)).pack(anchor="w", pady=(0, px(10)))
+        known = self.selected_device() or {}
+        default_board = known.get("board", 0)
+        if known.get("text_only"):
+            default_board = firmware_library.usb_console_board(known.get("model", ""))
+        options = [(0,"Все модели")] + sorted(((int(k),v) for k,v in data["boards"].items()),key=lambda row:row[1])
+        toolbar = ttk.Frame(panel,style="Surface.TFrame")
+        toolbar.pack(fill="x")
+        ttk.Label(toolbar,text="Роль",style="FieldTitle.TLabel").grid(row=0,column=0,sticky="w")
+        ttk.Label(toolbar,text="Модель",style="FieldTitle.TLabel").grid(row=0,column=1,sticky="w",padx=(px(14),0))
+        choices = ttk.Frame(toolbar,style="Surface.TFrame")
+        choices.grid(row=1,column=0,sticky="w",pady=(px(4),px(9)))
+        role = tk.IntVar(value=known.get("role") if known.get("role") in (1,2) else 2)
+        for label, code in (("Компаньон",2),("Репитер",1)):
+            ttk.Radiobutton(choices,text=label,style="Catalog.TRadiobutton",variable=role,value=code,command=lambda:refresh()).pack(side="left",padx=(0,px(7)))
+        model = ttk.Combobox(toolbar,state="readonly",values=[title for _,title in options],style="Mesh.TCombobox",width=22)
+        model.grid(row=1,column=1,sticky="ew",pady=(px(4),px(9)),padx=(px(14),0))
+        toolbar.columnconfigure(1,weight=1)
+        model.current(next((k for k,(b,_) in enumerate(options) if b == default_board),0))
+        row = ttk.Frame(panel,style="Surface.TFrame")
+        row.pack(fill="x",pady=(0,px(6)))
+        ttk.Label(row,text="Выпуски",style="FieldTitle.TLabel").pack(side="left",padx=(0,px(9)))
+        testing = tk.BooleanVar()
+        for label, code in (("Релизные",False),("Тестовые",True)):
+            ttk.Radiobutton(row,text=label,style="Catalog.TRadiobutton",variable=testing,value=code,command=lambda:refresh()).pack(side="left",padx=(0,px(8)))
+        listing = ttk.Frame(panel,style="Surface.TFrame")
+        listing.pack(fill="both",expand=True,pady=(0,px(5)))
+        scrollbar = ttk.Scrollbar(listing,orient="vertical")
+        scrollbar.pack(side="right",fill="y")
+        files = tk.Listbox(listing,exportselection=False,height=7,yscrollcommand=scrollbar.set,relief="flat",activestyle="none",highlightthickness=1)
+        files.pack(side="left",fill="both",expand=True)
+        scrollbar.configure(command=files.yview)
+        hint = tk.StringVar(value="")
+        ttk.Label(panel,textvariable=hint,style="Surface.TLabel",wraplength=px(618)).pack(anchor="w",pady=(px(3),px(6)))
+        footer = ttk.Frame(panel,style="Surface.TFrame")
+        footer.pack(fill="x")
+        visible = []
+
+        def choose():
+            indexes = files.curselection()
+            if indexes and self.method.get() == USB and not self.busy and not self.disk:
+                chosen = visible[indexes[0]]
+                dialog.destroy()
+                self.launch("download",USB,chosen,"")
+
+        def recommend():
+            port = self.target()
+            if self.busy or self.method.get() != USB or self.disk or not port or not (self.selected_device() or {}).get("build"):
+                return
+            dialog.destroy()
+            self.launch("catalog",USB,port,data["source"])
+
+        use = ttk.Button(footer,text="Скачать",command=choose,style="Primary.TButton")
+        use.pack(side="right")
+        ttk.Button(footer,text="Закрыть",command=dialog.destroy).pack(side="right",padx=px(8))
+        if known.get("build") and known.get("role") in (1,2):
+            ttk.Button(footer,text="Подобрать для платы",command=recommend,style="Link.TButton").pack(side="left")
+
+        def refresh(_=None):
+            picked = options[model.current()][0]
+            visible[:] = firmware_library.usb_catalog_files(data,picked,role.get(),testing.get())
+            files.delete(0,"end")
+            for asset in visible:
+                files.insert("end", f"{asset['tag']}   ·   {asset['name']}")
+            if visible:
+                files.selection_set(0)
+            use.configure(state="normal" if visible else "disabled")
+            hint.set(f"Файлов: {len(visible)}. Полные образы; дельты подбираются для подключённой платы."
+                     if visible else ("Нет тестовых файлов для выбранных фильтров." if testing.get()
+                           else "Нет релизных файлов. Можно посмотреть вкладку «Тестовые»."))
+        model.bind("<<ComboboxSelected>>",refresh)
+        files.bind("<Double-1>",lambda _:choose())
+        files.bind("<Return>",lambda _:choose())
+        refresh()
+        dialog.minsize(px(560),px(450))
+        dialog.geometry(f"{px(660)}x{px(510)}")
+        return dialog
 
     def show_library_index(self, data):
         dialog, panel = self.library_window("Скачать набор", data["source"])

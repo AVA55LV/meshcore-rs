@@ -387,13 +387,14 @@ $state = @{
     ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; DfuResetOutcome = ''; DfuResetError = ''; LibrarySource = 'cm4ker/meshcore-rs'
 }
 $transferModes = @('Download','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
-$structuredModes = @('AppVersion','UsbDiscovery','Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','LibrarySync','LibraryCheck')
+$structuredModes = @('AppVersion','UsbDiscovery','Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','UsbCatalogIndex','LibrarySync','LibraryCheck')
 $operationTitles = @{
     AppVersion = 'Проверка версии ota-app'
     UsbDiscovery = 'Поиск USB-нод'
     Download = 'Загрузка прошивки из GitHub'
     Library = 'Чтение сохранённых прошивок'
     LibraryIndex = 'Загрузка списка выпусков'
+    UsbCatalogIndex = 'Прошивки из GitHub'
     LibrarySync = 'Загрузка офлайн-набора'
     LibraryCheck = 'Проверка сохранённого файла'
     Update = 'Обновление прошивки'
@@ -1658,6 +1659,100 @@ function Show-LibraryIndex($data) {
     } finally { $dialog.Dispose() }
 }
 
+function Show-UsbCatalog($data,[switch]$TestLayout) {
+    $project = if ($data.source -eq 'cm4ker/omcasm') {'OMCASM'} else {'MeshCore-RS'}
+    $dialog = New-LibraryDialog "Прошивки из GitHub · $project" 690 478
+    try {
+        $null = Add-Control Label 'Можно скачать без подключения платы. Выбор файла не запускает прошивку.' 18 53 652 23 $dialog
+        $null = Add-Control Label 'Роль' 18 86 260 19 $dialog
+        $null = Add-Control Label 'Модель' 300 86 370 19 $dialog
+        $rolePanel = Add-Control Panel '' 18 108 270 35 $dialog
+        $companion = Add-Control RadioButton 'Компаньон' 0 0 128 33 $rolePanel
+        $repeater = Add-Control RadioButton 'Репитер' 133 0 130 33 $rolePanel
+        $model = Add-Control ComboBox '' 300 109 370 31 $dialog
+        $model.DropDownStyle = 'DropDownList'
+        $modelIds = @(0) + @($data.boards.PSObject.Properties | Sort-Object Value | ForEach-Object { [int]$_.Name })
+        $null = $model.Items.Add('Все модели')
+        foreach ($id in $modelIds | Select-Object -Skip 1) { $null = $model.Items.Add($data.boards.PSObject.Properties["$id"].Value) }
+        $channelPanel = Add-Control Panel '' 18 152 310 33 $dialog
+        $released = Add-Control RadioButton 'Релизные' 0 0 140 32 $channelPanel
+        $testing = Add-Control RadioButton 'Тестовые' 148 0 140 32 $channelPanel
+        foreach ($choice in @($companion,$repeater,$released,$testing)) {
+            $choice.Appearance = 'Button'
+            $choice.TextAlign = 'MiddleCenter'
+            $choice.FlatStyle = 'Flat'
+            $choice.FlatAppearance.CheckedBackColor = $palette.Accent
+            $choice.Add_CheckedChanged({
+                param($sender,$eventArgs)
+                $sender.ForeColor = if ($sender.Checked) { [Drawing.Color]::White } else { $palette.Ink }
+            })
+        }
+        $model.SelectedIndex = 0
+        $companion.Checked = $released.Checked = $true
+        $device = if (!$TestLayout -and $state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
+        if ($device) {
+            $id = [int]$device.board
+            if ($device.text_only) {
+                $id = switch -Exact ($device.model) {
+                    'Heltec V4' {1} 'Heltec V4 OLED' {1} 'Heltec V4.3 OLED' {1}
+                    'Heltec V3' {2} 'Seeed XIAO ESP32-C6' {3} 'XIAO ESP32-C6' {3}
+                    'Heltec Wireless Paper' {6} 'LilyGO T3-S3' {8} default {0}
+                }
+            }
+            $model.SelectedIndex = [Math]::Max(0,[array]::IndexOf($modelIds,[int]$id))
+            if ($device.role -eq 1) { $repeater.Checked = $true }
+        }
+        $list = Add-Control ListBox '' 18 196 652 178 $dialog
+        $summary = Add-Control Label '' 18 385 652 38 $dialog
+        $close = Add-Control Button 'Закрыть' 408 429 120 31 $dialog 'Quiet'
+        $close.DialogResult = 'Cancel'
+        $dialog.CancelButton = $close
+        $download = Add-Control Button 'Скачать' 538 429 132 31 $dialog 'Primary'
+        $download.DialogResult = 'OK'
+        $dialog.AcceptButton = $download
+        if ($device.build -and $device.role -in @(1,2) -and (Get-Target)) {
+            $recommend = Add-Control Button 'Подобрать для платы' 18 429 194 31 $dialog 'Quiet'
+            $recommend.DialogResult = 'Retry'
+        }
+        $values = @{Rows=@()}
+        $refresh = {
+            $needed = $modelIds[$model.SelectedIndex]
+            $roleId = if ($repeater.Checked) { 1 } else { 2 }
+            $values.Rows = @(foreach ($v in $data.versions) {
+                if ([bool]$v.prerelease -ne $testing.Checked) { continue }
+                $v.assets | Where-Object { $_.role -eq $roleId -and $_.format -in @('.mcfw','.uf2') -and (!$needed -or $_.board -eq $needed) }
+            })
+            $list.Items.Clear()
+            foreach ($asset in $values.Rows) { [void]$list.Items.Add("$($asset.tag)  ·  $($asset.name)") }
+            if ($list.Items.Count) { $list.SelectedIndex = 0 }
+            $download.Enabled = $list.SelectedIndex -ge 0
+            $summary.Text = if ($values.Rows.Count) { "Файлов: $($values.Rows.Count). Полные образы. Дельты подбираются для подключённой платы." }
+                            elseif ($testing.Checked) { 'Нет тестовых файлов для выбранных фильтров.' }
+                            else { 'Нет релизных файлов. Можно посмотреть вкладку «Тестовые».' }
+        }
+        $model.Add_SelectedIndexChanged($refresh)
+        foreach ($radio in @($companion,$repeater,$released,$testing)) { $radio.Add_CheckedChanged($refresh) }
+        $list.Add_SelectedIndexChanged({ $download.Enabled = $list.SelectedIndex -ge 0 })
+        $list.Add_DoubleClick({ if ($download.Enabled) { $download.PerformClick() } })
+        & $refresh
+        if ($TestLayout) {
+            if ($values.Rows.Count -ne 1 -or $values.Rows[0].name -ne 'comp.mcfw' -or !$download.Enabled) {
+                throw 'Default USB catalog should list only full companion release images.'
+            }
+            $repeater.Checked = $true
+            if ($values.Rows.Count -ne 1 -or $values.Rows[0].name -ne 'rep.mcfw') { throw 'USB catalog repeater filter failed.' }
+            $testing.Checked = $true
+            if ($values.Rows.Count -ne 1 -or $values.Rows[0].name -ne 'test.mcfw') { throw 'USB catalog test channel filter failed.' }
+            $model.SelectedIndex = 2
+            if ($values.Rows.Count -or $download.Enabled) { throw 'USB catalog must disable download when the model does not match.' }
+            return
+        }
+        $answer = $dialog.ShowDialog($form)
+        if ($answer -eq 'Retry' -and $device.build) { return @{ Recommend=$true } }
+        if ($answer -eq 'OK' -and $list.SelectedIndex -ge 0) { return @{ Asset=$values.Rows[$list.SelectedIndex] } }
+    } finally { $dialog.Dispose() }
+}
+
 function Select-FirmwareSource {
     $dialog = New-Object Windows.Forms.Form
     try {
@@ -1869,6 +1964,11 @@ function Start-Ota([string]$mode) {
         $catalogSource = Select-FirmwareSource
         if (!$catalogSource) { return }
         if ($transport -eq 3 -or $drive) { Start-Catalog @() $catalogSource; return }
+        if ($transport -eq 0) {
+            $state.LibrarySource = $catalogSource
+            Start-Library 'UsbCatalogIndex' @('index')
+            return
+        }
     }
     $flashing = $mode -in @('Update','USBFlash','NewNode','Export')
     if ($flashing) {
@@ -2143,6 +2243,19 @@ function Finish-Engine([int]$exitCode) {
             if ($selection.roles) { Show-FactoryFiles -LibraryOnly }
             elseif ($selection.download) { Start-Library 'LibraryIndex' @('index') }
             elseif ($selection.asset) { Start-Library 'LibraryCheck' @('check',$selection.asset.path,$selection.asset.digest) }
+        }
+        'UsbCatalogIndex' {
+            if ($method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
+            $data = ConvertFrom-Json $state.Text
+            $status.Text = 'Список выпусков загружен.'
+            Set-Controls
+            $selection = Show-UsbCatalog $data
+            if ($selection.Recommend -and (Get-Target) -match '^COM[0-9]+$') {
+                Start-Catalog @('--port',(Get-Target)) $data.source
+            } elseif ($selection.Asset -and $selection.Asset.source -ceq $data.source) {
+                $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $selection.Asset -Depth 6 -Compress)))
+                Start-Engine 'Download' 'ota_app.py' @('--download-release',$encoded,'--download-dir',(Get-DownloadDirectory))
+            }
         }
         'LibraryIndex' {
             $status.Text = 'Список выпусков загружен.'
@@ -3022,6 +3135,8 @@ try {
         if ($SmokeTest) {
             Show-Library @{source='cm4ker/omcasm'; files=@(); total=0} -TestLayout
             Show-UsbConsole -TestLayout
+            $usbFixture = ConvertFrom-Json '{"source":"cm4ker/meshcore-rs","boards":{"1":"Heltec V4","2":"Seeed"},"versions":[{"prerelease":false,"assets":[{"board":1,"role":1,"name":"rep.mcfw","format":".mcfw"},{"board":1,"role":2,"name":"comp.mcfw","format":".mcfw"},{"board":1,"role":1,"name":"rep.mcfd","format":".mcfd"}]},{"prerelease":true,"assets":[{"board":1,"role":1,"name":"test.mcfw","format":".mcfw"}]}]}'
+            Show-UsbCatalog $usbFixture -TestLayout
             $previousMode = $method.SelectedIndex
             $method.SelectedIndex = 0
             Set-Firmware ''

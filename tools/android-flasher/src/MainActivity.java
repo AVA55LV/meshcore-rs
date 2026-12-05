@@ -2340,12 +2340,15 @@ public class MainActivity extends Activity {
 
 
     void chooseRelease(){
-        if(busy)return;
-        if(!factoryScreen()){chooseNormalReleaseSource();return;}
-        new AlertDialog.Builder(this).setTitle("Прошивки из GitHub")
-            .setItems(new String[]{"Подобрать для подключённой платы","Репитер / Компаньон…"},(dialog,which)->{
-                if(which==0)chooseNormalReleaseSource();else chooseFactoryModel(true);
-            }).setNegativeButton("Отмена",null).show();
+        if(!busy)chooseNormalReleaseSource();
+    }
+
+    void recommendUsbRelease(FirmwareReleases.Source source){
+        Ota.Device current=checkedDeviceForSelection();
+        if(factoryScreen()&&current!=null&&!current.textOnly&&current.build!=0){
+            catalogSource=source;
+            ask("catalog");
+        }
     }
 
     private void chooseNormalReleaseSource(){
@@ -2363,6 +2366,11 @@ public class MainActivity extends Activity {
             return;
         }
         if(usesUf2Drive()){selectUf2Drive(CATALOG_UF2);return;}
+        if(mode()==0){
+            libraryWork("Загрузка списка выпусков "+source.label+"…",false,()->FirmwareLibrary.versions(source),
+                versions->{if(factoryScreen())FirmwareLibraryDialogs.showUsbCatalog(this,versions,source,checkedDeviceForSelection());});
+            return;
+        }
         if(mode()!=3){ask("catalog");return;}
         DfuBoard board=selectedDfuBoard();
         if(board!=null)loadReleases(FirmwareReleases.Target.uf2(board));

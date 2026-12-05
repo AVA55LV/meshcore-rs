@@ -146,6 +146,20 @@ def build_index(releases, source=MESHCORE_RS):
     return sorted(versions, key=lambda r: (r["prerelease"], -r["build"]))
 
 
+def usb_console_board(model):
+    return {"Heltec V4":1,"Heltec V4 OLED":1,"Heltec V4.3 OLED":1,"Heltec V3":2,
+            "Seeed XIAO ESP32-C6":3,"XIAO ESP32-C6":3,"Heltec Wireless Paper":6,
+            "LilyGO T3-S3":8,"LilyGo T3-S3":8}.get(model,0)
+
+
+def usb_catalog_files(data,board,role,testing):
+    if role not in (1,2):
+        return []
+    return [asset for release in data["versions"] if bool(release["prerelease"]) == bool(testing)
+            for asset in release["assets"] if asset["role"] == role and
+            asset["format"] in (".mcfw",".uf2") and (not board or asset["board"] == board)]
+
+
 def write_atomic(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
