@@ -154,6 +154,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & tools/desktop-flasher/test-wifi-ota-page.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & tools/desktop-flasher/Test-WindowsFirmwareSelection.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build native front door and verify both bundled modes
         shell: pwsh
         run: |

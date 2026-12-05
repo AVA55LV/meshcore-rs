@@ -166,6 +166,84 @@ class EspBackupTests(unittest.TestCase):
                 eb.restore("destination", self.file, self.label, scope="settings", acknowledge_replacement=True)
             write.assert_not_called()
 
+    @staticmethod
+    def journal(data, sequence=1):
+        header = struct.pack("<4sIII", b"MCRS", sequence, len(data), zlib.crc32(data))
+        return (header + data).ljust(eb.SECTOR, b"\xff")
+
+    def selective_fixture(self, role="repeater"):
+        parts, length = self.settings_fixture()
+        raw = bytearray(self.image)
+        start = parts["ota_0"][0]
+        raw[start + 23] = 1
+        raw[start + 32:start + 36] = bytes.fromhex("3254cdab")
+        base, size = parts["meshcore" if role == "repeater" else "companion"]
+        raw[base:base + size] = b"\xff" * size
+        raw[base:base+eb.SECTOR] = self.journal(b"synthetic identity without actual key".ljust(96, b"K"), 6)
+        raw[base+eb.SECTOR:base+2*eb.SECTOR] = self.journal(bytes(range(96)), 5)
+        raw[base+2*eb.SECTOR:base+3*eb.SECTOR] = self.journal(b"name=Test configuration", 3)
+        raw[base+4*eb.SECTOR:base+5*eb.SECTOR] = self.journal(b"", 2)
+        self.image = raw
+        return parts, base, length
+
+    def test_selective_archives_exclude_other_areas_and_select_latest_record(self):
+        parts, base, length = self.selective_fixture()
+        key_file = self.file.with_name("key.mcobak")
+        with patch("usb_flash.validate_esp_image", return_value=length):
+            eb.backup("source", self.file, self.label, scope="settings-only", role="repeater")
+            self.stub.read_flash.reset_mock()
+            eb.backup("source", key_file, self.label, scope="key-only", role="repeater")
+        settings, entries = eb.checked_selective(self.file)
+        self.assertEqual(settings["format"], eb.SELECTIVE_FORMAT)
+        self.assertEqual(entries, {1: b"name=Test configuration", 2: b""})
+        self.assertEqual(eb.checked_selective(key_file)[1], {0: self.image[base+16:base+112]})
+        for address, _ in (call.args for call in self.stub.read_flash.call_args_list):
+            self.assertFalse(any(off <= address < off + size for off,size in
+                                (parts["nvs"], parts["companion"])))
+
+    def test_selective_restore_writes_only_inactive_blob_sectors(self):
+        _, base, length = self.selective_fixture("companion")
+        with patch("usb_flash.validate_esp_image", return_value=length):
+            eb.backup("source", self.file, self.label, scope="settings-only", role="companion")
+            old = bytes(self.image[base:base+2*eb.SECTOR])
+            def write(stub, chip, address, path):
+                sector = path.read_bytes()
+                self.assertEqual(len(sector), eb.SECTOR)
+                self.image[address:address+eb.SECTOR] = sector
+            with patch("usb_flash.write_verified", side_effect=write) as writer:
+                eb.restore("target", self.file, self.label, scope="settings-only", acknowledge_replacement=True)
+            self.assertEqual([call.args[2] for call in writer.call_args_list],
+                             [base+3*eb.SECTOR, base+5*eb.SECTOR])
+            self.assertEqual(bytes(self.image[base:base+2*eb.SECTOR]), old)
+            self.assertEqual(eb.latest_blob(self.stub, base, 1)[0], (4, b"name=Test configuration", 1))
+
+    def test_selective_restore_refuses_wrong_scope_hash_and_exhausted_sequence_before_write(self):
+        parts, base, length = self.selective_fixture()
+        with patch("usb_flash.validate_esp_image", return_value=length), patch("usb_flash.write_verified") as write:
+            eb.backup("source", self.file, self.label, scope="settings-only", role="repeater")
+            with self.assertRaisesRegex(ValueError, "тип копии"):
+                eb.restore("target", self.file, self.label, scope="key-only", acknowledge_replacement=True)
+            self.image[parts["ota_0"][0]+80] ^= 0x11
+            with self.assertRaisesRegex(ValueError, "та же активная сборка"):
+                eb.restore("target", self.file, self.label, scope="settings-only", acknowledge_replacement=True)
+            self.image[parts["ota_0"][0]+80] ^= 0x11
+            self.image[base+4*eb.SECTOR:base+5*eb.SECTOR] = self.journal(b"", 0xffffffff)
+            with self.assertRaisesRegex(ValueError, "Счётчик"):
+                eb.restore("target", self.file, self.label, scope="settings-only", acknowledge_replacement=True)
+            write.assert_not_called()
+
+    def test_selective_malformed_record_never_exposes_unrelated_data(self):
+        _, base, length = self.selective_fixture()
+        self.image[base+2*eb.SECTOR+16] ^= 0x01
+        with patch("usb_flash.validate_esp_image", return_value=length):
+            with self.assertRaisesRegex(ValueError, "журнале ESP"):
+                eb.backup("source", self.file, self.label, scope="settings-only", role="repeater")
+        self.assertFalse(self.file.exists())
+        for data in (struct.pack("<BH", 0, 96) + bytes(96), struct.pack("<BH", 1, 200) + b"x",
+                     b"\x01\x01\x00x\x01\x01\x00y"):
+            with self.subTest(data=data[:4]), self.assertRaises(ValueError):
+                eb.decode_records(data, "settings-only", "repeater")
+
 
 if __name__ == "__main__":
     unittest.main()

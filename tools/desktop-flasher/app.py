@@ -228,6 +228,23 @@ def file_formats(transport, disk=False):
     return formats + (".uf2",) if transport == USB else formats
 
 
+def exact_catalog_board(data, device):
+    """External catalog IDs are repo-local. Match exact model slugs, never prefixes."""
+    if not device or device.get("role") not in data.get("roles", (1, 2)):
+        return 0
+    boards = {int(k): title for k, title in data["boards"].items()}
+    if not data.get("external"):
+        board = device.get("board", 0)
+        return board if board in boards and not device.get("text_only") else 0
+    model = device.get("model", "")
+    if not model or device.get("text_only") or not device.get("board"):
+        return 0
+    def key(name):
+        return tuple(re.findall(r"[a-z0-9]+", name.casefold()))
+    matches = [board for board, title in boards.items() if key(model) == key(title)]
+    return matches[0] if len(matches) == 1 else 0
+
+
 class LogStream(io.TextIOBase):
     def __init__(self, events):
         self.events = events
@@ -406,6 +423,7 @@ class Flasher:
         self.web_form.grid_remove()
         self.web_url_seen = None
         self.console_window = None
+        self.console_pending = False
         self.erase_flash = tk.BooleanVar(value=False)
         self.erase_key = None
         self.erase_toggle = ttk.Checkbutton(firmware, text="Очистить память перед прошивкой",
@@ -572,12 +590,17 @@ class Flasher:
             button.state(["disabled"])
         ttk.Button(footer, text="Закрыть", command=dialog.destroy).pack(side="right")
 
-    def open_usb_console(self):
+    def open_usb_console(self, *, refresh_ports=True):
         if self.busy or self.disk or self.method.get() != USB or self.console_window:
             return
         if self.port_search is not None:
-            self.notice("Подождите, пока закончится поиск USB-портов.")
+            self.console_pending = True
             return
+        if refresh_ports and not self.labels:
+            self.console_pending = True
+            self.ports()
+            return
+        self.console_pending = False
         from usb_text_console import BAUDS, ENDINGS, TextSerial, console_help, console_hints
 
         modal = self.console_window = tk.Toplevel(self.root)
@@ -591,11 +614,6 @@ class Flasher:
         actions.pack(fill="x")
         ports = dict(self.labels)
         # Keep the OS port list, not the set of devices that answered OTA.
-        if not ports:
-            try:
-                ports = {usb_port_label(p): p.device for p in list_ports.comports()}
-            except OSError:
-                ports = {}
         selected = next((name for name, path in ports.items() if path == self.target()), "")
         if not selected and len(ports) == 1:
             selected = next(iter(ports))
@@ -611,7 +629,7 @@ class Flasher:
         dtr = tk.BooleanVar(value=bool(re.search("JTAG|TinyUSB|Nordic|nRF52|Adafruit", selected, re.I)))
         dtr_button = ttk.Checkbutton(actions, text="DTR", variable=dtr)
         dtr_button.pack(side="left", padx=4)
-        status = tk.StringVar(value="Выберите USB-порт. Проверка OTA не нужна.")
+        status = tk.StringVar(value="" if selected else "Выберите USB-порт." if ports else "USB-порты не найдены.")
         ttk.Label(body, textvariable=status, wraplength=600).pack(anchor="w", pady=6)
         log = tk.Text(body, height=13, width=65, wrap="word", state="disabled", font="TkFixedFont")
         log.pack(fill="both", expand=True)
@@ -725,7 +743,7 @@ class Flasher:
                     break
                 if kind == "connected":
                     if not closing and not session.stop.is_set():
-                        status.set(f"{ports[port_var.get()]} · {speed.get()} · 8N1")
+                        status.set("")
                         controls(online=True)
                         command.focus_set()
                 elif kind == "data":
@@ -862,6 +880,8 @@ class Flasher:
 
         modal.bind("<Escape>", escape)
         controls()
+        if selected:
+            modal.after_idle(lambda: toggle() if self.console_window is modal and session is None else None)
 
     def open_recovery(self):
         if self.busy or self.method.get() != USB or self.disk:
@@ -883,7 +903,11 @@ class Flasher:
             action()
 
         for label, style, action in (
-            ("Сохранить полную копию ESP…", "Primary", lambda: self.open_esp_backup(False)),
+            ("Сохранить полную копию ESP…", "Primary", lambda: self.open_esp_backup(False, scope="full")),
+            ("Сохранить только настройки…", "Secondary", lambda: self.open_esp_backup(False, scope="settings-only")),
+            ("Сохранить только ключ…", "Secondary", lambda: self.open_esp_backup(False, scope="key-only")),
+            ("Восстановить только настройки…", "Link", lambda: self.open_esp_backup(True, scope="settings-only")),
+            ("Восстановить только ключ…", "Link", lambda: self.open_esp_backup(True, scope="key-only")),
             ("Перенести ключ и настройки…", "Secondary", lambda: self.open_esp_backup(True)),
             ("Восстановить ESP полностью…", "Link", lambda: self.open_esp_backup(True, scope="full")),
             ("Восстановить прошивку без полной очистки", "Link", lambda: self.start("usb")),
@@ -902,6 +926,10 @@ class Flasher:
         target = self.target()
         if not target:
             self.notice("Сначала выберите USB-порт ESP.")
+            return
+        detected = self.selected_device() or {}
+        if detected.get("board") in (4, 5, 7, 9, 10):
+            self.notice("Эта плата на nRF52. Резервные копии в этом разделе доступны только для ESP.")
             return
         files = [("Копия MeshCore OTA", "*.mcobak")]
         folder = firmware_library.downloads_dir() / "ota-app" / "Backups"
@@ -926,7 +954,21 @@ class Flasher:
         board = simpledialog.askstring("Модель и ревизия ESP", prompt, parent=self.root)
         if not board:
             return
-        if restore and scope == "settings":
+        separate = scope in ("settings-only", "key-only")
+        role = {1: "repeater", 2: "companion"}.get(detected.get("role")) if not detected.get("text_only") else None
+        if separate and not restore and role is None:
+            selection = messagebox.askyesnocancel(
+                "Роль MeshCore RS", "Эта плата работает компаньоном?\n\nДа: Компаньон. Нет: Репитер.",
+                default="cancel", parent=self.root)
+            if selection is None:
+                return
+            role = "companion" if selection else "repeater"
+        if restore and separate:
+            warning = (f"На порту {target} будут восстановлены " +
+                       ("только настройки. Ключ и прошивка останутся прежними." if scope == "settings-only"
+                        else "только ключ ноды. Настройки и прошивка останутся прежними. Выключите исходную ноду.") +
+                       " Проверьте модель, ревизию и что активная прошивка совпадает.")
+        elif restore and scope == "settings":
             warning = (f"На плате {target} будут заменены ключи и данные: nvs, meshcore, companion. "
                        "Прошивка и выбор загрузочного слота останутся прежними. "
                        "Исходную ноду нужно выключить. Платы должны иметь одинаковую активную прошивку.")
@@ -934,6 +976,10 @@ class Flasher:
             warning = (f"Плата на порту {target} будет полностью перезаписана. "
                        "Настройки и ключ ноды будут взяты из копии. Отключите исходную ноду "
                        "от сети, чтобы две ноды не использовали одну личность.")
+        elif separate:
+            title = "Только настройки, без ключа" if scope == "settings-only" else "Только ключ ноды, без настроек"
+            warning = (f"{title} · {role}. Плата на порту {target} временно перезапустится в загрузчик. "
+                       "Записи не будет. Копия не защищена паролем.")
         else:
             warning = (f"Плата на порту {target} временно перезапустится в загрузчик. "
                        "Записи не будет. Копия хранится без пароля и может содержать секреты.")
@@ -943,8 +989,11 @@ class Flasher:
         if self.busy or self.method.get() != USB or self.disk or target != self.target():
             self.notice("USB-порт изменился. Начните заново.")
             return
-        op = ("esp-restore-settings" if scope == "settings" else "esp-restore") if restore else "esp-backup"
-        self.launch(op, USB, target, path, board)
+        if separate:
+            op = ("esp-restore-" if restore else "esp-backup-") + scope
+        else:
+            op = ("esp-restore-settings" if scope == "settings" else "esp-restore") if restore else "esp-backup"
+        self.launch(op, USB, target, path, (board, role) if separate else board)
 
     def open_manual_usb(self):
         if self.busy or self.method.get() != USB or self.disk:
@@ -1145,6 +1194,8 @@ class Flasher:
             if report and not self.busy:
                 self.status.set("Не удалось прочитать список USB-портов.")
                 self.save_operation_log("scan", self.status.get(), error)
+            if self.console_pending:
+                self.root.after_idle(lambda: self.open_usb_console(refresh_ports=False))
             return
         active = frozenset(labels.values())
         found = [n for n in (nodes or ()) if n["port"] in active]
@@ -1175,6 +1226,8 @@ class Flasher:
             if not found:
                 self.status.set(f"Портов найдено: {len(self.labels)}. Без ответа MeshCore нужен ручной выбор.")
             self.save_operation_log("scan", self.status.get(), "\n".join(self.labels))
+        if self.console_pending:
+            self.root.after_idle(lambda: self.open_usb_console(refresh_ports=False))
 
     def target(self):
         transport, value = self.method.get(), self.address.get().strip()
@@ -1204,6 +1257,7 @@ class Flasher:
         self.changed()
 
     def changed(self, event=None):
+        self.console_pending = False
         self.port_generation += 1
         self.port_show_result = False
         self.disk = None
@@ -1357,6 +1411,7 @@ class Flasher:
 
         def check():
             if (not self.busy and not self.disk and not self.is_wifi_web()
+                    and not self.console_pending and not self.console_window
                     and key == (self.method.get(), self.target()) and key != self.auto_checked):
                 if transport == BLE and self.bt_scan_active:
                     # Some Bluetooth backends cannot connect while scanning. Resume after the read.
@@ -1367,6 +1422,47 @@ class Flasher:
                 self.start("info")
 
         self.root.after_idle(check)
+
+    def attach_download(self, path, asset):
+        """Selecting a verified download never starts or approves installation."""
+        suffix = pathlib.Path(path).suffix.casefold()
+        transport = self.method.get()
+        web = self.is_wifi_web()
+        if suffix not in ((".mcfw",) if web else file_formats(transport, self.disk is not None)):
+            return
+        if asset.get("issue"):
+            return
+        device = self.selected_device() or {}
+        external = asset.get("source") in firmware_library.EXTERNAL_SOURCES
+        board, role = asset.get("board"), asset.get("role")
+        nrf = transport == DFU or self.disk is not None
+        detected = self.nrf_detected_board() or (BOARD_NAMES.get(self.board.get()) if nrf else None)
+        requested_role = firmware_library.ROLE_IDS.get(ROLE_NAMES.get(self.role.get()), 0) if nrf else 0
+        if requested_role and role and requested_role != role:
+            return
+        if external:
+            # Archives and unrecognized direct images are download-only.
+            if suffix == ".bin":
+                if transport != USB or self.disk or not is_direct_esp_file(path):
+                    return
+            elif suffix != ".uf2":
+                return
+            # External model IDs have no meaning outside their catalog.
+            if device.get("model") and not exact_catalog_board(
+                    dict(external=True, boards={1: asset.get("model","")}, roles=(role,)), device):
+                return
+            if detected and not exact_catalog_board(
+                    dict(external=True, boards={1: asset.get("model","")}, roles=(role,)),
+                    dict(model=detected, board=1, role=role)):
+                return
+        else:
+            if detected and board and firmware_library.BOARD_IDS.get(detected) != board:
+                return
+            if (web and (board != self.web_board_id() or role != 1)
+                    or device.get("board") and board and device["board"] != board
+                    or device.get("role") and role and device["role"] != role):
+                return
+        self.file.set(path)
 
     def selected_device(self):
         if self.checked and self.checked[:2] == (self.method.get(), self.target()):
@@ -1860,7 +1956,7 @@ class Flasher:
                     self.events.put(("catalog", firmware_catalog.catalog(firmware_catalog.web_repeater_target(target), path)))
                 elif op == "download":
                     file, _ = firmware_library.store(target, progress=progress)
-                    self.events.put(("file", str(file)))
+                    self.events.put(("downloaded", (str(file), target)))
                 elif op == "library":
                     self.events.put(("library", ("saved", firmware_library.saved(target))))
                 elif op == "catalog-usb-index":
@@ -1868,6 +1964,7 @@ class Flasher:
                 elif op == "library-external":
                     dest=firmware_library.store_external(target,target["source"],progress=progress)
                     print(f"Скачано: {dest}")
+                    self.events.put(("downloaded", (str(dest), target)))
                 elif op == "library-index":
                     self.events.put(("library",("index",firmware_library.index(source=target))))
                 elif op == "library-sync":
@@ -1904,11 +2001,20 @@ class Flasher:
                     import asyncio
                     import nrf_flash
                     asyncio.run(nrf_flash.install_dfu(target, path, board, progress=progress))
-                elif op in ("esp-backup", "esp-restore", "esp-restore-settings"):
+                elif op.startswith(("esp-backup", "esp-restore")):
                     from esp_backup import backup, restore
-                    meta = (backup(target, path, board, progress=progress) if op == "esp-backup" else
-                            restore(target, path, board, acknowledge_replacement=True,
-                                    scope="settings" if op == "esp-restore-settings" else "full", progress=progress))
+                    selection = "settings-only" if op.endswith("settings-only") else "key-only" if op.endswith("key-only") else None
+                    if op.startswith("esp-backup"):
+                        if selection:
+                            model, role = board
+                            meta = backup(target, path, model, progress=progress, scope=selection, role=role)
+                        else:
+                            meta = backup(target, path, board, progress=progress)
+                    else:
+                        model, role = board if selection else (board, None)
+                        meta = restore(target, path, model, acknowledge_replacement=True, role=role,
+                                       scope=selection or ("settings" if op == "esp-restore-settings" else "full"),
+                                       progress=progress)
                     print(f"{meta['board']} · {meta['chip']} · {meta['size']} байт · SHA-256 {meta['sha256']}")
                 elif op in ("usb", "new", "usb-manual"):
                     import usb_flash
@@ -2025,6 +2131,8 @@ class Flasher:
                 self.pending_library = value
             elif kind == "file":
                 self.file.set(value)
+            elif kind == "downloaded":
+                self.attach_download(*value)
             elif kind == "wifi-discovered":
                 self.pending_wifi = value
             elif kind == "wifi-page":
@@ -2060,10 +2168,14 @@ class Flasher:
                     self.status.set(wifi_ota_page.AVAILABLE)
                 elif success and operation == "wifi-web":
                     self.status.set(wifi_ota_page.ACCEPTED)
-                elif operation in ("esp-backup", "esp-restore", "esp-restore-settings"):
+                elif operation.startswith(("esp-backup", "esp-restore")):
                     self.checked = self.auto_checked = None
-                    if operation == "esp-backup":
+                    if operation.startswith("esp-backup"):
                         self.status.set("Копия ESP сохранена и проверена." if success else "Копия ESP не создана.")
+                    elif success and operation.endswith(("settings-only", "key-only")):
+                        self.status.set("Настройки восстановлены. Ключ и прошивка не менялись."
+                                        if operation.endswith("settings-only") else
+                                        "Ключ восстановлен. Настройки и прошивка не менялись.")
                     elif success and operation == "esp-restore-settings":
                         self.status.set("Ключ и настройки восстановлены. Прошивка не менялась.")
                     else:
@@ -2234,10 +2346,8 @@ class Flasher:
         info = ("Только скачивание. Эти файлы не устанавливаются через MeshCore-RS OTA." if external else
                 "Можно скачать без подключения платы. Выбор файла не запускает прошивку.")
         ttk.Label(panel, text=info, style="Surface.TLabel", wraplength=px(620)).pack(anchor="w", pady=(0, px(10)))
-        known = {} if external else (self.selected_device() or {})
-        default_board = known.get("board", 0)
-        if known.get("text_only"):
-            default_board = firmware_library.usb_console_board(known.get("model", ""))
+        known = self.selected_device() or {}
+        default_board = exact_catalog_board(data, known)
         options = [(0,"Все модели")] + sorted(((int(k),v) for k,v in data["boards"].items()),key=lambda row:row[1])
         toolbar = ttk.Frame(panel,style="Surface.TFrame")
         toolbar.pack(fill="x")
@@ -2245,17 +2355,20 @@ class Flasher:
         ttk.Label(toolbar,text="Модель",style="FieldTitle.TLabel").grid(row=0,column=1,sticky="w",padx=(px(14),0))
         choices = ttk.Frame(toolbar,style="Surface.TFrame")
         choices.grid(row=1,column=0,sticky="w",pady=(px(4),px(9)))
-        role = tk.IntVar(value=known.get("role") if known.get("role") in (1,2) else 2)
+        role = tk.IntVar(value=2)
         for code in data.get("roles",(2,1)):
             label = {1:"Репитер",2:"SmartUI" if data["source"]=="YaziAranea/MeshCore" else "Компаньон",3:"Сервер комнат"}[code]
             ttk.Radiobutton(choices,text=label,style="Catalog.TRadiobutton",variable=role,value=code,command=lambda:refresh()).pack(side="left",padx=(0,px(7)))
         model = ttk.Combobox(toolbar,state="readonly",values=[title for _,title in options],style="Mesh.TCombobox",width=22)
         model.grid(row=1,column=1,sticky="ew",pady=(px(4),px(9)),padx=(px(14),0))
         toolbar.columnconfigure(1,weight=1)
-        model.current(next((k for k,(b,_) in enumerate(options) if b == default_board),0))
+        model.current(0)
         row = ttk.Frame(panel,style="Surface.TFrame")
         row.pack(fill="x",pady=(0,px(6)))
         ttk.Label(row,text="Выпуски",style="FieldTitle.TLabel").pack(side="left",padx=(0,px(9)))
+        recommendations = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row,text="Рекомендации",variable=recommendations,
+                        command=lambda:refresh()).pack(side="right")
         testing = tk.BooleanVar()
         for label, code in (("Релизные",False),("Тестовые",True)):
             ttk.Radiobutton(row,text=label,style="Catalog.TRadiobutton",variable=testing,value=code,command=lambda:refresh()).pack(side="left",padx=(0,px(8)))
@@ -2291,20 +2404,25 @@ class Flasher:
         use = ttk.Button(footer,text="Скачать",command=choose,style="Primary.TButton")
         use.pack(side="right")
         ttk.Button(footer,text="Закрыть",command=dialog.destroy).pack(side="right",padx=px(8))
-        if known.get("build") and known.get("role") in (1,2):
+        if not external and known.get("build") and default_board:
             ttk.Button(footer,text="Подобрать для платы",command=recommend,style="Outline.TButton").pack(side="left")
 
         def refresh(_=None):
             picked = options[model.current()][0]
-            visible[:] = firmware_library.usb_catalog_files(data,picked,role.get(),testing.get())
+            active = recommendations.get() and default_board and self.selected_device() == known
+            visible[:] = firmware_library.usb_catalog_files(
+                data, default_board if active else picked, known["role"] if active else role.get(), testing.get())
+            model.configure(state="disabled" if active else "readonly")
+            for button in choices.winfo_children():
+                button.configure(state="disabled" if active else "normal")
             files.delete(0,"end")
             for asset in visible:
                 files.insert("end", f"{asset['tag']}   ·   {asset['name']}")
             if visible:
                 files.selection_set(0)
             use.configure(state="normal" if visible else "disabled")
-            hint.set((f"Файлов: {len(visible)}. Сохранение в системные «Загрузки»." if external else
-                      f"Файлов: {len(visible)}. Полные образы; дельты подбираются для подключённой платы.")
+            hint.set((("Модель и роль совпадают. " if active else "") + f"Файлов: {len(visible)}. Сохранение в системные «Загрузки»." if external else
+                      ("Модель и роль совпадают. " if active else "") + f"Файлов: {len(visible)}. Полные образы; дельты подбираются для подключённой платы.")
                      if visible else ("Нет тестовых файлов для выбранных фильтров." if testing.get()
                            else "Нет релизных файлов. Можно посмотреть вкладку «Тестовые»."))
         model.bind("<<ComboboxSelected>>",refresh)
@@ -2447,6 +2565,10 @@ class Flasher:
             button = ttk.Button(channels, text=label, command=lambda test=bool(column): render(test))
             button.grid(row=0, column=column, sticky="ew", padx=(0, px(4) if not column else 0))
             buttons.append(button)
+        recommendation = tk.BooleanVar(value=True)
+        selected_channel = False
+        ttk.Checkbutton(channels, text="Рекомендации", variable=recommendation,
+                        command=lambda: render(selected_channel)).grid(row=1,column=0,columnspan=2,sticky="w")
         content = ttk.Frame(frame, style="Screen.TFrame")
         content.pack(fill="both", expand=True)
 
@@ -2467,13 +2589,20 @@ class Flasher:
             return f"{size / 1024:.1f} КиБ" if size >= 1024 else f"{size} Б"
 
         def render(test):
+            nonlocal selected_channel
+            selected_channel = test
             for mode, button in enumerate(buttons):
                 button.configure(style="Primary.TButton" if bool(mode) == test else "Secondary.TButton")
             for child in content.winfo_children():
                 child.destroy()
             matches = [asset for asset in assets if bool(asset.get("prerelease")) == test]
-            recommended = next((i for i, asset in enumerate(matches) if not asset["issue"]), None)
-            if recommended is None:
+            device = catalog["device"]
+            exact = device.get("board") and device.get("role") in (1, 2) and not any(
+                device.get(k) for k in ("factory", "uf2", "web_repeater", "text_only"))
+            recommended = next((i for i, asset in enumerate(matches)
+                                if not asset["issue"] and asset.get("board") == device["board"]
+                                and asset.get("role") == device["role"]), None) if recommendation.get() and exact else None
+            if recommended is None and (not matches or recommendation.get() and exact):
                 if not matches:
                     message = ("Для этой модели и роли нет тестовых файлов." if test else
                                "Для этой модели и роли нет релизных файлов.")
@@ -2484,7 +2613,7 @@ class Flasher:
                                "Подходящих обновлений для этой сборки нет.")
                 ttk.Label(content, text=message, style="Screen.TLabel", wraplength=width - px(34)).pack(
                     anchor="w", pady=(0, px(6)))
-            else:
+            elif recommended is not None:
                 choice = matches[recommended]
                 featured = ttk.Frame(content, style="Recommendation.TFrame", padding=px(14))
                 featured.pack(fill="x")
@@ -2606,15 +2735,15 @@ if __name__ == "__main__":
         assert file_formats(ui.method.get()) == (".uf2",)
         assert ui.buttons["export"].winfo_manager() == "grid"
         assert ui.restart_loader.winfo_manager() == "grid" and not ui.file.get()
-        ui.show_catalog({"device": {"summary": "Heltec T114 · Компаньон"}, "recommended": 0,
+        ui.show_catalog({"device": {"summary": "Heltec T114 · Компаньон", "board": 7, "role": 2}, "recommended": 0,
                          "assets": [{"tag": "v0.9.0-r194", "format": ".uf2", "base": 0,
                                      "size": 549888, "issue": "", "prerelease": False}]})
         dialog = root.grab_current()
         assert isinstance(dialog, tk.Toplevel)
         dialog.destroy()
-        ui.show_catalog({"device": {"summary": "Heltec T114 · Компаньон"}, "recommended": 0,
+        ui.show_catalog({"device": {"summary": "Heltec T114 · Компаньон", "board": 7, "role": 2}, "recommended": 0,
                          "assets": [{"tag": "v0.9.0-dev.22-r194", "format": ".mcfd", "base": 192,
-                                     "build": 194, "size": 24576, "issue": "", "prerelease": False}]})
+                                     "build": 194, "size": 24576, "issue": "", "prerelease": False, "board": 7, "role": 2}]})
         dialog = root.grab_current()
         pending = [dialog]
         labels = []
@@ -2626,9 +2755,9 @@ if __name__ == "__main__":
         assert "v0.9.0-dev.22-r194" in labels
         assert any("Дельта: r192 → r194 · .mcfd" in label for label in labels)
         dialog.destroy()
-        ui.show_catalog({"device": {"summary": "Heltec T114 · Компаньон"}, "latest_installed": True,
+        ui.show_catalog({"device": {"summary": "Heltec T114 · Компаньон", "board": 7, "role": 2}, "latest_installed": True,
                          "assets": [{"tag": "preview-r195", "format": ".mcfd", "base": 194, "build": 195,
-                                     "size": 54218, "issue": "", "prerelease": True}]})
+                                     "size": 54218, "issue": "", "prerelease": True, "board": 7, "role": 2}]})
         dialog = root.grab_current()
         pending = [dialog]
         channel = None

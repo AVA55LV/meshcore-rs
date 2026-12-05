@@ -1287,7 +1287,7 @@ function Show-Catalog($data,[switch]$WebRepeater) {
         $dialog.AutoScaleMode = 'Dpi'
         $dialog.BackColor = $palette.Surface
         $dialog.FormBorderStyle = 'FixedDialog'
-        $dialog.ClientSize = [Drawing.Size]::new(680,317)
+        $dialog.ClientSize = [Drawing.Size]::new(680,345)
         $dialog.MinimizeBox = $false
         $dialog.MaximizeBox = $false
         $summary = if ($WebRepeater) {
@@ -1305,29 +1305,31 @@ function Show-Catalog($data,[switch]$WebRepeater) {
             Set-FilterTheme $choice
         }
         $released.Checked = $true
+        $recommendations = Add-Control CheckBox 'Рекомендации' 18 134 295 27 $dialog
+        $recommendations.Checked = $true
         $pick = @{ Asset = $null; Open = $false; Recommended = $null; Others = @(); Refreshing = $false }
-        $card = Add-Control Panel '' 18 141 644 82 $dialog
+        $card = Add-Control Panel '' 18 168 644 82 $dialog
         $cardTitle = Add-Control Label '' 14 9 615 25 $card
         $cardTitle.Font = $dialog.Font
         $cardTitle.ForeColor = $palette.Accent
         $cardDetail = Add-Control Label '' 14 37 615 40 $card
         $cardDetail.ForeColor = $palette.Ink
-        $more = Add-Control Button 'Другие файлы' 18 235 198 36 $dialog
-        $primary = Add-Control Button 'Скачать' 470 235 192 36 $dialog 'Primary'
+        $more = Add-Control Button 'Другие файлы' 18 263 198 36 $dialog
+        $primary = Add-Control Button 'Скачать' 470 263 192 36 $dialog 'Primary'
         $primary.DialogResult = 'OK'
         if (!$WebRepeater -and $method.SelectedIndex -eq 0 -and !(Uses-Uf2Drive)) {
-            $roles = Add-Control Button 'Репитер / Компаньон…' 18 277 220 32 $dialog
+            $roles = Add-Control Button 'Репитер / Компаньон…' 18 305 220 32 $dialog
             $roles.DialogResult = 'Retry'
             $roles.Anchor = 'Bottom, Left'
         }
-        $close = Add-Control Button 'Закрыть' 542 277 120 32 $dialog 'Quiet'
+        $close = Add-Control Button 'Закрыть' 542 305 120 32 $dialog 'Quiet'
         foreach ($button in @($more,$primary,$close)) { $button.Font = $dialog.Font }
         $close.Anchor = 'Bottom, Right'
         $close.DialogResult = 'Cancel'
         $dialog.CancelButton = $close
-        $list = Add-Control ListBox '' 18 284 644 181 $dialog
+        $list = Add-Control ListBox '' 18 312 644 181 $dialog
         $list.Visible = $false
-        $detail = Add-Control Label '' 18 474 644 52 $dialog
+        $detail = Add-Control Label '' 18 502 644 52 $dialog
         $detail.ForeColor = $palette.Muted
         $detail.Visible = $false
         $list.Add_SelectedIndexChanged({
@@ -1341,13 +1343,20 @@ function Show-Catalog($data,[switch]$WebRepeater) {
             $list.Visible = $pick.Open
             $detail.Visible = $pick.Open
             $scale = (Get-UiDpi $dialog) / 96
+            $list.Top = [int][Math]::Round($(if ($recommendations.Checked) { 312 } else { 168 }) * $scale)
+            $list.Height = [int][Math]::Round($(if ($recommendations.Checked) { 181 } else { 320 }) * $scale)
+            $primary.Top = [int][Math]::Round($(if ($recommendations.Checked) { 263 } else { 550 }) * $scale)
+            $primary.Left = [int][Math]::Round($(if ($recommendations.Checked) { 470 } else { 350 }) * $scale)
             if ($pick.Open) {
-                $dialog.ClientSize = [Drawing.Size]::new($dialog.ClientSize.Width, [Math]::Round(569 * $scale))
+                $dialog.ClientSize = [Drawing.Size]::new($dialog.ClientSize.Width, [Math]::Round(597 * $scale))
                 $more.Text = 'Скрыть другие файлы'
+                $more.Visible = $recommendations.Checked
                 if ($list.SelectedIndex -lt 0 -and $list.Items.Count) { $list.SelectedIndex = 0 }
                 $pick.Asset = if ($list.SelectedIndex -ge 0) { $pick.Others[$list.SelectedIndex] } else { $null }
+                $detail.Text = if ($pick.Asset) { Get-AssetDetails $pick.Asset } else { 'Нет файлов для выбранных фильтров.' }
             } else {
-                $dialog.ClientSize = [Drawing.Size]::new($dialog.ClientSize.Width, [Math]::Round(317 * $scale))
+                $dialog.ClientSize = [Drawing.Size]::new($dialog.ClientSize.Width, [Math]::Round(345 * $scale))
+                $more.Visible = $recommendations.Checked
                 $more.Text = "Другие файлы ($($pick.Others.Count))"
                 $pick.Asset = $pick.Recommended
             }
@@ -1357,7 +1366,11 @@ function Show-Catalog($data,[switch]$WebRepeater) {
             $pick.Refreshing = $true
             try {
                 $channelItems = @(Get-CatalogChannel $items $testing.Checked)
-                $recommended = $channelItems | Where-Object { !$_.issue } | Select-Object -First 1
+                $recommended = if ($recommendations.Checked -and !$WebRepeater -and !$data.device.factory -and
+                    !$data.device.uf2 -and $data.device.board -gt 0 -and $data.device.role -in @(1,2)) {
+                    $channelItems | Where-Object { !$_.issue -and $_.source -ceq $data.source -and $_.board -eq $data.device.board -and
+                        $_.role -eq $data.device.role } | Select-Object -First 1
+                }
                 $card.BackColor = $palette.Field
                 $cardDetail.Text = ''
                 if ($recommended) {
@@ -1384,12 +1397,14 @@ function Show-Catalog($data,[switch]$WebRepeater) {
                     $null = $list.Items.Add("$($asset.tag) · $($asset.format)$badge")
                 }
                 $more.Enabled = [bool]$pick.Others.Count
-                $pick.Open = $false
+                $card.Visible = $recommendations.Checked
+                $pick.Open = !$recommendations.Checked -or !$recommended
                 & $toggleMore
             } finally { $pick.Refreshing = $false }
         }
         $released.Add_CheckedChanged({ if ($released.Checked) { & $refreshChannel } })
         $testing.Add_CheckedChanged({ if ($testing.Checked) { & $refreshChannel } })
+        $recommendations.Add_CheckedChanged({ & $refreshChannel })
         $more.Add_Click({ $pick.Open = -not $pick.Open; & $toggleMore })
         & $refreshChannel
         $result = $dialog.ShowDialog($form)
@@ -1750,6 +1765,65 @@ function Show-LibraryIndex($data) {
     } finally { $dialog.Dispose() }
 }
 
+function Get-DetectedCatalogBoard($device) {
+    if (!$device) { return 0 }
+    if (!$device.text_only) { return [int]$device.board }
+    switch -Exact ($device.model) {
+        'Heltec V4' {1} 'Heltec V4 OLED' {1} 'Heltec V4.3 OLED' {1}
+        'Heltec V3' {2} 'Seeed XIAO ESP32-C6' {3} 'XIAO ESP32-C6' {3}
+        'Heltec Wireless Paper' {6} 'LilyGO T3-S3' {8} default {0}
+    }
+}
+
+function Get-ExactExternalModel([string]$name) {
+    # Never map different revisions or regional boards to one family.
+    $name = ($name.Trim() -replace '_',' ' -replace '\s+',' ').ToLowerInvariant()
+    switch ($name) {
+        'heltec v4 oled' { return 'heltec v4' }
+        'heltec v4.3 oled' { return 'heltec v4.3' }
+        default { return $name }
+    }
+}
+
+function Test-DownloadedAsset($asset,[string]$path,$device,[bool]$external) {
+    if (!$asset -or $asset.issue -or !$path -or ![IO.File]::Exists($path) -or [IO.Path]::GetFileName($path) -cne $asset.name) { return $false }
+    $extension = [IO.Path]::GetExtension($path).ToLowerInvariant()
+    if ($extension -cne $asset.format -or $extension -notin @(Get-Formats)) { return $false }
+    if (Test-WifiWeb) {
+        return !$external -and (Test-WifiCatalogAsset $asset $asset.source (Get-WifiWebBoard))
+    }
+    if ($external) {
+        if ($asset.source -cnotin @('meshcore-dev/MeshCore','YaziAranea/MeshCore')) { return $false }
+        if ($method.SelectedIndex -ne 0 -or !$device -or $device.role -notin @(1,2) -or $device.role -ne $asset.role) { return $false }
+        $modelName = Get-ExactExternalModel $device.model
+        if (!$modelName -or $modelName -cne (Get-ExactExternalModel $asset.model)) { return $false }
+        if ($extension -eq '.uf2') { return (Get-DetectedCatalogBoard $device) -in @(4,5,7,9,10) }
+        return $extension -eq '.bin' -and ($asset.name -like '*-merged.bin' -or
+            ($asset.name -like 'Heltec_v3_*.bin' -and (Get-DetectedCatalogBoard $device) -eq 2))
+    }
+    if ($asset.source -cnotin @('cm4ker/meshcore-rs','cm4ker/omcasm')) { return $false }
+    $board = Get-DetectedCatalogBoard $device
+    if (($board -gt 0 -and $board -ne $asset.board) -or
+        ($device -and $device.role -in @(1,2) -and $device.role -ne $asset.role)) { return $false }
+    if ($extension -eq '.mcfd' -and (!$device -or !$device.build -or $device.build -ne $asset.base)) { return $false }
+    return $true
+}
+
+function Complete-FirmwareDownload($data,[bool]$external) {
+    $request = $state.PendingDownload
+    $state.PendingDownload = $null
+    if ($request -and $request.Key -eq (Get-ContextKey)) {
+        $device = if ($state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
+        if (Test-DownloadedAsset $request.Asset $data.path $device $external) {
+            Set-Firmware $data.path
+            $status.Text = 'Файл из GitHub сохранён и выбран.'
+            return
+        }
+    }
+    $status.Text = 'Файл сохранён в «Загрузки», но не выбран: он не подходит для текущего подключения.'
+    $log.AppendText($data.path + $newline)
+}
+
 function Show-UsbCatalog($data,[switch]$TestLayout) {
     $project = switch ($data.source) {
         'cm4ker/omcasm' {'OMCASM'}
@@ -1760,7 +1834,7 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
     $external = [bool]$data.external
     $dialog = New-LibraryDialog "Прошивки из GitHub · $project" 690 478
     try {
-        $note = if ($external) {'Только скачивание. Эти файлы не устанавливаются через MeshCore-RS OTA.'}
+        $note = if ($external) {'Совместимые файлы доступны для USB, но не для MeshCore-RS OTA.'}
             else {'Можно скачать без подключения платы. Выбор файла не запускает прошивку.'}
         $null = Add-Control Label $note 18 53 652 23 $dialog
         $null = Add-Control Label 'Роль' 18 86 260 19 $dialog
@@ -1792,17 +1866,20 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
         }
         $model.SelectedIndex = 0
         $companion.Checked = $released.Checked = $true
-        $device = if (!$TestLayout -and !$external -and $state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
-        if ($device) {
-            $id = [int]$device.board
-            if ($device.text_only) {
-                $id = switch -Exact ($device.model) {
-                    'Heltec V4' {1} 'Heltec V4 OLED' {1} 'Heltec V4.3 OLED' {1}
-                    'Heltec V3' {2} 'Seeed XIAO ESP32-C6' {3} 'XIAO ESP32-C6' {3}
-                    'Heltec Wireless Paper' {6} 'LilyGO T3-S3' {8} default {0}
-                }
+        $recommendations = Add-Control CheckBox 'Рекомендации' 334 151 336 28 $dialog
+        $recommendations.Checked = $true
+        $device = if (!$TestLayout -and $state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
+        $detectedBoard = Get-DetectedCatalogBoard $device
+        if ($external) {
+            $detectedBoard = 0
+            $deviceModel = if ($device) { Get-ExactExternalModel $device.model } else { '' }
+            if ($deviceModel) {
+                $matchesModel = @($data.boards.PSObject.Properties | Where-Object { (Get-ExactExternalModel $_.Value) -ceq $deviceModel })
+                if ($matchesModel.Count -eq 1) { $detectedBoard = [int]$matchesModel[0].Name }
             }
-            $model.SelectedIndex = [Math]::Max(0,[array]::IndexOf($modelIds,[int]$id))
+        }
+        if ($detectedBoard -and $device.role -in @(1,2) -and $device.role -in @(if ($external) { $data.roles } else { 1;2 })) {
+            $model.SelectedIndex = [Math]::Max(0,[array]::IndexOf($modelIds,[int]$detectedBoard))
             if ($device.role -eq 1) { $repeater.Checked = $true }
         }
         $list = Add-Control ListBox '' 18 196 652 178 $dialog
@@ -1813,7 +1890,7 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
         $download = Add-Control Button 'Скачать' 538 429 132 31 $dialog 'Primary'
         $download.DialogResult = 'OK'
         $dialog.AcceptButton = $download
-        if ($device.build -and $device.role -in @(1,2) -and (Get-Target)) {
+        if (!$external -and $device.build -and $device.role -in @(1,2) -and (Get-Target)) {
             $recommend = Add-Control Button 'Подобрать для платы' 18 429 194 31 $dialog 'Quiet'
             $recommend.DialogResult = 'Retry'
         }
@@ -1827,8 +1904,20 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
                 $v.assets | Where-Object { $_.role -eq $roleId -and $_.format -in $formats -and (!$needed -or $_.board -eq $needed) }
             })
             $list.Items.Clear()
-            foreach ($asset in $values.Rows) { [void]$list.Items.Add("$($asset.tag)  ·  $($asset.name)") }
-            if ($list.Items.Count) { $list.SelectedIndex = 0 }
+            $recommended = if ($recommendations.Checked -and $device -and $detectedBoard -and $needed -eq $detectedBoard -and $device.role -eq $roleId) {
+                $values.Rows | Where-Object {
+                    $_.source -ceq $data.source -and (!$external -or ($_.format -eq '.bin' -and
+                        ($_.name -like '*-merged.bin' -or ($_.name -like 'Heltec_v3_*.bin' -and
+                        (Get-DetectedCatalogBoard $device) -eq 2))) -or ($_.format -eq '.uf2' -and
+                        (Get-DetectedCatalogBoard $device) -in @(4,5,7,9,10)))
+                } | Select-Object -First 1
+            }
+            foreach ($asset in $values.Rows) {
+                $badge = if ($recommended -and $asset -eq $recommended) { 'Рекомендация · ' } else { '' }
+                [void]$list.Items.Add("$badge$($asset.tag)  ·  $($asset.name)")
+            }
+            if ($recommended) { $list.SelectedIndex = [array]::IndexOf($values.Rows,$recommended) }
+            elseif ($list.Items.Count) { $list.SelectedIndex = 0 }
             $download.Enabled = $list.SelectedIndex -ge 0
             $summary.Text = if ($values.Rows.Count -and $external) { "Файлов: $($values.Rows.Count). Сохранение в системные «Загрузки»." }
                             elseif ($values.Rows.Count) { "Файлов: $($values.Rows.Count). Полные образы. Дельты подбираются для подключённой платы." }
@@ -1836,6 +1925,7 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
                             else { 'Нет релизных файлов. Можно посмотреть вкладку «Тестовые».' }
         }
         $model.Add_SelectedIndexChanged($refresh)
+        $recommendations.Add_CheckedChanged($refresh)
         foreach ($radio in @($companion,$repeater,$room,$released,$testing)) { $radio.Add_CheckedChanged($refresh) }
         $list.Add_SelectedIndexChanged({ $download.Enabled = $list.SelectedIndex -ge 0 })
         $list.Add_DoubleClick({ if ($download.Enabled) { $download.PerformClick() } })
@@ -2352,13 +2442,13 @@ function Finish-Engine([int]$exitCode) {
             if ($asset -and $asset.ChooseRole) { Show-FactoryFiles -CatalogOnly; return }
             if ($asset -and (!$webCatalog -or ((Test-WifiWeb) -and (Test-WifiCatalogAsset $asset $state.WifiCatalogSource $state.WifiCatalogBoard)))) {
                 $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $asset -Depth 6 -Compress)))
+                $state.PendingDownload = @{ Key=(Get-ContextKey); Asset=$asset }
                 Start-Engine 'Download' 'ota_app.py' @('--download-release',$encoded,'--download-dir',(Get-DownloadDirectory))
             }
         }
         'Download' {
             $data = ConvertFrom-Json $state.Text
-            Set-Firmware $data.path
-            $status.Text = 'Файл GitHub загружен и выбран.'
+            Complete-FirmwareDownload $data $false
             $log.AppendText($status.Text + $newline)
         }
         'Library' {
@@ -2378,6 +2468,7 @@ function Finish-Engine([int]$exitCode) {
             if ($selection.Recommend -and (Get-Target) -match '^COM[0-9]+$') {
                 Start-Catalog @('--port',(Get-Target)) $data.source
             } elseif ($selection.Asset -and $selection.Asset.source -ceq $data.source) {
+                $state.PendingDownload = @{ Key=(Get-ContextKey); Asset=$selection.Asset }
                 $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $selection.Asset -Depth 6 -Compress)))
                 if ($data.external) {
                     $state.LibrarySource = $data.source
@@ -2388,9 +2479,7 @@ function Finish-Engine([int]$exitCode) {
             }
         }
         'ExternalDownload' {
-            $data = ConvertFrom-Json $state.Text
-            $status.Text = 'Файл сохранён в «Загрузки».'
-            $log.AppendText($data.path + $newline)
+            Complete-FirmwareDownload (ConvertFrom-Json $state.Text) $true
         }
         'LibraryIndex' {
             $status.Text = 'Список выпусков загружен.'
@@ -2717,6 +2806,13 @@ function Get-UsbConsoleHints([string]$InputText,[string]$Role) {
     $result
 }
 
+function Select-AutoUsbConsolePort($present,[string]$known) {
+    $serial = @($present | Where-Object { $_ -match '^COM[0-9]+$' } | Select-Object -Unique)
+    if ($known -and $known -in $serial) { return $known }
+    if ($serial.Count -eq 1) { return $serial[0] }
+    return ''
+}
+
 function Show-UsbConsole([switch]$TestLayout) {
     if (!$TestLayout -and ($method.SelectedIndex -ne 0 -or (Uses-Uf2Drive))) { return }
     if (!$TestLayout -and $state.Process) {
@@ -2750,20 +2846,10 @@ function Show-UsbConsole([switch]$TestLayout) {
         $dialog.MinimumSize = [Drawing.Size]::new(700,460)
         $choosePort = Add-Control ComboBox '' 18 55 232 28 $dialog
         $choosePort.DropDownStyle = 'DropDownList'
-        $speed = Add-Control ComboBox '' 260 55 105 28 $dialog
-        $speed.DropDownStyle = 'DropDownList'
-        $speed.Items.AddRange([object[]]@('9600','19200','38400','57600','115200','230400','460800','921600'))
-        $speed.SelectedIndex = 4
-        $eol = Add-Control ComboBox '' 377 55 76 28 $dialog
-        $eol.DropDownStyle = 'DropDownList'
-        $eol.Items.AddRange([object[]]@('LF','CR','CRLF'))
-        $eol.SelectedIndex = 2
-        $dtr = Add-Control CheckBox 'DTR' 465 55 64 28 $dialog
-        $connect = Add-Control Button 'Подключить' 544 54 178 31 $dialog 'Primary'
-        $connect.Anchor = 'Top,Right'
-        $stateLabel = Add-Control Label 'Выберите порт. Проверка OTA не нужна.' 18 92 704 25 $dialog
+        $choosePort.Width = 270
+        $stateLabel = Add-Control Label '' 300 58 422 24 $dialog
         $stateLabel.Anchor = 'Top,Left,Right'
-        $output = Add-Control TextBox '' 18 122 704 202 $dialog
+        $output = Add-Control TextBox '' 18 89 704 235 $dialog
         $output.Anchor = 'Top,Bottom,Left,Right'
         $output.Multiline = $true
         $output.ReadOnly = $true
@@ -2847,21 +2933,17 @@ function Show-UsbConsole([switch]$TestLayout) {
         })
 
         $testPorts = if ($TestLayout) { @('COM7','COM9') } else { @([IO.Ports.SerialPort]::GetPortNames() | Sort-Object) }
-        $selectedPort = Get-Target
+        $selectedPort = Select-AutoUsbConsolePort $testPorts (Get-Target)
+        $portHints = @{}
         foreach ($port in $testPorts) {
             $label = @($address.Items | Where-Object { (Get-PortNumber ([string]$_)) -eq $port } | Select-Object -First 1)
-            $idx = $choosePort.Items.Add($(if ($label.Count) { [string]$label[0] } else { [string]$port }))
+            $portHints[$port] = if ($label.Count) { [string]$label[0] } else { '' }
+            $idx = $choosePort.Items.Add([string]$port)
             if ($port -eq $selectedPort) { $choosePort.SelectedIndex = $idx }
         }
-        if ($choosePort.SelectedIndex -lt 0 -and $choosePort.Items.Count -eq 1) { $choosePort.SelectedIndex = 0 }
-        $connect.Enabled = $choosePort.SelectedIndex -ge 0
-        $selectDtr = {
-            $name = [string]$choosePort.SelectedItem
-            $dtr.Checked = $name -match 'JTAG|TinyUSB|Nordic|nRF52|Adafruit'
-            $connect.Enabled = $choosePort.SelectedIndex -ge 0
+        if ($choosePort.SelectedIndex -lt 0) {
+            $stateLabel.Text = if ($choosePort.Items.Count) { 'Выберите порт.' } else { 'USB-порт не найден.' }
         }
-        & $selectDtr
-        $choosePort.Add_SelectedIndexChanged($selectDtr)
         $append = {
             param([string]$chunk)
             if (!$chunk) { return }
@@ -2885,9 +2967,10 @@ function Show-UsbConsole([switch]$TestLayout) {
             $command.Clear()
             $suggestions.Hide()
             $command.Enabled = $send.Enabled = $false
-            $choosePort.Enabled = $speed.Enabled = $eol.Enabled = $dtr.Enabled = $true
-            $connect.Text = 'Подключить'
-            $stateLabel.Text = 'Порт закрыт.'
+            $choosePort.Enabled = $true
+            $choosePort.SelectedIndex = -1
+            $choosePort.Show()
+            $stateLabel.Text = 'Выберите порт заново.'
         }
         $rx.Add_Tick({
             if (!$session.Port) { return }
@@ -2901,8 +2984,8 @@ function Show-UsbConsole([switch]$TestLayout) {
                 $stateLabel.Text = 'Порт отключён или недоступен. Подключитесь снова.'
             }
         })
-        $connect.Add_Click({
-            if ($session.Port) { & $disconnect; return }
+        $openSelected = {
+            if ($session.Port -or $choosePort.SelectedIndex -lt 0) { return }
             $name = Get-PortNumber ([string]$choosePort.SelectedItem)
             if ($name -notmatch '^COM[0-9]+$' -or $name -notin @([IO.Ports.SerialPort]::GetPortNames())) {
                 $stateLabel.Text = 'Порт не найден. Проверьте подключение.'
@@ -2911,7 +2994,7 @@ function Show-UsbConsole([switch]$TestLayout) {
             $port = New-Object IO.Ports.SerialPort
             try {
                 $port.PortName = $name
-                $port.BaudRate = [int]$speed.SelectedItem
+                $port.BaudRate = 115200
                 $port.Encoding = [Text.Encoding]::UTF8
                 $port.Parity = 'None'
                 $port.StopBits = 'One'
@@ -2920,27 +3003,30 @@ function Show-UsbConsole([switch]$TestLayout) {
                 $port.ReadTimeout = 150
                 $port.WriteTimeout = 500
                 $port.RtsEnable = $false
-                $port.DtrEnable = $dtr.Checked
+                $port.DtrEnable = [string]$portHints[$name] -match 'JTAG|TinyUSB|Nordic|nRF52|Adafruit'
                 $port.Open()
                 $session.Port = $port
-                $stateLabel.Text = "$name · $($port.BaudRate) · 8N1"
-                $connect.Text = 'Отключить'
-                $choosePort.Enabled = $speed.Enabled = $eol.Enabled = $dtr.Enabled = $false
+                $stateLabel.Text = ''
+                $choosePort.Enabled = $false
+                $choosePort.Hide()
                 $command.Enabled = $send.Enabled = $true
                 $command.Focus()
                 $rx.Start()
             } catch {
                 $port.Dispose()
-                $stateLabel.Text = 'Не удалось открыть порт. Закройте веб-консоль или другую программу, использующую его.'
+                $choosePort.SelectedIndex = -1
+                $stateLabel.Text = 'Порт занят или недоступен. Выберите его заново.'
             }
-        })
+        }
+        $choosePort.Add_SelectionChangeCommitted({ & $openSelected })
+        if (!$TestLayout) { $dialog.Add_Shown({ & $openSelected }) }
         $send.Add_Click({
             if (!$session.Port) { return }
             if ($suggestions.Visible -and $command.Focused) { & $chooseHint; return }
             $text = $command.Text.Trim()
             if (!$text) { return }
             try {
-                $wire = Get-UsbConsoleLine $text ([string]$eol.SelectedItem)
+                $wire = Get-UsbConsoleLine $text 'CRLF'
             } catch {
                 $stateLabel.Text = $_.Exception.Message
                 return
@@ -2996,7 +3082,7 @@ function Show-UsbConsole([switch]$TestLayout) {
         $clear.Add_Click({ $output.Clear() })
         $copy.Add_Click({ if ($output.Text) { try { [Windows.Forms.Clipboard]::SetText($output.Text) } catch {} } })
         if ($TestLayout) {
-            if ($choosePort.Items.Count -ne 2 -or $send.Enabled -or $session.Port -or $speed.SelectedItem -ne '115200') {
+            if ($choosePort.Items.Count -ne 2 -or $send.Enabled -or $session.Port) {
                 throw 'USB console must open without touching serial hardware.'
             }
             if ((Get-UsbConsoleLine ' ver ' 'LF') -cne "ver`n" -or (Get-UsbConsoleLine 'board' 'CRLF') -cne "board`r`n") {
@@ -3072,10 +3158,39 @@ function Show-ManualUsb {
     }
 }
 
-function Show-EspBackup([switch]$Restore,[switch]$Full) {
+function Select-EspBackupRole {
+    $dialog = New-LibraryDialog 'Роль прошивки MeshCore-RS' 415 131
+    try {
+        $companion = Add-Control Button 'Компаньон' 18 55 182 38 $dialog
+        $companion.DialogResult = 'Yes'
+        $repeater = Add-Control Button 'Репитер' 215 55 182 38 $dialog
+        $repeater.DialogResult = 'No'
+        switch ($dialog.ShowDialog($form)) {
+            'Yes' { return 'companion' }
+            'No' { return 'repeater' }
+        }
+    } finally { $dialog.Dispose() }
+}
+
+function Show-EspBackup([switch]$Restore,[switch]$Full,[ValidateSet('','settings-only','key-only')][string]$Separate = '') {
     if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
     $target = Get-Target
     if (!$target) { Show-Notice 'Сначала выберите USB-порт ESP.'; return }
+    $device = if ($state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
+    if ((Get-DetectedCatalogBoard $device) -in @(4,5,7,9,10)) {
+        Show-Notice 'Эта плата на nRF52. Резервные копии в этом разделе доступны только для ESP.'
+        return
+    }
+    $isKey = $Separate -eq 'key-only'
+    $roleOption = ''
+    if ($Separate) {
+        if ($device -and !$device.text_only -and $device.role -in @(1,2)) {
+            $roleOption = if ($device.role -eq 1) { 'repeater' } else { 'companion' }
+        } elseif (!$Restore) {
+            $roleOption = Select-EspBackupRole
+            if (!$roleOption) { return }
+        }
+    }
     $picker = if ($Restore) { New-Object Windows.Forms.OpenFileDialog } else { New-Object Windows.Forms.SaveFileDialog }
     try {
         $picker.Filter = 'Копия MeshCore OTA (*.mcobak)|*.mcobak'
@@ -3083,16 +3198,26 @@ function Show-EspBackup([switch]$Restore,[switch]$Full) {
         $folder = Join-Path (Get-WindowsDownloads) 'ota-app\Backups'
         if (!$Restore) {
             try { $null = [IO.Directory]::CreateDirectory($folder) } catch { Show-Notice 'Не удалось создать папку копий в «Загрузках». Выберите другое расположение.' }
-            $picker.FileName = ('esp-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.mcobak')
+            $suffix = if ($Separate) { "$Separate-" } else { '' }
+            $picker.FileName = ('esp-' + $suffix + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.mcobak')
         }
         if ([IO.Directory]::Exists($folder)) { $picker.InitialDirectory = $folder }
         if ($picker.ShowDialog($form) -ne 'OK') { return }
         $file = $picker.FileName
     } finally { $picker.Dispose() }
-    $title = if ($Restore -and !$Full) { 'Перенести ключ и настройки' } elseif ($Restore) { 'Восстановить ESP полностью' } else { 'Сохранить полную копию ESP' }
+    $record = if ($isKey) { 'ключ ноды' } else { 'настройки без ключа' }
+    $title = if ($Separate) { $(if ($Restore) { "Перенести $record" } else { "Сохранить $record" }) }
+        elseif ($Restore -and !$Full) { 'Перенести ключ и настройки' } elseif ($Restore) { 'Восстановить ESP полностью' } else { 'Сохранить полную копию ESP' }
     $dialog = New-LibraryDialog $title 565 258
     try {
-        $text = if ($Restore -and !$Full) {
+        $text = if ($Separate -and $Restore) {
+            if ($isKey) { "На $target будет заменён только ключ ноды. Прошивка и настройки не меняются. Нужна точно такая же активная прошивка. Отключите исходную ноду." }
+            else { "На $target будут заменены настройки MeshCore-RS. Ключ, NVS и сопряжения не меняются. Нужна точно такая же активная прошивка." }
+        } elseif ($Separate) {
+            $roleTitle = if ($roleOption -eq 'repeater') { 'репитер' } else { 'компаньон' }
+            if ($isKey) { "Будет сохранён только ключ MeshCore-RS ($roleTitle) с порта $target. Он хранится без пароля. Не пересылайте и не публикуйте этот файл." }
+            else { "Будут сохранены настройки MeshCore-RS ($roleTitle) с порта $target, без ключа, NVS, сопряжений и часов." }
+        } elseif ($Restore -and !$Full) {
             "На $target будут заменены ключ и данные: nvs, meshcore, companion. Прошивка не меняется. Нужна точно такая же активная прошивка. Отключите исходную ноду."
         } elseif ($Restore) {
             "Память платы на порту $target будет перезаписана целиком, включая настройки и ключ ноды. Отключите исходную ноду. Сверьте модель и ревизию по маркировке."
@@ -3103,7 +3228,7 @@ function Show-EspBackup([switch]$Restore,[switch]$Full) {
         $null = Add-Control Label 'Модель и ревизия по маркировке платы' 16 119 531 25 $dialog
         $board = Add-Control TextBox '' 16 144 531 27 $dialog
         $board.MaxLength = 100
-        $ok = Add-Control Button $(if ($Restore -and !$Full) { 'Записать настройки' } elseif ($Restore) { 'Перезаписать плату' } else { 'Сохранить копию' }) 331 199 216 37 $dialog
+        $ok = Add-Control Button $(if ($Separate -and $Restore) { 'Подтвердить перенос' } elseif ($Restore -and !$Full) { 'Записать настройки' } elseif ($Restore) { 'Перезаписать плату' } else { 'Сохранить копию' }) 331 199 216 37 $dialog
         $ok.DialogResult = 'OK'
         $ok.Enabled = $false
         $board.Add_TextChanged({ $ok.Enabled = $board.Text.Trim().Length -ge 3 })
@@ -3118,12 +3243,36 @@ function Show-EspBackup([switch]$Restore,[switch]$Full) {
         return
     }
     if ($Restore) {
-        $scope = if ($Full) { 'full' } else { 'settings' }
+        $scope = if ($Separate) { $Separate } elseif ($Full) { 'full' } else { 'settings' }
         $op = if ($Full) { 'EspRestore' } else { 'EspRestoreSettings' }
-        Start-Engine $op 'esp_backup.py' @('restore',$file,'--port',$target,'--board',$label,'--scope',$scope,'--confirm-replace-flash')
+        $arguments = @('restore',$file,'--port',$target,'--board',$label,'--scope',$scope,'--confirm-replace-flash')
+        if ($roleOption) { $arguments += @('--role',$roleOption) }
+        Start-Engine $op 'esp_backup.py' $arguments
     } else {
-        Start-Engine 'EspBackup' 'esp_backup.py' @('save',$file,'--port',$target,'--board',$label)
+        $arguments = @('save',$file,'--port',$target,'--board',$label)
+        if ($Separate) { $arguments += @('--scope',$Separate,'--role',$roleOption) }
+        Start-Engine 'EspBackup' 'esp_backup.py' $arguments
     }
+}
+
+function Show-EspSeparateBackup {
+    if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
+    $dialog = New-LibraryDialog 'Ключ и настройки отдельно' 495 216
+    try {
+        foreach ($row in @(@('Сохранить настройки без ключа…','Abort',54),
+                            @('Сохранить только ключ ноды…','Ignore',92),
+                            @('Перенести только настройки…','Retry',130),
+                            @('Перенести только ключ ноды…','Yes',168))) {
+            $button = Add-Control Button $row[0] 18 $row[2] 459 31 $dialog
+            $button.DialogResult = $row[1]
+        }
+        switch ($dialog.ShowDialog($form)) {
+            'Abort' { Show-EspBackup -Separate 'settings-only' }
+            'Ignore' { Show-EspBackup -Separate 'key-only' }
+            'Retry' { Show-EspBackup -Restore -Separate 'settings-only' }
+            'Yes' { Show-EspBackup -Restore -Separate 'key-only' }
+        }
+    } finally { $dialog.Dispose() }
 }
 
 function Show-UsbRecovery {
@@ -3138,7 +3287,7 @@ function Show-UsbRecovery {
         $dialog.AutoScaleMode = 'Dpi'
         $dialog.BackColor = $palette.Surface
         $dialog.FormBorderStyle = 'FixedDialog'
-        $dialog.ClientSize = [Drawing.Size]::new(500,316)
+        $dialog.ClientSize = [Drawing.Size]::new(500,366)
         $dialog.MinimizeBox = $false
         $dialog.MaximizeBox = $false
         $backupEsp = Add-Control Button 'Сохранить полную копию ESP…' 16 15 468 40 $dialog 'Primary'
@@ -3149,13 +3298,16 @@ function Show-UsbRecovery {
         $fullEsp.DialogResult = 'No'
         $restore = Add-Control Button 'Восстановить прошивку без полной очистки' 16 165 468 40 $dialog 'Quiet'
         $restore.DialogResult = 'Yes'
-        $manual = Add-Control Button 'Модель не определилась / выбрать вручную…' 16 215 468 40 $dialog 'Quiet'
+        $separate = Add-Control Button 'Ключ и настройки отдельно…' 16 215 468 40 $dialog
+        $separate.DialogResult = 'OK'
+        $manual = Add-Control Button 'Модель не определилась / выбрать вручную…' 16 265 468 40 $dialog 'Quiet'
         $manual.DialogResult = 'Retry'
-        $close = Add-Control Button 'Отмена' 360 270 124 35 $dialog 'Quiet'
+        $close = Add-Control Button 'Отмена' 360 320 124 35 $dialog 'Quiet'
         $close.DialogResult = 'Cancel'
         $dialog.ActiveControl = $close
         $dialog.CancelButton = $close
         switch ($dialog.ShowDialog($form)) {
+            'OK' { Show-EspSeparateBackup }
             'Yes' { Start-Ota 'USBFlash' }
             'Retry' { Show-ManualUsb }
             'Abort' { Show-EspBackup }
@@ -3207,12 +3359,18 @@ function Wait-ProgressFixture([scriptblock]$condition, [string]$failure) {
 }
 
 function Test-OperationProgress {
+    $testDir = Join-Path ([IO.Path]::GetTempPath()) ('ota-download-fixture-' + [Guid]::NewGuid().ToString('N'))
+    $testPath = Join-Path $testDir 'smoke.uf2'
     try {
+        $null = [IO.Directory]::CreateDirectory($testDir)
+        [IO.File]::WriteAllBytes($testPath,[byte[]]@(1,2))
+        $state.PendingDownload = @{ Key=(Get-ContextKey); Asset=@{ name='smoke.uf2'; format='.uf2'; source='cm4ker/meshcore-rs'; board=7; role=2 } }
+        $testJsonPath = ConvertTo-Json $testPath -Compress
         Start-ProgressFixture 'Download' @('import json',
             'print("OTA_PROGRESS 0 100"); input()',
             'print("OTA_PROGRESS 25 100"); input()',
             'print("OTA_PROGRESS 100 100"); input()',
-            'print(json.dumps({"path": "smoke.uf2"}))')
+            ('print(json.dumps({"path": '+$testJsonPath+'}))'))
         if ($state.ProgressPercent -ne -1 -or $progressFill.Width -ne 0) { throw 'Unknown transfer must start with an empty track' }
         Wait-ProgressFixture { $state.ProgressPercent -eq 0 } 'No progress after the start of download'
         $state.Process.StandardInput.WriteLine('continue')
@@ -3222,7 +3380,7 @@ function Test-OperationProgress {
         Wait-ProgressFixture { $state.ProgressPercent -eq 99 } 'Unverified transfer reached 100% or stopped updating'
         $state.Process.StandardInput.WriteLine('continue')
         Wait-ProgressFixture { !$state.Process } 'Transfer did not finish'
-        if ($progressValue.Text -ne '100%' -or $firmware.Text -ne 'smoke.uf2' -or $log.Text -match 'OTA_PROGRESS') { throw 'Successful download or progress filtering failed' }
+        if ($progressValue.Text -ne '100%' -or $firmware.Text -ne $testPath -or $log.Text -match 'OTA_PROGRESS') { throw 'Successful download or progress filtering failed' }
 
         Start-ProgressFixture 'DfuWrite' @('import sys', 'print("OTA_PROGRESS 100 100")', 'print("bad write", file=sys.stderr)', 'sys.exit(1)')
         Wait-ProgressFixture { !$state.Process } 'Failed flash did not finish'
@@ -3241,7 +3399,7 @@ function Test-OperationProgress {
 
         Start-ProgressFixture 'Update' @('import sys', 'print("OTA_PROGRESS 100 100")', 'print("OTA_VERIFY_STATUS unknown")', 'sys.exit(1)')
         Wait-ProgressFixture { !$state.Process } 'Unverified update did not finish'
-        if ($state.Verification -ne 'unknown' -or $firmware.Text -ne 'smoke.uf2' -or
+        if ($state.Verification -ne 'unknown' -or $firmware.Text -ne $testPath -or
             $status.Text -notlike 'Результат не подтверждён*' -or $log.Text -like '*OTA_VERIFY_STATUS*') {
             throw 'An unverified reboot must not be reported as a failed write or discard the selected file.'
         }
@@ -3262,7 +3420,7 @@ function Test-OperationProgress {
         Set-Controls
         if ($resetDfu.Enabled) { throw 'An ambiguous device cannot be reset.' }
         $state.BleDevices[$resetAddress].kind = 'dfu'
-        Set-Firmware 'smoke.uf2'
+        Set-Firmware $testPath
         Start-ProgressFixture 'DfuReset' @('print("DFU_RESET_STATUS still_connected")')
         Wait-ProgressFixture { !$state.Process } 'DFU reset check did not finish'
         if ((Get-Target) -ne $resetAddress -or $status.Text -notlike '*отключение Bluetooth не подтверждено*' -or
@@ -3271,12 +3429,13 @@ function Test-OperationProgress {
         if ($resetDfu.Enabled -or $state.ProgressPercent -ne -1) { throw 'DFU reset is not a firmware transfer and cannot start twice.' }
         $state.Process.StandardInput.WriteLine('continue')
         Wait-ProgressFixture { !$state.Process } 'DFU reset did not finish'
-        if ($resetDfu.Enabled -or $firmware.Text -ne 'smoke.uf2' -or
+        if ($resetDfu.Enabled -or $firmware.Text -ne $testPath -or
             $status.Text -notlike '*запуск прошивки не проверен*') {
             throw 'Reset must require rediscovery, preserve the file, and not claim verified application startup.'
         }
 
     } finally {
+        if ([IO.Directory]::Exists($testDir)) { [IO.Directory]::Delete($testDir,$true) }
         if ($state.Process) {
             $timer.Stop()
             if (!$state.Process.HasExited) { $state.Process.Kill() }

@@ -1,4 +1,4 @@
-"""Portable full ESP SPI flash snapshots (no password, no device-ID binding)."""
+"""Local ESP flash snapshots and selective MeshCore RS key/settings archives."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import sys
+import struct
+import zlib
 import tempfile
 import zipfile
 
@@ -106,13 +108,17 @@ def verified_image(path, output=None):
         return manifest
 
 
-def backup(port, destination, board, *, progress=None):
+def backup(port, destination, board, *, scope="full", role=None, progress=None):
     board = model_label(board)
     destination = Path(destination)
     if destination.suffix.lower() != ".mcobak":
         raise ValueError("Используйте расширение .mcobak.")
     if os.path.lexists(destination):
         raise FileExistsError("Файл уже существует. Выберите новое имя.")
+    if scope in SELECTIVE_SCOPES:
+        return save_selective(port, destination, board, scope, role, progress)
+    if scope != "full":
+        raise ValueError("Неизвестный режим копирования.")
     fd, filename = tempfile.mkstemp(prefix=".meshcore-ota-", suffix=".partial", dir=destination.parent)
     partial = Path(filename)
     try:
@@ -198,13 +204,212 @@ def settings_plan(source, stub, chip, capacity):
     return [(name, parts[name][2], parts[name][3]) for name in SETTINGS_NAMES]
 
 
-def restore(port, source, target_board, *, acknowledge_replacement=False, scope="full", progress=None):
+SELECTIVE_FORMAT = "meshcore-esp-backup-2"
+RECORD_MEMBER = "records.bin"
+SELECTIVE_FIELDS = {"repeater": (1, 2, 5, 8), "companion": (1, 2)}
+SELECTIVE_SCOPES = ("key-only", "settings-only")
+SECTOR = 4096
+MAX_RECORD_BYTES = len(SELECTIVE_FIELDS["repeater"]) * (SECTOR - 16 + 3)
+
+
+def decode_records(raw, scope, role):
+    expected = (0,) if scope == "key-only" else SELECTIVE_FIELDS[role]
+    result = {}
+    offset = 0
+    while offset < len(raw):
+        if len(raw) - offset < 3:
+            raise ValueError("Повреждён заголовок записи в копии.")
+        field, length = struct.unpack_from("<BH", raw, offset)
+        offset += 3
+        if (field not in expected or (result and field <= max(result)) or length > SECTOR - 16
+                or offset + length > len(raw) or (field == 0 and length != 96)
+                or (field == 1 and not length)):
+            raise ValueError("Копия содержит повреждённые или лишние записи.")
+        result[field] = raw[offset:offset + length]
+        offset += length
+    if expected[0] not in result:
+        raise ValueError("В копии нет обязательной записи для выбранного режима.")
+    return result
+
+
+def checked_selective(path):
+    with zipfile.ZipFile(path, "r") as archive:
+        members = {e.filename: e for e in archive.infolist()}
+        if (len(archive.infolist()) != 2 or set(members) != {"manifest.json", RECORD_MEMBER}
+                or not 2 <= members["manifest.json"].file_size <= 4096
+                or not 3 <= members[RECORD_MEMBER].file_size <= MAX_RECORD_BYTES
+                or any(e.flag_bits & 1 or e.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                       for e in members.values())):
+            raise ValueError("Ожидается отдельная копия ключа или настроек ESP.")
+        meta = json.loads(archive.read("manifest.json").decode("utf-8"))
+        raw = archive.read(RECORD_MEMBER)
+    if (not isinstance(meta, dict) or meta.get("format") != SELECTIVE_FORMAT
+            or meta.get("scope") not in SELECTIVE_SCOPES or not isinstance(meta.get("role"), str)
+            or meta["role"] not in SELECTIVE_FIELDS or not capacity_ok(meta.get("size"))
+            or meta.get("chip") not in ("ESP32-S3", "ESP32-C6")
+            or not isinstance(meta.get("board"), str) or model_label(meta["board"]) != meta["board"]
+            or not all(isinstance(meta.get(k), str) and re.fullmatch(r"[a-f0-9]{64}", meta[k])
+                       for k in ("sha256", "table_sha256", "app_sha256"))
+            or hashlib.sha256(raw).hexdigest() != meta["sha256"]):
+        raise ValueError("Отдельная копия повреждена или её формат не поддерживается.")
+    return meta, decode_records(raw, meta["scope"], meta["role"])
+
+
+def read_exact_flash(stub, address, length):
+    data = stub.read_flash(address, length)
+    if len(data) != length:
+        raise ValueError("Не удалось полностью считать данные ESP.")
+    return data
+
+
+def selective_layout(stub, chip, capacity, role, progress):
+    from usb_flash import CHIPS, PARTITION_TABLE, ESP_APP_DESCRIPTOR, layout, manual_slot, validate_esp_image
+    table = read_exact_flash(stub, PARTITION_TABLE, SECTOR)
+    parts = None
+    for board, (compatible, identifier) in CHIPS.items():
+        if compatible == chip:
+            try:
+                parts = layout(table, board)
+                break
+            except ValueError:
+                continue
+    if not parts:
+        raise ValueError("Разметка не совпадает с поддерживаемой MeshCore RS.")
+    end = PARTITION_TABLE + SECTOR
+    for _, _, address, length in sorted(parts.values(), key=lambda part: part[2]):
+        if not (address >= end and address % SECTOR == 0 and length > 0
+                and length % SECTOR == 0 and address + length <= capacity):
+            raise ValueError("Разделы пересекаются или выходят за границы флеш-памяти.")
+        end = address + length
+    _, _, ota_addr, ota_len = parts["otadata"]
+    if ota_len != 2 * SECTOR:
+        raise ValueError("Разметка активного слота не совпадает с MeshCore RS.")
+    slot = manual_slot(read_exact_flash(stub, ota_addr, ota_len))[0]
+    _, _, app_addr, app_len = parts[f"ota_{slot}"]
+    image = bytearray()
+    for off in range(0, app_len, CHUNK):
+        image += read_exact_flash(stub, app_addr + off, min(CHUNK, app_len - off))
+        if progress:
+            progress(len(image), app_len)
+    if image[32:36] != ESP_APP_DESCRIPTOR or image[23] != 1:
+        raise ValueError("Активная прошивка ESP не подтверждена.")
+    image_len = validate_esp_image(image, chip, identifier)
+    if not 36 < image_len <= app_len:
+        raise ValueError("Активная прошивка ESP повреждена.")
+    base, size = parts["meshcore" if role == "repeater" else "companion"][2:]
+    if 4 * SECTOR > size:
+        raise ValueError("Раздел настроек выбранной роли слишком мал.")
+    return base, size // (2 * SECTOR), hashlib.sha256(table).hexdigest(), hashlib.sha256(memoryview(image)[:image_len]).hexdigest()
+
+
+def latest_blob(stub, base, field):
+    address = base + field * 2 * SECTOR
+    candidates = []
+    nonempty = False
+    for index in range(2):
+        data = read_exact_flash(stub, address + index * SECTOR, SECTOR)
+        magic, seq, length, crc = struct.unpack_from("<4sIII", data)
+        nonempty |= data != b"\xff" * SECTOR
+        if magic != b"MCRS" or length > SECTOR - 16:
+            continue
+        payload = data[16:16 + length]
+        if zlib.crc32(payload) == crc:
+            candidates.append((seq, payload, index))
+    if not candidates:
+        if nonempty:
+            raise ValueError("Запись в журнале ESP повреждена или её формат не поддерживается.")
+        return None, address
+    current = max(candidates, key=lambda record: record[0])
+    return current, address + (1 - current[2]) * SECTOR
+
+
+
+def require_role_identity(stub, base):
+    current, _ = latest_blob(stub, base, 0)
+    if current is None or len(current[1]) != 96:
+        raise ValueError("Не найдена подтверждённая запись ключа выбранной роли. Проверьте роль ноды.")
+    return current[1]
+
+
+def save_selective(port, destination, board, scope, role, progress):
+    if role not in SELECTIVE_FIELDS:
+        raise ValueError("Для отдельной копии выберите роль ноды.")
+    with session(port) as (stub, chip, capacity):
+        base, pairs, table_hash, app_hash = selective_layout(stub, chip, capacity, role, progress)
+        identity = require_role_identity(stub, base)
+        records = {0: identity} if scope == "key-only" else {}
+        if scope == "settings-only":
+            for field in SELECTIVE_FIELDS[role]:
+                if field >= pairs:
+                    continue
+                current, _ = latest_blob(stub, base, field)
+                if current is not None:
+                    records[field] = current[1]
+        raw = b"".join(struct.pack("<BH", field, len(body)) + body for field, body in records.items())
+        decode_records(raw, scope, role)
+    meta = {"format": SELECTIVE_FORMAT, "scope": scope, "role": role, "chip": chip, "board": board,
+            "size": capacity, "sha256": hashlib.sha256(raw).hexdigest(), "table_sha256": table_hash,
+            "app_sha256": app_hash, "created_utc": datetime.now(timezone.utc).isoformat()}
+    fd, filename = tempfile.mkstemp(prefix=".meshcore-ota-", suffix=".partial", dir=destination.parent)
+    partial = Path(filename)
+    try:
+        with os.fdopen(fd, "w+b") as output:
+            with zipfile.ZipFile(output, "w", allowZip64=False) as archive:
+                archive.writestr(RECORD_MEMBER, raw)
+                archive.writestr("manifest.json", json.dumps(meta, ensure_ascii=False).encode("utf-8"))
+            output.flush()
+            os.fsync(output.fileno())
+        checked_selective(partial)
+        if os.name == "nt":
+            os.rename(partial, destination)
+        else:
+            os.link(partial, destination)
+        return meta
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def restore_selective(port, path, board, scope, role, progress):
     from usb_flash import write_verified
-    if scope not in ("full", "settings"):
+    meta, records = checked_selective(path)
+    if meta["board"].casefold() != board.casefold() or meta["scope"] != scope:
+        raise ValueError("Модель/ревизия или тип копии не совпадают.")
+    if role is not None and meta["role"] != role:
+        raise ValueError("Роль в копии не совпадает с определённой ролью ноды.")
+    with session(port, meta["chip"], meta["size"]) as (stub, chip, capacity):
+        base, pairs, table_hash, app_hash = selective_layout(stub, chip, capacity, meta["role"], progress)
+        if table_hash != meta["table_sha256"] or app_hash != meta["app_sha256"]:
+            raise ValueError("Нужны та же разметка и та же активная сборка. Запись не начата.")
+        require_role_identity(stub, base)
+        with tempfile.TemporaryDirectory(prefix="meshcore-esp-records-") as directory:
+            plan = []
+            for field, data in records.items():
+                if field >= pairs:
+                    raise ValueError("Запись не помещается в поддерживаемую разметку.")
+                current, address = latest_blob(stub, base, field)
+                sequence = current[0] if current is not None else 0
+                if sequence == 0xffffffff:
+                    raise ValueError("Счётчик записей исчерпан. Запись не начата.")
+                sector = struct.pack("<4sIII", b"MCRS", sequence + 1, len(data), zlib.crc32(data)) + data
+                stage = Path(directory) / str(field)
+                stage.write_bytes(sector.ljust(SECTOR, b"\xff"))
+                plan.append((address, stage))
+            for index, (address, stage) in enumerate(plan, 1):
+                write_verified(stub, chip, address, stage)
+                if progress:
+                    progress(index, len(plan))
+    return meta
+
+
+def restore(port, source, target_board, *, acknowledge_replacement=False, scope="full", role=None, progress=None):
+    from usb_flash import write_verified
+    if scope not in ("full", "settings", *SELECTIVE_SCOPES):
         raise ValueError("Неизвестный режим восстановления.")
     if not acknowledge_replacement:
         raise ValueError("Восстановление требует отдельного подтверждения записи на USB-плату.")
     target_board = model_label(target_board)
+    if scope in SELECTIVE_SCOPES:
+        return restore_selective(port, source, target_board, scope, role, progress)
     with tempfile.TemporaryDirectory(prefix="meshcore-esp-restore-") as directory:
         root = Path(directory)
         image = root / MEMBER
@@ -243,19 +448,23 @@ def main():
     parser.add_argument("--port")
     parser.add_argument("--board")
     parser.add_argument("--confirm-replace-flash", action="store_true")
-    parser.add_argument("--scope", choices=("settings", "full"), default="settings")
+    parser.add_argument("--scope", choices=("settings", "full", *SELECTIVE_SCOPES))
+    parser.add_argument("--role", choices=tuple(SELECTIVE_FIELDS))
     args = parser.parse_args()
     if args.action != "check" and not (args.port and args.board):
         parser.error("--port and --board are required for save and restore")
     try:
         from meshcore_ota import cli_progress
         if args.action == "save":
-            meta = backup(args.port, args.file, args.board, progress=cli_progress())
+            meta = backup(args.port, args.file, args.board, scope=args.scope or "full", role=args.role, progress=cli_progress())
         elif args.action == "restore":
             meta = restore(args.port, args.file, args.board,
-                           acknowledge_replacement=args.confirm_replace_flash, scope=args.scope, progress=cli_progress())
+                           acknowledge_replacement=args.confirm_replace_flash, scope=args.scope or "settings", role=args.role, progress=cli_progress())
         else:
-            meta = verified_image(args.file)
+            meta = (checked_selective(args.file)[0] if args.scope in SELECTIVE_SCOPES
+                    else verified_image(args.file))
+            if args.scope in SELECTIVE_SCOPES and meta["scope"] != args.scope:
+                raise ValueError("Тип копии не совпадает.")
         print(f"{meta['board']} · {meta['chip']} · {meta['size']} байт · SHA-256 {meta['sha256']}")
         return 0
     except Exception as exc:

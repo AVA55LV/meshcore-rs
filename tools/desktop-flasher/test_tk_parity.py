@@ -101,6 +101,89 @@ class TkParityTest(unittest.TestCase):
         self.ui.file.set("")
         self.assertIn("disabled",self.ui.buttons["update"].state())
 
+    def test_console_auto_connects_only_selected_or_unique_usb_port(self):
+        import queue
+        from threading import Event
+
+        def fake(path, baud, dtr):
+            from types import SimpleNamespace
+            return SimpleNamespace(events=queue.Queue(), stop=Event(), start=lambda: None)
+
+        self.ui.port_search = None
+        self.ui.labels = {"Board": "/dev/mock"}
+        with patch("usb_text_console.TextSerial", side_effect=fake) as serial:
+            self.ui.open_usb_console()
+            self.root.update_idletasks()
+            serial.assert_called_once_with("/dev/mock", 115200, False)
+            self.ui.console_window.destroy()
+            self.ui.console_window = None
+        self.ui.address.set("")
+        self.ui.labels = {"Board 1": "/dev/mock", "Board 2": "/dev/mock2"}
+        with patch("usb_text_console.TextSerial", side_effect=fake) as serial:
+            self.ui.open_usb_console()
+            self.root.update_idletasks()
+            serial.assert_not_called()
+            self.ui.console_window.destroy()
+            self.ui.console_window = None
+
+    def test_download_only_autofills_compatible_action(self):
+        self.ui.pick_mode(app.TCP)
+        source = app.firmware_catalog.MESHCORE_RS
+        self.ui.attach_download("selected.mcfw", dict(board=7, role=2, source=source))
+        self.assertEqual(self.ui.file.get(), "selected.mcfw")
+        self.ui.attach_download("incompatible.uf2", dict(board=7, role=2, source=source))
+        self.ui.attach_download("archive.zip", dict(source="meshcore-dev/MeshCore"))
+        self.ui.attach_download("wrong.mcfw", dict(board=7, role=1, source=source, issue="mismatch"))
+        self.assertEqual(self.ui.file.get(), "selected.mcfw")
+        self.ui.pick_mode(app.USB)
+        self.ui.attach_download("heltec_v3_fixture.bin", dict(source="meshcore-dev/MeshCore", role=2, model="Heltec V3"))
+        self.assertEqual(self.ui.file.get(), "heltec_v3_fixture.bin")
+
+    def test_catalog_recommendation_is_opt_out_and_external_ids_are_local(self):
+        dev = dict(board=2, role=2, model="Heltec V3", summary="Heltec V3")
+        ext = dict(external=True, roles=[2], boards={1:"Heltec V3 OLED",3:"Heltec V3"})
+        self.assertEqual(app.exact_catalog_board(ext, dev), 3)
+        self.assertEqual(app.exact_catalog_board(ext, dict(dev, model="Heltec V4")), 0)
+        data = dict(device=dev, assets=[
+            dict(board=2,role=1,issue="",tag="wrong",format=".mcfw",size=5),
+            dict(board=2,role=2,issue="",tag="right",format=".mcfw",size=5),
+        ])
+        self.ui.show_catalog(data)
+        dialog = self.root.grab_current()
+        def widgets():
+            queue = [dialog]
+            while queue:
+                widget = queue.pop()
+                yield widget
+                queue.extend(widget.winfo_children())
+        choice = next(w for w in widgets() if isinstance(w, app.ttk.Checkbutton) and w.cget("text") == "Рекомендации")
+        self.assertIn("selected", choice.state())
+        self.assertIn("right", [w.cget("text") for w in widgets() if isinstance(w, app.ttk.Label)])
+        self.assertNotIn("wrong", [w.cget("text") for w in widgets() if isinstance(w, app.ttk.Label)])
+        choice.invoke()
+        self.assertNotIn("selected", choice.state())
+        tree = next(w for w in widgets() if isinstance(w, app.ttk.Treeview))
+        self.assertEqual(len(tree.get_children()), 2)
+        self.assertTrue(tree.winfo_manager())
+
+    def test_selective_backup_hands_role_and_scope_to_backend(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        self.ui.port_search = None
+        self.ui.labels = {"Board": "/dev/mock"}
+        self.ui.address.set("Board")
+        with TemporaryDirectory() as folder, patch.object(app.firmware_library,"downloads_dir",return_value=Path(folder)), \
+                patch("app.filedialog.asksaveasfilename",return_value="test.mcobak"), \
+                patch("tkinter.simpledialog.askstring",side_effect=["Heltec V4.3","companion"]), \
+                patch("app.messagebox.askokcancel",return_value=True), patch.object(self.ui,"launch") as launch:
+            self.ui.open_esp_backup(False,scope="key-only")
+            launch.assert_called_once_with("esp-backup-key-only",app.USB,"/dev/mock","test.mcobak",("Heltec V4.3","companion"))
+        meta=dict(board="Heltec",chip="ESP32",size=5,sha256="fixture")
+        with patch("esp_backup.backup",return_value=meta) as backup:
+            self.ui.worker("esp-backup-settings-only",app.USB,"/dev/mock","test.mcobak",("Heltec","repeater"),None)
+            self.assertEqual(backup.call_args.kwargs["scope"],"settings-only")
+            self.assertEqual(backup.call_args.kwargs["role"],"repeater")
+
     def test_device_firmware_and_journal_actions_have_button_surfaces(self):
         self.ui.pick_mode(app.USB)
         style = self.ui.appearance.style
