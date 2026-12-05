@@ -3274,25 +3274,6 @@ function Show-EspBackup([switch]$Restore,[switch]$Full,[ValidateSet('','settings
     }
 }
 
-function Show-EspSeparateRestore {
-    if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
-    $dialog = New-LibraryDialog 'Раздельное восстановление' 495 177
-    try {
-        $key = Add-Control Button 'Восстановить только ключ…' 18 54 459 31 $dialog
-        $key.DialogResult = 'Yes'
-        $settings = Add-Control Button 'Восстановить только настройки…' 18 92 459 31 $dialog
-        $settings.DialogResult = 'Retry'
-        $cancel = Add-Control Button 'Отмена' 353 130 124 31 $dialog 'Quiet'
-        $cancel.DialogResult = 'Cancel'
-        $dialog.CancelButton = $cancel
-        $dialog.ActiveControl = $cancel
-        switch ($dialog.ShowDialog($form)) {
-            'Yes' { Show-EspBackup -Restore -Separate 'key-only' }
-            'Retry' { Show-EspBackup -Restore -Separate 'settings-only' }
-        }
-    } finally { $dialog.Dispose() }
-}
-
 function Show-UsbRecovery([switch]$TestLayout, [string]$CapturePath) {
     if (!$TestLayout -and ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive))) { return }
     $dialog = New-Object Windows.Forms.Form
@@ -3305,7 +3286,7 @@ function Show-UsbRecovery([switch]$TestLayout, [string]$CapturePath) {
         $dialog.AutoScaleMode = 'Dpi'
         $dialog.BackColor = $palette.Surface
         $dialog.FormBorderStyle = 'FixedDialog'
-        $dialog.ClientSize = [Drawing.Size]::new(500,447)
+        $dialog.ClientSize = [Drawing.Size]::new(500,409)
         $dialog.MinimizeBox = $false
         $dialog.MaximizeBox = $false
 
@@ -3315,23 +3296,23 @@ function Show-UsbRecovery([switch]$TestLayout, [string]$CapturePath) {
         $key.Tag = 'key-only'
         $settings = Add-Control Button 'Сохранить настройки' 255 39 229 38 $dialog 'Primary'
         $settings.Tag = 'settings-only'
-        $both = Add-Control Button 'Сохранить полную копию ESP…' 16 85 468 36 $dialog
+        $both = Add-Control Button 'Сохранить полную копию' 16 85 468 36 $dialog
         $both.Tag = 'full-backup'
         $restoreHeading = Add-Control Label 'Восстановление' 16 132 468 22 $dialog
         $restoreHeading.Font = $buttonFont
-        $restoreParts = Add-Control Button 'Восстановить отдельно ключ или настройки…' 16 157 468 36 $dialog 'Quiet'
-        $restoreParts.Tag = 'restore-parts'
-        $restoreBoth = Add-Control Button 'Перенести ключ и настройки…' 16 199 468 36 $dialog 'Quiet'
-        $restoreBoth.Tag = 'restore-both'
-        $restoreFull = Add-Control Button 'Восстановить ESP полностью…' 16 241 468 36 $dialog 'Quiet'
+        $restoreKey = Add-Control Button 'Восстановить ключ' 16 157 229 38 $dialog
+        $restoreKey.Tag = 'restore-key'
+        $restoreSettings = Add-Control Button 'Восстановить настройки' 255 157 229 38 $dialog
+        $restoreSettings.Tag = 'restore-settings'
+        $restoreFull = Add-Control Button 'Восстановить полную копию' 16 203 468 36 $dialog 'Quiet'
         $restoreFull.Tag = 'restore-full'
-        $serviceHeading = Add-Control Label 'Прошивка и выбор платы' 16 288 468 22 $dialog
+        $serviceHeading = Add-Control Label 'Прошивка и выбор платы' 16 250 468 22 $dialog
         $serviceHeading.Font = $buttonFont
-        $firmwareRestore = Add-Control Button 'Восстановить прошивку без полной очистки' 16 313 468 36 $dialog 'Quiet'
+        $firmwareRestore = Add-Control Button 'Восстановить прошивку без полной очистки' 16 275 468 36 $dialog 'Quiet'
         $firmwareRestore.Tag = 'restore-firmware'
-        $manual = Add-Control Button 'Модель не определилась / выбрать вручную…' 16 355 468 36 $dialog 'Quiet'
+        $manual = Add-Control Button 'Модель не определилась / выбрать вручную…' 16 317 468 36 $dialog 'Quiet'
         $manual.Tag = 'manual'
-        foreach ($action in @($key,$settings,$both,$restoreParts,$restoreBoth,$restoreFull,$firmwareRestore,$manual)) {
+        foreach ($action in @($key,$settings,$both,$restoreKey,$restoreSettings,$restoreFull,$firmwareRestore,$manual)) {
             $action.Add_Click({
                 param($sender, $eventArgs)
                 $owner = $sender.FindForm()
@@ -3339,7 +3320,7 @@ function Show-UsbRecovery([switch]$TestLayout, [string]$CapturePath) {
                 $owner.DialogResult = 'OK'
             })
         }
-        $close = Add-Control Button 'Отмена' 360 401 124 35 $dialog 'Quiet'
+        $close = Add-Control Button 'Отмена' 360 363 124 35 $dialog 'Quiet'
         $close.DialogResult = 'Cancel'
         $dialog.ActiveControl = $close
         $dialog.CancelButton = $close
@@ -3348,7 +3329,12 @@ function Show-UsbRecovery([switch]$TestLayout, [string]$CapturePath) {
                 $key.Tag -cne 'key-only' -or $settings.Tag -cne 'settings-only' -or
                 $key.Top -ne $settings.Top -or $key.Right -ge $settings.Left -or
                 $settings.Right -gt $dialog.ClientSize.Width -or $saveHeading.Bottom -ge $key.Top -or
-                $both.Bottom -ge $restoreHeading.Top -or $restoreHeading.Bottom -ge $restoreParts.Top -or
+                $both.Bottom -ge $restoreHeading.Top -or $restoreHeading.Bottom -ge $restoreKey.Top -or
+                $restoreKey.Text -cne 'Восстановить ключ' -or $restoreSettings.Text -cne 'Восстановить настройки' -or
+                $restoreFull.Text -cne 'Восстановить полную копию' -or $both.Text -cne 'Сохранить полную копию' -or
+                $restoreKey.Tag -cne 'restore-key' -or $restoreSettings.Tag -cne 'restore-settings' -or
+                $restoreKey.Top -ne $restoreSettings.Top -or $restoreKey.Right -ge $restoreSettings.Left -or
+                $restoreSettings.Right -gt $dialog.ClientSize.Width -or $restoreSettings.Bottom -ge $restoreFull.Top -or
                 $restoreFull.Bottom -ge $serviceHeading.Top -or $serviceHeading.Bottom -ge $firmwareRestore.Top -or
                 $manual.Bottom -ge $close.Top) {
                 throw 'Backup modes must be independent first-level buttons.'
@@ -3369,8 +3355,8 @@ function Show-UsbRecovery([switch]$TestLayout, [string]$CapturePath) {
             'key-only' { Show-EspBackup -Separate 'key-only' }
             'settings-only' { Show-EspBackup -Separate 'settings-only' }
             'full-backup' { Show-EspBackup }
-            'restore-parts' { Show-EspSeparateRestore }
-            'restore-both' { Show-EspBackup -Restore }
+            'restore-key' { Show-EspBackup -Restore -Separate 'key-only' }
+            'restore-settings' { Show-EspBackup -Restore -Separate 'settings-only' }
             'restore-full' { Show-EspBackup -Restore -Full }
             'restore-firmware' { Start-Ota 'USBFlash' }
             'manual' { Show-ManualUsb }
