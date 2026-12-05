@@ -33,8 +33,11 @@ final class ReleasePicker {
         this.latestInstalled=catalog.latestInstalled;
         inflater=activity.getLayoutInflater();
         content=(ScrollView)inflater.inflate(resource("release_catalog","layout"),null);
-        dialog=new AlertDialog.Builder(activity).setTitle(source.label).setView(content)
-            .setNegativeButton("Закрыть",null).create();
+        AlertDialog.Builder builder=new AlertDialog.Builder(activity).setTitle(source.label).setView(content)
+            .setNegativeButton("Закрыть",null);
+        if(activity.factoryScreen()&&!target.uf2&&!target.webRepeater)
+            builder.setNeutralButton("Репитер / Компаньон…",(window,which)->activity.chooseFactoryModel(true));
+        dialog=builder.create();
 
         TextView model=view(content,"catalog_model");
         TextView context=view(content,"catalog_context");

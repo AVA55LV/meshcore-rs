@@ -472,7 +472,7 @@ public class MainActivity extends Activity {
         scan.setEnabled(!busy);selectFile.setEnabled(!busy&&(web?webModelReady:(m<2||connected)));
         clearFile.setEnabled(!busy);
         clearFile.setVisibility(file==null?View.GONE:View.VISIBLE);
-        releases.setEnabled(!busy&&(web?webModelReady:(dfu?board!=null:(connected||checkDrive))));
+        releases.setEnabled(!busy&&(web?webModelReady:(dfu?board!=null:(m==0||connected||checkDrive))));
         offline.setEnabled(!busy&&(!web||webModelReady));
         String mismatch=web?webImageIssue:dfu?dfuFirmwareIssue(board):
             usbUf2&&uf2Drive!=null?dfuFirmwareIssue(uf2Drive.info.board):"";
@@ -642,7 +642,7 @@ public class MainActivity extends Activity {
             }).setNegativeButton("Отмена",null).show();
     }
 
-    private boolean factoryScreen(){
+    boolean factoryScreen(){
         return !busy&&mode()==0&&!usesUf2Drive();
     }
 
@@ -666,7 +666,7 @@ public class MainActivity extends Activity {
                 }).setNegativeButton("Отмена",null).show();
     }
 
-    private void chooseFactoryModel(boolean online){
+    void chooseFactoryModel(boolean online){
         if(!factoryScreen())return;
         final int[] boards={1,2,3,6,8};
         String[] models=new String[boards.length];
@@ -2097,6 +2097,14 @@ public class MainActivity extends Activity {
 
     void chooseRelease(){
         if(busy)return;
+        if(!factoryScreen()){chooseNormalReleaseSource();return;}
+        new AlertDialog.Builder(this).setTitle("Прошивки из GitHub")
+            .setItems(new String[]{"Подобрать для подключённой платы","Репитер / Компаньон…"},(dialog,which)->{
+                if(which==0)chooseNormalReleaseSource();else chooseFactoryModel(true);
+            }).setNegativeButton("Отмена",null).show();
+    }
+
+    private void chooseNormalReleaseSource(){
         new AlertDialog.Builder(this).setTitle("Источник прошивок")
             .setItems(FirmwareReleases.Source.labels(),
                 (dialog,index)->chooseReleaseFrom(FirmwareReleases.Source.values()[index]))
