@@ -138,6 +138,16 @@ final class EspSelectiveBackup {
             }
         }
     }
+    static JSONObject restoreManifest(File source,String expectedScope)throws Exception{
+        boolean selective=isSelective(source);
+        Ota.need(selective==(expectedScope!=null),expectedScope==null?
+            "Для полного восстановления выберите полную копию ESP. Запись не начата.":
+            "Для этого действия нужна выборочная копия. Запись не начата.");
+        if(!selective)return EspBackup.checked(source,null);
+        JSONObject note=checked(source);
+        Ota.need(expectedScope.equals(note.getString("scope")),"Тип выборочной копии не совпадает с выбранным действием. Запись не начата.");
+        return note;
+    }
     static JSONObject checked(File source)throws Exception{return new Archive(source).note;}
     static JSONObject save(EspInstall esp,File local,String board,String scope,String role,Ota.Progress progress)throws Exception{
         board=EspBackup.label(board);scope(scope);partition(role);

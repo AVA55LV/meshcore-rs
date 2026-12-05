@@ -95,8 +95,17 @@ assert control("offline").get("text")=="Офлайн"
 backup=control("usb_recovery")
 assert backup.get("text")=="Резервная копия / восстановление",backup.attrib
 tap(backup)
-find(lambda n:"Сохранить полную копию ESP" in n.get("text",""),description="save complete USB archive")
-find(lambda n:"Восстановить ESP из копии" in n.get("text",""),description="restore from a USB archive")
+backup_menu=[
+    "Сохранение","Сохранить ключ","Сохранить настройки","Сохранить полную копию",
+    "Восстановление","Восстановить ключ","Восстановить настройки","Восстановить полную копию",
+]
+find(lambda n:n.get("text")==backup_menu[-1],description="direct full USB archive restore")
+captured=[n.get("text","") for n in nodes()]
+assert [x for x in captured if x in backup_menu]==backup_menu,captured
+assert not any("ключи вместе" in x or "без полной очистки" in x or "модель вручную" in x for x in captured),captured
+tap(find(lambda n:n.get("text","").casefold()=="инструменты прошивки",description="separate USB firmware tools"))
+find(lambda n:"Восстановить прошивку без полной очистки" in n.get("text",""),description="firmware recovery outside backup groups")
+find(lambda n:"Выбрать модель вручную" in n.get("text",""),description="manual model outside backup groups")
 adb("shell","input","keyevent","4")
 tap(control("mode_tcp"))
 tap(control("wifi_companion"))
@@ -167,12 +176,4 @@ find(lambda n: "documentsui" in n.get("package", "").lower() or
                "documentsui" in n.get("resource-id", "").lower())
 print("Android offline source picker has an enabled folder button that opens DocumentsUI.")
 
-# These actions are displayed even without a USB device; hardware writes are
-# not performed or simulated by tapping the installed application.
-adb("shell","am","force-stop","ru.ommesh.otg")
-adb("shell","am","start","-W","-n","ru.ommesh.otg/.MainActivity")
-tap(control("mode_usb"))
-tap(control("usb_recovery"))
-find(lambda n:"Сохранить только ключ ноды" in n.get("text",""),description="separate node key save")
-find(lambda n:"Сохранить только настройки" in n.get("text",""),description="separate settings save")
-print("ESP backup menu exposes distinct key/settings actions; no device write attempted.")
+print("ESP backup menu exposed all six direct actions in order; no device write attempted.")

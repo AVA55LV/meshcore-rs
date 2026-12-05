@@ -146,6 +146,14 @@ final class EspBackupTest {
             File keyArchive=new File(dir,role+"-key.mcobak");
             EspSelectiveBackup.save(source,keyArchive,model,EspSelectiveBackup.KEY,role,Ota.Progress.NONE);
             before=target.flash.clone();
+            check(EspSelectiveBackup.restoreManifest(keyArchive,EspSelectiveBackup.KEY).getString("scope")
+                .equals(EspSelectiveBackup.KEY),"Key archive must match the key action");
+            check(EspSelectiveBackup.restoreManifest(archive,EspSelectiveBackup.SETTINGS).getString("scope")
+                .equals(EspSelectiveBackup.SETTINGS),"Settings archive must match the settings action");
+            refuses(()->EspSelectiveBackup.restoreManifest(keyArchive,EspSelectiveBackup.SETTINGS));
+            refuses(()->EspSelectiveBackup.restoreManifest(archive,EspSelectiveBackup.KEY));
+            refuses(()->EspSelectiveBackup.restoreManifest(keyArchive,null));
+            refuses(()->EspSelectiveBackup.restoreManifest(archive,null));
             EspSelectiveBackup.restore(target,keyArchive,model,role,Ota.Progress.NONE);
             for(int i=0;i<before.length;i++)if(i<base+4096||i>=base+8192)
                 check(before[i]==target.flash[i],"Key-only restore modified a different sector");
@@ -178,6 +186,10 @@ final class EspBackupTest {
             JSONObject m=EspBackup.save(source,archive,LABEL,Ota.Progress.NONE);
             check(source.reads==CAPACITY/EspBackup.CHUNK&&source.writes==0&&source.exits==1,"Backup not read-only/full");
             JSONObject fromArchive=EspBackup.checked(archive,raw);
+            check(EspSelectiveBackup.restoreManifest(archive,null).getString("format").equals(EspBackup.FORMAT),
+                "Full archive must match the full restore action");
+            refuses(()->EspSelectiveBackup.restoreManifest(archive,EspSelectiveBackup.KEY));
+            refuses(()->EspSelectiveBackup.restoreManifest(archive,EspSelectiveBackup.SETTINGS));
             check(m.getString("sha256").equals(EspBackup.hex(Ota.digest(source.flash))),"Bad digest");
             refuses(()->EspBackup.restore(destination,raw,fromArchive,"Heltec V3",EspBackup.RestoreScope.FULL,Ota.Progress.NONE));
             check(destination.opens==0,"Wrong model checked after device was touched");
