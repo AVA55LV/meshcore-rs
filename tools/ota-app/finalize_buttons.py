@@ -15,7 +15,7 @@ RID = 470165945
 BASE = f"/repos/{REPO}"
 RELEASE = f"{BASE}/releases/{RID}"
 NEW_TAG = "ota-app-v1.5.0"
-KNOWN_OLD_TARGET = "68415f32ca95d5c07a8e8eb58193ed8f230caa54"
+KNOWN_OLD_TARGETS = {"68415f32ca95d5c07a8e8eb58193ed8f230caa54", "dc0e4ee409775f130d608cbe18b9999b4868ec57"}
 CERT = "57b53ec2a76a707a2b05da02efd2d90f859827b444035d9965b3191c1d02d018"
 ANDROID_INNER = "ota-app-1.5.0-Android.apk"
 ANDROID = "meshcore-ota-1.5.0-Android.apk"
@@ -73,7 +73,7 @@ def load_release(desktop_sha):
     tag,target,name = release["tag_name"],release["target_commitish"],release["name"]
     assert name == "MeshCore OTA 1.5.0"
     assert tag == NEW_TAG or bool(re.fullmatch(r"untagged-[0-9a-f]{20}",tag))
-    assert target in (KNOWN_OLD_TARGET, desktop_sha), (tag,target,name)
+    assert target in KNOWN_OLD_TARGETS|{desktop_sha}, (tag,target,name)
     assert release["url"] == "https://api.github.com"+RELEASE
     return release
 
@@ -124,8 +124,8 @@ def main():
 
     current=load_release(d_sha)
     original=assets(current)
-    stage_names={name:name+".buttons-pending" for name in NEW_FILES}
-    previous_names={name:name+".buttons-previous" for name in NEW_FILES}
+    stage_names={name:name+".buttons-final-pending" for name in NEW_FILES}
+    previous_names={name:name+".buttons-final-previous" for name in NEW_FILES}
 
     def rename(entry,name):
         guarded=load_release(d_sha)
@@ -133,7 +133,7 @@ def main():
         r=gh(f"{BASE}/releases/assets/{entry['id']}","PATCH",{"name":name})
         assert r["name"]==name and asset_key(r)==asset_key(entry)
 
-    if current["target_commitish"] == KNOWN_OLD_TARGET:
+    if current["target_commitish"] in KNOWN_OLD_TARGETS:
         assert NEW_FILES <= set(original) <= NEW_FILES|set(stage_names.values())
         assert all(original[n]["state"]=="uploaded" for n in NEW_FILES)
         for key in sorted(NEW_FILES):
@@ -159,7 +159,7 @@ def main():
             assert changed["id"]==RID and changed["draft"] is True and changed["target_commitish"]==d_sha
         except BaseException:
             observed=load_release(d_sha)
-            if observed["target_commitish"]==KNOWN_OLD_TARGET:
+            if observed["target_commitish"] in KNOWN_OLD_TARGETS:
                 for n in sorted(NEW_FILES):
                     current_names=assets(load_release(d_sha))
                     if current_names.get(n,{}).get("id")==now[stage_names[n]]["id"]:

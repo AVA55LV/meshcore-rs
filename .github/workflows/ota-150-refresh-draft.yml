@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify_and_stage:
-    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == 'd294e4466692ac2693ee7e84be660031e237159a'
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == 'e9b053328055a84c0a7f482f8128c23beb97ddaa'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 160); do
             ok=1
-            for id in 47525326244 47525204103 47525326215; do
+            for id in 47525678500 47525204103 47525678511; do
               read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '[.status,.conclusion // "pending"]|join(" ")')
               echo "$id: $status $conclusion"
               if [[ "$status" != completed ]]; then ok=0
@@ -50,6 +50,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 tools/ota-app/finalize_buttons.py \
-            47525326244 dc0e4ee409775f130d608cbe18b9999b4868ec57 \
+            47525678500 47ae78c7968b5632328d6811ceaa5a6d5364c1d2 \
             47525204103 551a7ad23b6e1fbaf4cabe875a4cfbc53af15443 \
             tools/ota-app/RELEASE-1.5.0.md "$OTA_VERIFY_TOOLS"
