@@ -429,12 +429,14 @@ $state = @{
     JournalOpen = $false; JournalHeight = 320; JournalDrag = $null
     ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; DfuResetOutcome = ''; DfuResetError = ''; LibrarySource = 'cm4ker/meshcore-rs'
 }
-$transferModes = @('EspBackup','EspRestore','EspRestoreSettings','Download','ExternalDownload','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
+$transferModes = @('EspBackup','EspRestore','EspRestoreSettings','EspRestoreSettingsOnly','EspRestoreKeyOnly','Download','ExternalDownload','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
 $structuredModes = @('AppVersion','UsbDiscovery','Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','UsbCatalogIndex','ExternalDownload','LibrarySync','LibraryCheck')
 $operationTitles = @{
     EspBackup = 'Сохранение резервной копии ESP'
     EspRestore = 'Восстановление полной копии ESP'
     EspRestoreSettings = 'Восстановление ключа и настроек ESP'
+    EspRestoreSettingsOnly = 'Восстановление только настроек ESP'
+    EspRestoreKeyOnly = 'Восстановление только ключа ESP'
     AppVersion = 'Проверка версии MeshCore OTA'
     UsbDiscovery = 'Поиск USB-нод'
     Download = 'Загрузка прошивки из GitHub'
@@ -824,7 +826,7 @@ function Show-DetailsDialog([string]$title,[string]$message) {
 
 $help.Add_Click({
     $modeIntro = switch ($method.SelectedIndex) {
-        0 { 'Подключите плату кабелем с передачей данных. Выберите COM-порт. Если порт один, программа подставит его сама.', '', 'Для первой установки ESP выберите полный образ, отметьте «Очистить память перед прошивкой» и нажмите «Обновить прошивку». Стирание удаляет ключ, настройки, каналы, контакты и сопряжения. «Резервная копия / восстановление» сохраняет полный снимок основной флеш-памяти ESP в .mcobak. Восстанавливайте его на плате той же модели и ревизии. Ключ ноды копируется вместе с настройками: не публикуйте архив и не запускайте обе ноды одновременно.', '', 'Для UF2 переведите nRF52 в USB-загрузчик. Нажмите «USB-диск UF2…», выберите его диск и файл для точной модели и роли.' }
+        0 { 'Подключите плату кабелем с передачей данных. Выберите COM-порт. Если порт один, программа подставит его сама.', '', 'Для первой установки ESP выберите полный образ, отметьте «Очистить память перед прошивкой» и нажмите «Обновить прошивку». Стирание удаляет ключ, настройки, каналы, контакты и сопряжения. «Резервная копия / восстановление» сохраняет полный снимок основной флеш-памяти ESP в .mcobak. Восстанавливайте его на плате той же модели и ревизии. Для MeshCore RS можно сохранить только ключ ноды или только настройки. Архивы без пароля; не публикуйте их и не запускайте две ноды с одним ключом.', '', 'Для UF2 переведите nRF52 в USB-загрузчик. Нажмите «USB-диск UF2…», выберите его диск и файл для точной модели и роли.' }
         1 { 'Включите Bluetooth и откройте окно обновления на плате. Для репитера MeshCore-RS его можно открыть командой fw ble в консоли.', '', 'Нажмите «Найти Bluetooth-устройства» и выберите MeshCore для обычного обновления или загрузчик nRF52 для UF2. Проверка MeshCore начнётся при выборе. Если устройство показывает PIN, введите его.' }
         2 {
             if (Test-WifiWeb) {
@@ -2348,6 +2350,16 @@ function Finish-Engine([int]$exitCode) {
         return
     }
     switch ($state.Mode) {
+        'EspRestoreSettingsOnly' {
+            $state.Device = $null
+            $state.AutoCheckKey = ''
+            $status.Text = 'Настройки восстановлены. Ключ и прошивка не менялись.'
+        }
+        'EspRestoreKeyOnly' {
+            $state.Device = $null
+            $state.AutoCheckKey = ''
+            $status.Text = 'Ключ восстановлен. Настройки и прошивка не менялись.'
+        }
         'EspBackup' {
             $state.Device = $null
             $state.AutoCheckKey = ''
@@ -3226,7 +3238,7 @@ function Show-EspBackup([switch]$Restore,[switch]$Full,[ValidateSet('','settings
     }
     if ($Restore) {
         $scope = if ($Separate) { $Separate } elseif ($Full) { 'full' } else { 'settings' }
-        $op = if ($Full) { 'EspRestore' } else { 'EspRestoreSettings' }
+        $op = switch ($scope) { 'full' {'EspRestore'} 'settings-only' {'EspRestoreSettingsOnly'} 'key-only' {'EspRestoreKeyOnly'} default {'EspRestoreSettings'} }
         $arguments = @('restore',$file,'--port',$target,'--board',$label,'--scope',$scope,'--confirm-replace-flash')
         if ($roleOption) { $arguments += @('--role',$roleOption) }
         Start-Engine $op 'esp_backup.py' $arguments

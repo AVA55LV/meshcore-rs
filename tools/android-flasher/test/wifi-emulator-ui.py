@@ -166,3 +166,13 @@ tap(open_folder)
 find(lambda n: "documentsui" in n.get("package", "").lower() or
                "documentsui" in n.get("resource-id", "").lower())
 print("Android offline source picker has an enabled folder button that opens DocumentsUI.")
+
+# These actions are displayed even without a USB device; hardware writes are
+# not performed or simulated by tapping the installed application.
+adb("shell","am","force-stop","ru.ommesh.otg")
+adb("shell","am","start","-W","-n","ru.ommesh.otg/.MainActivity")
+tap(control("mode_usb"))
+tap(control("usb_recovery"))
+find(lambda n:"Сохранить только ключ ноды" in n.get("text",""),description="separate node key save")
+find(lambda n:"Сохранить только настройки" in n.get("text",""),description="separate settings save")
+print("ESP backup menu exposes distinct key/settings actions; no device write attempted.")

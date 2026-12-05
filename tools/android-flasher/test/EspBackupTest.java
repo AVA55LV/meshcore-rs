@@ -93,6 +93,67 @@ final class EspBackupTest {
         check(target.writes==8&&Arrays.equals(target.flash,expected),"Settings-only restore changed unrelated bytes or omitted data");
     }
 
+    private static void fixtureRecord(Fake dev,int at,long seq,byte[] value){
+        java.util.zip.CRC32 crc=new java.util.zip.CRC32();crc.update(value);
+        Arrays.fill(dev.flash,at,at+4096,(byte)0xff);
+        java.nio.ByteBuffer.wrap(dev.flash,at,4096).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putInt(0x5352434d).putInt((int)seq).putInt(value.length).putInt((int)crc.getValue()).put(value);
+    }
+    private static void selective(File dir)throws Exception{
+        byte[] factory=EspInstall.load(asset("esp-factory/t3s3.bin"));
+        byte[] table=Arrays.copyOfRange(factory,0x8000,0x9000);
+        String model="LilyGo T3-S3 1.2";
+        for(String role:new String[]{"repeater","companion"}){
+            int base=role.equals("repeater")?0x390000:0x3a0000;
+            Fake source=new Fake(9,4*1024*1024),target=new Fake(9,4*1024*1024);
+            populateImage(source,table,1,(byte)0x66);populateImage(target,table,2,(byte)0x77);
+            for(Fake d:new Fake[]{source,target})Arrays.fill(d.flash,base,base+0x10000,(byte)0xff);
+            byte[] key=new byte[96];Arrays.fill(key,(byte)0x5a);
+            fixtureRecord(source,base,7,new byte[96]);fixtureRecord(source,base+4096,8,key);
+            fixtureRecord(target,base,10,new byte[96]);fixtureRecord(target,base+4096,9,new byte[96]);
+            fixtureRecord(source,base+8192,17,new byte[]{3,7});
+            fixtureRecord(source,base+12288,18,new byte[]{9});
+            source.flash[base+12288+16]^=1; // CRC invalid; keep older valid copy.
+            fixtureRecord(source,base+16384,3,new byte[0]); // optional record explicitly cleared
+            fixtureRecord(target,base+8192,20,new byte[]{4});
+            fixtureRecord(target,base+16384,40,new byte[]{8});
+            File archive=new File(dir,role+"-settings.mcobak");
+            EspSelectiveBackup.save(source,archive,model,EspSelectiveBackup.SETTINGS,role,Ota.Progress.NONE);
+            check(EspSelectiveBackup.isSelective(archive)&&source.writes==0,"Selective archive not read only");
+            try(java.util.zip.ZipFile zip=new java.util.zip.ZipFile(archive)){
+                byte[] records=EspInstall.load(zip.getInputStream(zip.getEntry("records.bin")));
+                check(Arrays.equals(records,new byte[]{1,2,0,3,7,2,0,0}),"Settings included identity or stale values");
+            }
+            byte[] before=target.flash.clone();
+            refuses(()->EspSelectiveBackup.restore(target,archive,"Other board",role,Ota.Progress.NONE));
+            refuses(()->EspSelectiveBackup.restore(target,archive,model,"other",Ota.Progress.NONE));
+            target.flash[0x1d0024]^=1;
+            refuses(()->EspSelectiveBackup.restore(target,archive,model,role,Ota.Progress.NONE));
+            target.flash[0x1d0024]^=1;
+            target.flash[base+16384+16]^=1;
+            refuses(()->EspSelectiveBackup.restore(target,archive,model,role,Ota.Progress.NONE));
+            target.flash[base+16384+16]^=1;
+            fixtureRecord(target,base+16384,0xffffffffL,new byte[]{8});
+            refuses(()->EspSelectiveBackup.restore(target,archive,model,role,Ota.Progress.NONE));
+            System.arraycopy(before,base+16384,target.flash,base+16384,4096);
+            check(Arrays.equals(before,target.flash)&&target.writes==0,"Invalid archive/target wrote flash");
+            EspSelectiveBackup.restore(target,archive,model,role,Ota.Progress.NONE);
+            for(int i=0;i<before.length;i++)
+                if(!(i>=base+12288&&i<base+16384||i>=base+20480&&i<base+24576))
+                    check(before[i]==target.flash[i],"Settings changed unrelated sector");
+            check(target.writes==2&&target.flash[base+12288+16]==3&&target.flash[base+12288+4]==21
+                &&target.flash[base+20480+8]==0,"Selective values or sequence incorrect");
+            File keyArchive=new File(dir,role+"-key.mcobak");
+            EspSelectiveBackup.save(source,keyArchive,model,EspSelectiveBackup.KEY,role,Ota.Progress.NONE);
+            before=target.flash.clone();
+            EspSelectiveBackup.restore(target,keyArchive,model,role,Ota.Progress.NONE);
+            for(int i=0;i<before.length;i++)if(i<base+4096||i>=base+8192)
+                check(before[i]==target.flash[i],"Key-only restore modified a different sector");
+            check(target.writes==3&&target.flash[base+4096+4]==11
+                &&Arrays.equals(key,Arrays.copyOfRange(target.flash,base+4096+16,base+4096+112)),"Key-only bytes incorrect");
+        }
+    }
+
     interface Attempt {void run()throws Exception;}
     static void refuses(Attempt attempt)throws Exception{
         boolean failed=false;
@@ -137,7 +198,8 @@ final class EspBackupTest {
             }
             refuses(()->EspBackup.checked(archive,null));
             settingsOnly(dir);
-            System.out.println("ESP backup: full/settings-only restores, exact unchanged firmware/boot bytes, identity, chip/model/layout/build/hash and disconnect gates passed");
+            selective(dir);
+            System.out.println("ESP backup: v1 full/legacy and v2 key/settings for both roles; exact sector ranges, CRC fallback, clear/delete, wrap guard and device/image gates passed");
         }finally{
             File[] files=dir.listFiles();
             if(files!=null)for(File f:files)f.delete();

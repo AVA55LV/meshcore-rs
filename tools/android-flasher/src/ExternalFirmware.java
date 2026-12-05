@@ -60,10 +60,42 @@ final class ExternalFirmware {
             FirmwareReleases.MAX_IMAGE),StandardCharsets.UTF_8),source);
     }
 
-    static String save(MainActivity app,FileEntry a,Ota.Progress progress)throws Exception{
+    private static String modelToken(String model){
+        return model.trim().toLowerCase(Locale.ROOT).replaceAll("[ _-]+"," ");
+    }
+
+    static boolean hasExactUsbTarget(FileEntry a,Ota.Device d){
+        return d!=null&&!d.textOnly&&WifiOtaPage.supportsBoard(d.board)&&d.role==a.role&&
+            d.model!=null&&!d.model.isEmpty()&&modelToken(d.model).equals(modelToken(a.model))&&
+            (EspInstall.isMergedName(a.name)||d.board==2&&EspInstall.isDirectName(a.name));
+    }
+
+    static final class SavedFile{
+        final String path,issue;
+        final File ready;
+        SavedFile(String path,File ready,String issue){this.path=path;this.ready=ready;this.issue=issue;}
+    }
+
+    static SavedFile saveForUsb(MainActivity app,FileEntry a,Ota.Device checked,Ota.Progress progress)throws Exception{
         byte[] bytes=FirmwareReleases.fetch(a.url,MAX_EXTERNAL,a.size,progress);
         Ota.need(bytes.length==a.size&&a.sha.equals("sha256:"+FirmwareReleases.hex(Ota.digest(bytes))),
             "Размер или SHA-256 скачанного файла не совпадает с GitHub.");
+        String saved=savePublic(app,a,bytes);
+        if(!hasExactUsbTarget(a,checked))return new SavedFile(saved,null,
+            "Модель, роль или формат для текущего USB-порта не подтверждены.");
+        try{
+            EspInstall.checkExternalUsbImage(a.name,bytes,checked.board);
+            File folder=new File(app.getFilesDir(),"firmware/external/"+a.source.name()+"/release-"+a.tag);
+            Ota.need(folder.isDirectory()||folder.mkdirs(),"Не удалось создать закрытую папку образов.");
+            File candidate=new File(folder,a.name);
+            FirmwareLibrary.write(candidate,bytes);
+            return new SavedFile(saved,candidate,"");
+        }catch(Exception ineligible){
+            return new SavedFile(saved,null,ineligible.getMessage()==null?"Совместимость USB не подтверждена.":ineligible.getMessage());
+        }
+    }
+
+    private static String savePublic(MainActivity app,FileEntry a,byte[] bytes)throws Exception{
         String path="ota-app/Firmware/"+(a.source==FirmwareReleases.Source.YAZI?"yaziaranea-smartui":"meshcore-official")
             +"/release-"+a.tag+"/";
         if(Build.VERSION.SDK_INT>=29){
