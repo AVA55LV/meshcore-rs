@@ -1,0 +1,93 @@
+name: Verify and finish existing OTA draft receipt
+on:
+  push:
+    branches: [ota-app-downloads-141]
+    paths: [.github/workflows/ota-verify-draft-receipt.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: ota-1.4.1-draft-only
+  cancel-in-progress: false
+jobs:
+  verify_receipt:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app-downloads-141'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Fetch the independently verified Windows, macOS and Linux artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47507663627" --jq .head_sha | grep -Fx 2b59bed37d1964ec9c18641cad5971216ff4152d
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47507663627/jobs" --jq '[.jobs[] | select(.conclusion == "success" and (.name | startswith("candidates") or . == "windows_verify" or . == "verify_mac_arm"))] | length' | grep -Fx 6
+          gh run download 47507663627 --repo "$GITHUB_REPOSITORY" --pattern 'downloads-*' --dir validated
+          bash tools/android-flasher/install-ci-sdk.sh "$RUNNER_TEMP/ota-release-sdk" sign
+          echo "ANDROID_HOME=$RUNNER_TEMP/ota-release-sdk" >> "$GITHUB_ENV"
+      - name: Verify the exact canonical set and remove only the known backups
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/ota-receipt.sh"
+          grep -Fx 'python3 tools/desktop-flasher/refresh_release_assets.py "$build/assets"' tools/desktop-flasher/refresh-offline-141.sh
+          sed '$d' tools/desktop-flasher/refresh-offline-141.sh > "$plan"
+          cat >> "$plan" <<'BASH'
+          python3 - "$build/assets" <<'PY'
+          from pathlib import Path
+          import hashlib, json, os, subprocess, sys
+          repo = "AVA55LV/meshcore-rs"
+          release = 470165945
+          frozen = "2b59bed37d1964ec9c18641cad5971216ff4152d"
+          tags = ("ota-app-v1.4.1", "untagged-45659c92332ff0a233b8")
+          uri = f"repos/{repo}/releases/{release}"
+          folder = Path(sys.argv[1])
+          names = {
+              "SHA256SUMS.txt", "ota-app-1.4.1-Android.apk",
+              "ota-app-1.4.1-Windows-x86-x64.exe", "ota-app-1.4.1-macOS-Apple-Silicon.zip",
+              "ota-app-1.4.1-Linux-PC-x86_64.tar.gz",
+              "ota-app-1.4.1-Linux-Raspberry-Pi-ARM64.tar.gz",
+              "ota-app-1.4.1-Linux-Raspberry-Pi-ARMv7-32bit.tar.gz",
+          }
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          assert {p.name for p in folder.iterdir()} == names
+          checks = {}
+          for n in names:
+              p = folder / n
+              with p.open("rb") as stream:
+                  checks[n] = (p.stat().st_size, "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest())
+          backups = {prefix + n for prefix in ("prev-d263a08cf632-", "prev-2b59bed37d19-") for n in names}
+          def read_verified():
+              raw = subprocess.check_output(["gh", "api", uri], text=True)
+              found = json.loads(raw)
+              assert found["id"] == release and found["draft"] is True and found["tag_name"] in tags
+              assert found["target_commitish"] == frozen
+              assert found["html_url"] in {f"https://github.com/{repo}/releases/tag/{t}" for t in tags}
+              items = {a["name"]: a for a in found["assets"]}
+              assert len(items) == len(found["assets"]) and names <= items.keys() <= names | backups
+              for n, (size, digest) in checks.items():
+                  item = items[n]
+                  assert (item["size"], item["digest"], item["state"]) == (size, digest, "uploaded"), n
+              return found["html_url"], items
+          _, items = read_verified()
+          for n in sorted(items.keys() - names):
+              _, current = read_verified()
+              assert current[n]["id"] == items[n]["id"]
+              subprocess.run(["gh", "api", "--method", "DELETE", f"repos/{repo}/releases/assets/{items[n]['id']}"], check=True)
+          link, receipt = read_verified()
+          assert set(receipt) == names
+          for n in sorted(names):
+              print(checks[n][1], n)
+          print("VERIFIED DRAFT: six exact builds plus SHA256SUMS; no duplicates; not published.")
+          print(link)
+          PY
+          BASH
+          bash "$plan"
