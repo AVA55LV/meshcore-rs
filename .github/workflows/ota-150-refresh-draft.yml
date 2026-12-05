@@ -1,4 +1,4 @@
-name: Verify ESP backup builds and refresh only the existing private draft
+name: Verify button-style builds and refresh only the existing private draft
 on:
   push:
     branches: [ota-app-v150]
@@ -6,10 +6,10 @@ on:
 permissions: {}
 concurrency:
   group: ota-app-draft-470165945
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   verify_and_stage:
-    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == '490d7d8bed99a035dcdeea3c209e31f8c75c5798'
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == 'd294e4466692ac2693ee7e84be660031e237159a'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -23,14 +23,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Wait for the exact desktop and Android builds
+      - name: Wait for the exact desktop, Android and screenshot runs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           for i in $(seq 1 160); do
             ok=1
-            for id in 47518812198 47519227365; do
+            for id in 47525326244 47525204103 47525326215; do
               read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '[.status,.conclusion // "pending"]|join(" ")')
               echo "$id: $status $conclusion"
               if [[ "$status" != completed ]]; then ok=0
@@ -49,7 +49,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 tools/ota-app/finalize_esp_backup.py \
-            47518812198 68415f32ca95d5c07a8e8eb58193ed8f230caa54 \
-            47519227365 a0c6780c48769f8f4d1e3282690ccb24e53f03e0 \
+          python3 tools/ota-app/finalize_buttons.py \
+            47525326244 dc0e4ee409775f130d608cbe18b9999b4868ec57 \
+            47525204103 551a7ad23b6e1fbaf4cabe875a4cfbc53af15443 \
             tools/ota-app/RELEASE-1.5.0.md "$OTA_VERIFY_TOOLS"
