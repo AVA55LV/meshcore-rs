@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import zipfile
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 REPO = "AVA55LV/meshcore-rs"
 RID = 470165945
@@ -36,13 +37,17 @@ def gh(path, method="GET", body=None, raw=False, file=None):
     if file is not None:
         assert method == "POST" and path.startswith(f"https://uploads.github.com{RELEASE}/assets?name=")
         token = os.environ["GH_TOKEN"]
-        assert re.fullmatch(r"[a-zA-Z0-9_]+", token)
-        cfg = f'header = "Authorization: Bearer {token}"\n'
-        result = subprocess.check_output(
-            ["curl","--config","-","--fail","--silent","--show-error","--max-time","120",
-             "--request",method,"--header","Content-Type: application/octet-stream",
-             "--data-binary","@"+str(file),path], input=cfg.encode())
-        return json.loads(result)
+        if not re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", token):
+            raise RuntimeError("Unexpected token format")
+        payload = file.read_bytes()
+        req = Request(path, data=payload, method="POST",
+                      headers={"Authorization":"Bearer "+token,
+                               "Content-Type":"application/octet-stream"})
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        with build_opener(NoRedirect).open(req, timeout=120) as response:
+            return json.load(response)
     result = subprocess.check_output(cmd,input=None if body is None else json.dumps(body).encode())
     return result if raw else (json.loads(result) if result else None)
 
@@ -67,7 +72,7 @@ def load_release(desktop_sha):
     tag,target,name = release["tag_name"],release["target_commitish"],release["name"]
     old = name=="ota-app 1.4.1" and target==KNOWN_OLD_TARGET and tag in (
         OLD_TAG,"untagged-45659c92332ff0a233b8","untagged-0427a638dd42f31f29be")
-    new = name=="ota-app 1.5.0" and target==desktop_sha and (tag==NEW_TAG or
+    new = name=="MeshCore OTA 1.5.0" and target==desktop_sha and (tag==NEW_TAG or
         isinstance(tag,str) and bool(re.fullmatch(r"untagged-[0-9a-f]{20}",tag)))
     assert old or new, (tag,target,name)
     assert release["url"] == "https://api.github.com"+RELEASE
@@ -102,11 +107,12 @@ def main():
     d_run,a_run=int(d_run),int(a_run)
     out = Path("verified-ota-150")
     out.mkdir()
-    verified_run(d_run,d_sha,"ota-app-v150",7,DESKTOP,out)
+    verified_run(d_run,d_sha,"meshcore-ota-clean",7,DESKTOP,out)
     verified_run(a_run,a_sha,"ota-app",3,{"ota-app-1.5.0-Android-signed":(ANDROID,ANDROID)},out)
     apk = out/ANDROID
     badging = subprocess.check_output([str(Path(apk_tools)/"aapt2"),"dump","badging",str(apk)],text=True)
     assert "package: name='ru.ommesh.otg' versionCode='31' versionName='1.5.0'" in badging
+    assert "application-label:'MeshCore OTA'" in badging
     signer = subprocess.check_output([str(Path(apk_tools)/"apksigner"),"verify","--print-certs",str(apk)],text=True)
     assert re.findall(r"^Signer #[0-9]+ certificate SHA-256 digest: ([0-9a-f]{64})$",signer,re.M) == [CERT]
     approved = {name: (len((out/name).read_bytes()), digest((out/name).read_bytes())) for name in sorted(NEW_FILES-{"SHA256SUMS.txt"})}
@@ -149,7 +155,7 @@ def main():
         try:
             rename(staged,"SHA256SUMS.txt")
             changed=gh(RELEASE,"PATCH",{"tag_name":NEW_TAG,"target_commitish":d_sha,
-                "name":"ota-app 1.5.0","body": Path(notes).read_text(),"draft":True,"prerelease":False})
+                "name":"MeshCore OTA 1.5.0","body": Path(notes).read_text(),"draft":True,"prerelease":False})
             assert changed["id"]==RID and changed["draft"] is True and changed["target_commitish"]==d_sha
         except BaseException:
             observed=load_release(d_sha)
@@ -161,7 +167,7 @@ def main():
             raise
 
     confirmed=load_release(d_sha)
-    assert confirmed["name"]=="ota-app 1.5.0" and confirmed["body"] == Path(notes).read_text()
+    assert confirmed["name"]=="MeshCore OTA 1.5.0" and confirmed["body"] == Path(notes).read_text()
     verified=assets(confirmed)
     old_backups=(OLD_FILES-{"SHA256SUMS.txt"})|{previous_sums}
     assert NEW_FILES <= set(verified) <= NEW_FILES|old_backups
@@ -169,7 +175,7 @@ def main():
     for name in sorted(old_backups & set(verified)):
         latest=load_release(d_sha)
         check=assets(latest)
-        assert latest["name"]=="ota-app 1.5.0" and all(match(check[k],k) for k in NEW_FILES)
+        assert latest["name"]=="MeshCore OTA 1.5.0" and all(match(check[k],k) for k in NEW_FILES)
         if name in check:
             assert asset_key(check[name])==asset_key(verified[name]),name
             gh(f"{BASE}/releases/assets/{check[name]['id']}","DELETE")
