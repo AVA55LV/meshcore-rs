@@ -70,14 +70,18 @@ jobs:
               found = json.loads(raw)
               assert found["id"] == release and found["draft"] is True and found["tag_name"] in tags
               assert found["target_commitish"] == frozen
-              assert found["html_url"] in {f"https://github.com/{repo}/releases/tag/{t}" for t in tags}
+              assert found["url"] == f"https://api.github.com/{uri}"
               items = {a["name"]: a for a in found["assets"]}
-              assert len(items) == len(found["assets"]) and names <= items.keys() <= names | backups
+              assert len(items) == len(found["assets"]) and names <= items.keys() <= names | backups, sorted(items.keys())
               for n, (size, digest) in checks.items():
                   item = items[n]
                   assert (item["size"], item["digest"], item["state"]) == (size, digest, "uploaded"), n
-              return found["html_url"], items
-          _, items = read_verified()
+              link = found.get("html_url", "")
+              if not isinstance(link, str) or not link.startswith(f"https://github.com/{repo}/releases/"):
+                  link = f"https://github.com/{repo}/releases"
+              return link, items
+          link, items = read_verified()
+          print("Matched the stable unpublished draft ID. Known backups:", sorted(items.keys() - names), flush=True)
           for n in sorted(items.keys() - names):
               _, current = read_verified()
               assert current[n]["id"] == items[n]["id"]
