@@ -12,12 +12,16 @@ final class FirmwareReleases {
     static final String[] BOARDS={"", "heltec-v4", "heltec-v3", "xiao-c6",
         "t-echo", "promicro", "heltec-paper", "heltec-t114", "t3s3", "heltec-t096", "heltec-mesh-pocket"};
     enum Source {
-        MESHCORE_RS("cm4ker/meshcore-rs","MeshCore-RS"), OMCASM("cm4ker/omcasm","OMCASM");
+        MESHCORE_RS("cm4ker/meshcore-rs","MeshCore-RS"), OMCASM("cm4ker/omcasm","OMCASM"),
+        YAZI("YaziAranea/MeshCore","MeshCore · YaziAranea"),
+        OFFICIAL("meshcore-dev/MeshCore","MeshCore · meshcore-dev (официальный)");
 
         final String repo, label;
         Source(String repo,String label){this.repo=repo;this.label=label;}
         String api(){return "https://api.github.com/repos/"+repo+"/releases?per_page=20";}
-        static String[] labels(){
+        boolean external(){return this==YAZI||this==OFFICIAL;}
+        static String[] labels(){return new String[]{MESHCORE_RS.label,OMCASM.label};}
+        static String[] githubLabels(){
             Source[] sources=values();
             String[] labels=new String[sources.length];
             for(int i=0;i<sources.length;i++)labels[i]=sources[i].label;
