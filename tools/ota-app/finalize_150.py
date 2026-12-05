@@ -64,8 +64,13 @@ def asset_key(asset):
 def load_release(desktop_sha):
     release = gh(RELEASE)
     assert release["id"] == RID and release["draft"] is True and not release.get("immutable",False)
-    case = release["tag_name"],release["target_commitish"],release["name"]
-    assert case in [(OLD_TAG,KNOWN_OLD_TARGET,"ota-app 1.4.1"), (NEW_TAG,desktop_sha,"ota-app 1.5.0")], case
+    tag,target,name = release["tag_name"],release["target_commitish"],release["name"]
+    old = name=="ota-app 1.4.1" and target==KNOWN_OLD_TARGET and tag in (
+        OLD_TAG,"untagged-45659c92332ff0a233b8","untagged-0427a638dd42f31f29be")
+    new = name=="ota-app 1.5.0" and target==desktop_sha and (tag==NEW_TAG or
+        isinstance(tag,str) and bool(re.fullmatch(r"untagged-[0-9a-f]{20}",tag)))
+    assert old or new, (tag,target,name)
+    assert release["url"] == "https://api.github.com"+RELEASE
     return release
 
 
@@ -117,7 +122,7 @@ def main():
     # SHA names differ except for the checksum, which is held with a distinct name until swap.
     stage_names={name: (name if name!="SHA256SUMS.txt" else "SHA256SUMS-1.5.0-pending.txt") for name in NEW_FILES}
     previous_sums="SHA256SUMS-1.4.1-previous.txt"
-    if current["tag_name"] == OLD_TAG:
+    if current["name"] == "ota-app 1.4.1":
         assert OLD_FILES <= set(original) and set(original) <= OLD_FILES | set(stage_names.values())
         assert all(original[n]["state"]=="uploaded" for n in OLD_FILES)
         reading_tag=subprocess.run(["git","ls-remote","--tags",f"https://github.com/{REPO}.git",f"refs/tags/{NEW_TAG}"],check=True,capture_output=True,text=True).stdout
@@ -148,7 +153,7 @@ def main():
             assert changed["id"]==RID and changed["draft"] is True and changed["target_commitish"]==d_sha
         except BaseException:
             observed=load_release(d_sha)
-            if observed["tag_name"]==OLD_TAG:
+            if observed["name"]=="ota-app 1.4.1":
                 still=assets(observed)
                 if still.get("SHA256SUMS.txt",{}).get("id")==staged:
                     rename(staged,stage_names["SHA256SUMS.txt"])
@@ -156,7 +161,7 @@ def main():
             raise
 
     confirmed=load_release(d_sha)
-    assert confirmed["tag_name"]==NEW_TAG and confirmed["body"] == Path(notes).read_text()
+    assert confirmed["name"]=="ota-app 1.5.0" and confirmed["body"] == Path(notes).read_text()
     verified=assets(confirmed)
     old_backups=(OLD_FILES-{"SHA256SUMS.txt"})|{previous_sums}
     assert NEW_FILES <= set(verified) <= NEW_FILES|old_backups
@@ -164,7 +169,7 @@ def main():
     for name in sorted(old_backups & set(verified)):
         latest=load_release(d_sha)
         check=assets(latest)
-        assert latest["tag_name"]==NEW_TAG and all(match(check[k],k) for k in NEW_FILES)
+        assert latest["name"]=="ota-app 1.5.0" and all(match(check[k],k) for k in NEW_FILES)
         if name in check:
             assert asset_key(check[name])==asset_key(verified[name]),name
             gh(f"{BASE}/releases/assets/{check[name]['id']}","DELETE")
