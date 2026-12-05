@@ -104,23 +104,27 @@ class TkParityTest(unittest.TestCase):
     def test_device_firmware_and_journal_actions_have_button_surfaces(self):
         self.ui.pick_mode(app.USB)
         style = self.ui.appearance.style
+        # Tk 8.6 may return a Tcl_Obj for indexed options such as relief;
+        # compare native semantic values consistently on all CI systems.
+        def option(name, key, state=()):
+            return str(style.lookup(name, key, state))
         for action in (self.ui.info, self.ui.usb_console, self.ui.disk_button, self.ui.clear,
                        self.ui.github, self.ui.offline, self.ui.toggle, self.ui.buttons["recovery"]):
             name = action.cget("style")
-            self.assertGreaterEqual(int(style.lookup(name, "borderwidth")), 1)
-            self.assertNotEqual(style.lookup(name, "bordercolor"), style.lookup(name, "background"))
-            self.assertEqual(style.lookup(name, "relief"), "solid")
-            self.assertEqual(style.lookup(name, "relief", ("pressed", "active")), "sunken")
-            self.assertEqual(style.lookup(name, "bordercolor", ("disabled", "pressed")), app.BORDER)
+            self.assertGreaterEqual(int(option(name, "borderwidth")), 1)
+            self.assertNotEqual(option(name, "bordercolor"), option(name, "background"))
+            self.assertEqual(option(name, "relief"), "solid")
+            self.assertEqual(option(name, "relief", ("pressed", "active")), "sunken")
+            self.assertEqual(option(name, "bordercolor", ("disabled", "pressed")), app.BORDER)
         name = self.ui.buttons["update"].cget("style")
-        self.assertEqual(style.lookup(name, "background", ("disabled",)), app.DISABLED)
-        self.assertEqual(style.lookup(name, "background"), app.ACCENT)
+        self.assertEqual(option(name, "background", ("disabled",)), app.DISABLED)
+        self.assertEqual(option(name, "background"), app.ACCENT)
         self.assertIsInstance(self.ui.details_label, app.ttk.Label)
         name = "Catalog.TRadiobutton"
-        self.assertEqual(style.lookup(name, "relief"), "solid")
-        self.assertEqual(style.lookup(name, "foreground", ("selected",)), app.PANEL)
-        self.assertEqual(style.lookup(name, "background", ("pressed", "selected")), app.BRAND)
-        self.assertEqual(style.lookup(name, "relief", ("disabled", "pressed")), "solid")
+        self.assertEqual(option(name, "relief"), "solid")
+        self.assertEqual(option(name, "foreground", ("selected",)), app.PANEL)
+        self.assertEqual(option(name, "background", ("pressed", "selected")), app.BRAND)
+        self.assertEqual(option(name, "relief", ("disabled", "pressed")), "solid")
 
     def test_wifi_role_switch_uses_read_only_web_check(self):
         self.ui.pick_mode(app.TCP)
