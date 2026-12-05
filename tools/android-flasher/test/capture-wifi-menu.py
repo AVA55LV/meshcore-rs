@@ -15,10 +15,10 @@ def nodes():
     return ET.fromstring(request("exec-out", "cat", "/sdcard/wifi-preview.xml")).iter("node")
 
 
-def control(name):
+def control(name, checked=False):
     for _ in range(10):
         for node in nodes():
-            if node.get("resource-id") == "ru.ommesh.otg:id/" + name:
+            if node.get("resource-id") == "ru.ommesh.otg:id/" + name and (not checked or node.get("checked")=="true"):
                 return node
         time.sleep(.5)
     raise RuntimeError(f"Android UI did not expose {name}")
@@ -33,11 +33,11 @@ path=Path("screenshots")
 path.mkdir(exist_ok=True)
 tap(control("mode_tcp"))
 tap(control("wifi_companion"))
-assert control("info").attrib["text"]=="Проверить устройство"
+control("wifi_companion", checked=True)
 time.sleep(.4)
 (path/"OTA-Android-Wi-Fi-Companion.png").write_bytes(request("exec-out","screencap","-p"))
 tap(control("wifi_repeater"))
 assert control("wifi_repeater_code").attrib["password"]=="true"
-assert control("info").attrib["text"]=="Проверить веб-страницу"
+control("wifi_repeater", checked=True)
 time.sleep(.4)
 (path/"OTA-Android-Wi-Fi-Repeater.png").write_bytes(request("exec-out","screencap","-p"))
