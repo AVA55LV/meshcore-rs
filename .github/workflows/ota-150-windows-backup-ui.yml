@@ -1,0 +1,100 @@
+name: OTA 1.5.0 Windows backup buttons
+on:
+  push:
+    branches: [ota-windows-backup-ui]
+    paths: ['tools/desktop-flasher/**', '.github/workflows/ota-150-windows-backup-ui.yml']
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+jobs:
+  windows_build:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    defaults:
+      run:
+        working-directory: .
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check shared command catalog and run USB regressions
+        shell: pwsh
+        run: |
+          python tools/usb-console-catalog/generate.py --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install -r tools/desktop-flasher/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/desktop-flasher -p "test_usb*.py" -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/desktop-flasher -p "test_esp_backup.py" -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Tests for HTTP wire format, firmware library and WinForms dispatch
+        shell: pwsh
+        run: |
+          python -m pip install -r tools/desktop-flasher/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/desktop-flasher -p test_wifi_discovery.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/desktop-flasher -p test_firmware_library.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/desktop-flasher -p test_wifi_ota_page.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & tools/desktop-flasher/test-wifi-ota-page.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & tools/desktop-flasher/Test-WindowsFirmwareSelection.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build native front door and verify both bundled modes
+        shell: pwsh
+        run: |
+          & tools/desktop-flasher/windows-unified/build-unified.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Capture the verified backup layout
+        shell: pwsh
+        run: |
+          $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $output = Join-Path $env:RUNNER_TEMP 'windows-backup.png'
+          & $ps51 -NoProfile -STA -ExecutionPolicy Bypass -File tools/desktop-flasher/windows/MeshCore.ps1 -BackupPreviewPath $output
+          if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $output).Length -lt 2000) { throw 'Backup preview failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-backup-preview
+          path: ${{ runner.temp }}/windows-backup.png
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloads-windows-unified
+          retention-days: 10
+          path: |
+            unified-out/ota-app-1.5.0-Windows-x86-x64.exe
+            unified-out/verified.sha256
+          if-no-files-found: error
+  windows_verify:
+    needs: windows_build
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    defaults:
+      run:
+        working-directory: .
+    runs-on: windows-2025
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads-windows-unified
+          path: verified
+      - name: Verify the exact same unified EXE on Windows Server 2025
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe = (Resolve-Path 'verified/ota-app-1.5.0-Windows-x86-x64.exe').Path
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne (Get-Content 'verified/verified.sha256' -Raw).Trim()) { throw 'Artifact mismatch' }
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools/desktop-flasher/windows-unified/Test-Unified.ps1 $exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
