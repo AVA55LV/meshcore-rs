@@ -1,0 +1,24 @@
+name: Hold OTA draft for the new firmware sources
+on:
+  push:
+    branches: [ota-app-v150]
+    paths: ['.github/workflows/ota-150-hold-sources.yml']
+permissions: {}
+jobs:
+  cancel_superseded:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == '4d336a8c193eb742fe8f12fc72c33eb65023ef82'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/47514125205"
+          meta=$(gh api "$endpoint")
+          jq -e --arg sha "4d336a8c193eb742fe8f12fc72c33eb65023ef82" '.head_sha == $sha and .head_branch == "ota-app-v150"' <<< "$meta"
+          if [[ "$(jq -r '.status' <<< "$meta")" != completed ]]; then
+            gh api -X POST "$endpoint/cancel" --silent
+          fi
