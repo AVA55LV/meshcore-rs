@@ -109,11 +109,18 @@ class TkParityTest(unittest.TestCase):
             name = action.cget("style")
             self.assertGreaterEqual(int(style.lookup(name, "borderwidth")), 1)
             self.assertNotEqual(style.lookup(name, "bordercolor"), style.lookup(name, "background"))
+            self.assertEqual(style.lookup(name, "relief"), "solid")
+            self.assertEqual(style.lookup(name, "relief", ("pressed", "active")), "sunken")
+            self.assertEqual(style.lookup(name, "bordercolor", ("disabled", "pressed")), app.BORDER)
         name = self.ui.buttons["update"].cget("style")
         self.assertEqual(style.lookup(name, "background", ("disabled",)), app.DISABLED)
         self.assertEqual(style.lookup(name, "background"), app.ACCENT)
         self.assertIsInstance(self.ui.details_label, app.ttk.Label)
-        self.assertEqual(style.lookup("Catalog.TRadiobutton", "foreground", ("selected",)), app.PANEL)
+        name = "Catalog.TRadiobutton"
+        self.assertEqual(style.lookup(name, "relief"), "solid")
+        self.assertEqual(style.lookup(name, "foreground", ("selected",)), app.PANEL)
+        self.assertEqual(style.lookup(name, "background", ("pressed", "selected")), app.BRAND)
+        self.assertEqual(style.lookup(name, "relief", ("disabled", "pressed")), "solid")
 
     def test_wifi_role_switch_uses_read_only_web_check(self):
         self.ui.pick_mode(app.TCP)

@@ -138,13 +138,16 @@ class Appearance:
         self.style.layout("Catalog.TRadiobutton", self.style.layout("TButton"))
         self.style.configure("Catalog.TRadiobutton", background=FIELD, foreground=ACCENT,
                              bordercolor=ACTION_EDGE, lightcolor=ACTION_EDGE, darkcolor=ACTION_EDGE,
-                             font=self.strong, relief="flat", borderwidth=1, focuscolor=ACCENT,
+                             font=self.strong, relief="solid", borderwidth=1, focuscolor=ACCENT,
                              padding=(self.px(10), self.px(6)))
-        edges = [("disabled", BORDER), ("selected", ACCENT), ("focus", ACCENT)]
+        edges = [("disabled", BORDER), ("pressed", BRAND), ("selected", ACCENT),
+                 ("focus", ACCENT), ("active", ACCENT)]
         self.style.map("Catalog.TRadiobutton",
-                       background=[("disabled", DISABLED), ("selected", ACCENT), ("active", ACCENT_LIGHT)],
+                       background=[("disabled", DISABLED), ("pressed", "selected", BRAND),
+                                   ("selected", ACCENT), ("pressed", ACTION_HOVER), ("active", ACCENT_LIGHT)],
                        foreground=[("disabled", DISABLED_INK), ("selected", PANEL)],
                        focuscolor=[("selected", PANEL)],
+                       relief=[("disabled", "solid"), ("pressed", "sunken"), ("active", "solid")],
                        bordercolor=edges, lightcolor=edges, darkcolor=edges)
         for widget in ("TEntry", "TCombobox"):
             name = f"Mesh.{widget}"
@@ -188,11 +191,13 @@ class Appearance:
     def button(self, name, fill, hover, foreground, edge=ACTION_EDGE, vertical=8):
         style = f"{name}.TButton" if name else "TButton"
         edges = [("disabled", BORDER), ("pressed", BRAND), ("focus", ACCENT), ("active", ACCENT)]
+        # Clam omits the perimeter entirely for relief="flat", even with a border color.
         self.style.configure(style, background=fill, foreground=foreground, font=self.strong,
                              borderwidth=1, bordercolor=edge, lightcolor=edge, darkcolor=edge,
-                             relief="flat", focuscolor=foreground, padding=(self.px(10), self.px(vertical)))
+                             relief="solid", focuscolor=foreground, padding=(self.px(10), self.px(vertical)))
         self.style.map(style, background=[("disabled", DISABLED), ("pressed", hover), ("active", hover)],
-                       foreground=[("disabled", DISABLED_INK)], relief=[("pressed", "flat")],
+                       foreground=[("disabled", DISABLED_INK)],
+                       relief=[("disabled", "solid"), ("pressed", "sunken"), ("active", "solid")],
                        bordercolor=edges, lightcolor=edges, darkcolor=edges)
 
     def header(self, parent, title, subtitle, logo=False):
