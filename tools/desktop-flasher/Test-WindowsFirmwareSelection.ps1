@@ -34,6 +34,8 @@ foreach ($name in @('windows/MeshCore.ps1','windows-fast-release/MeshCore.ps1'))
         function Get-WifiWebBoard { return $webBoard }
         function Test-WifiCatalogAsset($asset,$source,$board) { return $asset.board -eq $board -and $asset.role -eq 1 -and $asset.format -ceq '.mcfw' }
         function Get-ContextKey { return 'selected' }
+        $portPresent = $true
+        function Test-DownloadSerialPresent { return $portPresent }
         function Set-Firmware($path) { $script:Attached = $path }
         $script:Attached = ''
         foreach ($asset in @($external,$signed,$delta)) {
@@ -51,6 +53,10 @@ foreach ($name in @('windows/MeshCore.ps1','windows-fast-release/MeshCore.ps1'))
         $state.PendingDownload = @{Key='old-context';Asset=$signed}
         Complete-FirmwareDownload @{path=(Join-Path $root $signed.name)} $false
         if ($script:Attached -ne 'original') { throw 'Stale download replaced current selection' }
+        $portPresent = $false
+        $state.PendingDownload = @{Key='selected';Asset=$external}
+        Complete-FirmwareDownload @{path=(Join-Path $root $external.name)} $true
+        if ($script:Attached -ne 'original') { throw 'Disconnected USB download replaced current selection' }
         $webContext = $true
         if (Test-DownloadedAsset $signed (Join-Path $root $signed.name) $state.Device $false) { throw 'Companion image attached via web repeater' }
     } finally { [IO.Directory]::Delete($root,$true) }

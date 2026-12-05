@@ -129,15 +129,55 @@ class TkParityTest(unittest.TestCase):
     def test_download_only_autofills_compatible_action(self):
         self.ui.pick_mode(app.TCP)
         source = app.firmware_catalog.MESHCORE_RS
-        self.ui.attach_download("selected.mcfw", dict(board=7, role=2, source=source))
+
+        def attach(path, **asset):
+            self.ui.attach_download(path, asset, self.ui.download_context())
+
+        attach("selected.mcfw", board=7, role=2, source=source)
         self.assertEqual(self.ui.file.get(), "selected.mcfw")
-        self.ui.attach_download("incompatible.uf2", dict(board=7, role=2, source=source))
-        self.ui.attach_download("archive.zip", dict(source="meshcore-dev/MeshCore"))
-        self.ui.attach_download("wrong.mcfw", dict(board=7, role=1, source=source, issue="mismatch"))
+        attach("incompatible.uf2", board=7, role=2, source=source)
+        attach("archive.zip", source="meshcore-dev/MeshCore")
+        attach("wrong.mcfw", board=7, role=1, source=source, issue="mismatch")
         self.assertEqual(self.ui.file.get(), "selected.mcfw")
+        original = self.ui.download_context()
+        self.ui.file.set("manual.mcfw")
+        self.ui.attach_download("late.mcfw", dict(board=7, role=2, source=source), original)
+        self.assertEqual(self.ui.file.get(), "manual.mcfw")
+
+    def test_external_download_bound_to_verified_board_role_and_live_port(self):
+        from types import SimpleNamespace
         self.ui.pick_mode(app.USB)
-        self.ui.attach_download("heltec_v3_fixture.bin", dict(source="meshcore-dev/MeshCore", role=2, model="Heltec V3"))
-        self.assertEqual(self.ui.file.get(), "heltec_v3_fixture.bin")
+        self.ui.labels = {"Fixture": "/dev/mock"}
+        self.ui.address.set("Fixture")
+        asset = dict(source="meshcore-dev/MeshCore", role=2, model="Heltec V3")
+        file = "heltec_v3_fixture.bin"
+
+        def attach(context=None, present=True, **changes):
+            self.ui.attach_download(file, dict(asset, **changes),
+                                    context or self.ui.download_context(), present)
+
+        attach()
+        self.assertEqual(self.ui.file.get(), "")
+        self.ui.checked = app.USB, "/dev/mock", dict(board=7, role=2, model="Heltec V3", summary="Heltec V3")
+        attach(role=1)
+        attach(model="Heltec V3 OLED")
+        self.assertEqual(self.ui.file.get(), "")
+        original = self.ui.download_context()
+        port = SimpleNamespace(device="/dev/mock", vid=1, pid=2, serial_number="node-A")
+        other = SimpleNamespace(device="/dev/mock", vid=1, pid=2, serial_number="node-B")
+        with patch("app.list_ports.comports", side_effect=[[port], [], [other], [port]]):
+            before = self.ui.download_usb_identity(original)
+            attach(original, self.ui.download_target_present(original, before))
+            attach(original, self.ui.download_target_present(original, before))
+            self.assertEqual(self.ui.file.get(), "")
+            attach(original, self.ui.download_target_present(original, before))
+        self.assertEqual(self.ui.file.get(), file)
+        self.ui.file.set("")
+        self.ui.address.set("/dev/other")
+        self.ui.address.set("Fixture")
+        attach(original)
+        self.assertIsNone(self.ui.selected_device())
+        self.assertEqual(self.ui.file.get(), "")
 
     def test_catalog_recommendation_is_opt_out_and_external_ids_are_local(self):
         dev = dict(board=2, role=2, model="Heltec V3", summary="Heltec V3")
@@ -174,7 +214,8 @@ class TkParityTest(unittest.TestCase):
         self.ui.address.set("Board")
         with TemporaryDirectory() as folder, patch.object(app.firmware_library,"downloads_dir",return_value=Path(folder)), \
                 patch("app.filedialog.asksaveasfilename",return_value="test.mcobak"), \
-                patch("tkinter.simpledialog.askstring",side_effect=["Heltec V4.3","companion"]), \
+                patch("tkinter.simpledialog.askstring",return_value="Heltec V4.3"), \
+                patch("app.messagebox.askyesnocancel",return_value=True), \
                 patch("app.messagebox.askokcancel",return_value=True), patch.object(self.ui,"launch") as launch:
             self.ui.open_esp_backup(False,scope="key-only")
             launch.assert_called_once_with("esp-backup-key-only",app.USB,"/dev/mock","test.mcobak",("Heltec V4.3","companion"))

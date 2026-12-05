@@ -276,6 +276,7 @@ class Flasher:
         self.bt_launch_after_scan = None
         self.bt_devices = {}
         self.disk = None
+        self.download_target_revision = 0
         self.checked = None
         self.auto_checked = None
         self.pending_update = None
@@ -1206,6 +1207,8 @@ class Flasher:
                   for label, port in labels.items()}
         # Do not restyle/revalidate the form while probing an unchanged list.
         current = self.labels.get(self.address.get(), self.address.get())
+        if self.checked and self.checked[0] == USB and self.checked[1] not in active:
+            self.checked = self.auto_checked = None
         if labels != self.labels or tuple(self.address["values"]) != tuple(labels):
             self.labels = labels
             self.address.configure(values=tuple(self.labels))
@@ -1374,6 +1377,9 @@ class Flasher:
         self.controls()
 
     def address_changed(self, *_):
+        self.download_target_revision += 1
+        if self.checked and self.checked[:2] != (self.method.get(), self.target()):
+            self.checked = self.auto_checked = None
         url = wifi_ota_page.validated(self.address.get()) if self.is_wifi_web() else None
         if self.web_url_seen and url != self.web_url_seen:
             self.web_code.set("")
@@ -1423,8 +1429,21 @@ class Flasher:
 
         self.root.after_idle(check)
 
-    def attach_download(self, path, asset):
+    def download_context(self):
+        transport = self.method.get()
+        web = self.is_wifi_web()
+        target = wifi_ota_page.validated(self.address.get()) if web else self.target()
+        device = self.selected_device()
+        return (transport, target, web, self.wifi_choice if transport == TCP else None,
+                self.disk[0] if self.disk else None, self.nrf_detected_board(),
+                self.board.get(), self.role.get(), self.web_board_id() if web else None,
+                self.file.get(), self.download_target_revision,
+                dict(device) if device else None)
+
+    def attach_download(self, path, asset, context, target_present=True):
         """Selecting a verified download never starts or approves installation."""
+        if context != self.download_context() or not target_present:
+            return
         suffix = pathlib.Path(path).suffix.casefold()
         transport = self.method.get()
         web = self.is_wifi_web()
@@ -1441,19 +1460,15 @@ class Flasher:
         if requested_role and role and requested_role != role:
             return
         if external:
-            # Archives and unrecognized direct images are download-only.
+            # Repo-local board IDs cannot establish compatibility across catalogs.
+            # Only a checked target with an exact model and a real role may qualify.
+            if (not context[1] or role not in (1, 2) or not exact_catalog_board(
+                    dict(external=True, boards={1: asset.get("model", "")}, roles=(role,)), device)):
+                return
             if suffix == ".bin":
                 if transport != USB or self.disk or not is_direct_esp_file(path):
                     return
             elif suffix != ".uf2":
-                return
-            # External model IDs have no meaning outside their catalog.
-            if device.get("model") and not exact_catalog_board(
-                    dict(external=True, boards={1: asset.get("model","")}, roles=(role,)), device):
-                return
-            if detected and not exact_catalog_board(
-                    dict(external=True, boards={1: asset.get("model","")}, roles=(role,)),
-                    dict(model=detected, board=1, role=role)):
                 return
         else:
             if detected and board and firmware_library.BOARD_IDS.get(detected) != board:
@@ -1906,7 +1921,10 @@ class Flasher:
         self.log_lines.set("")
         self.update_preview()
         disk = self.disk[0] if self.disk else None
-        threading.Thread(target=self.worker, args=(op, transport, target, path, board, disk), daemon=True).start()
+        args = (op, transport, target, path, board, disk)
+        if op in ("download", "library-external"):
+            args += (self.download_context(),)
+        threading.Thread(target=self.worker, args=args, daemon=True).start()
 
     def library_context(self):
         transport = self.method.get()
@@ -1937,7 +1955,32 @@ class Flasher:
         finally:
             menu.grab_release()
 
-    def worker(self, op, transport, target, path, board, disk):
+    @staticmethod
+    def download_usb_identity(context):
+        if context is None or context[0] != USB or not context[1] or context[4]:
+            return None
+        try:
+            return next(((p.device, getattr(p, "vid", None), getattr(p, "pid", None),
+                          getattr(p, "serial_number", None), getattr(p, "location", None))
+                         for p in list_ports.comports() if p.device == context[1]), None)
+        except Exception:
+            return None
+
+    @staticmethod
+    def download_target_present(context, usb_before):
+        if context is None:
+            return False
+        if context[4]:
+            try:
+                from nrf_flash import inspect_uf2_drive
+                return inspect_uf2_drive(context[4]).get("board") == context[5]
+            except (OSError, ValueError, ImportError):
+                return False
+        if context[0] == USB and context[1]:
+            return usb_before is not None and usb_before == Flasher.download_usb_identity(context)
+        return True
+
+    def worker(self, op, transport, target, path, board, disk, download_context=None):
         stream = LogStream(self.events)
 
         def progress(done, total):
@@ -1955,16 +1998,20 @@ class Flasher:
                 elif op == "catalog-web":
                     self.events.put(("catalog", firmware_catalog.catalog(firmware_catalog.web_repeater_target(target), path)))
                 elif op == "download":
+                    usb_before = self.download_usb_identity(download_context)
                     file, _ = firmware_library.store(target, progress=progress)
-                    self.events.put(("downloaded", (str(file), target)))
+                    self.events.put(("downloaded", (str(file), target, download_context,
+                                                    self.download_target_present(download_context, usb_before))))
                 elif op == "library":
                     self.events.put(("library", ("saved", firmware_library.saved(target))))
                 elif op == "catalog-usb-index":
                     self.events.put(("library",("usb-catalog",firmware_library.github_catalog_index(target))))
                 elif op == "library-external":
+                    usb_before = self.download_usb_identity(download_context)
                     dest=firmware_library.store_external(target,target["source"],progress=progress)
                     print(f"Скачано: {dest}")
-                    self.events.put(("downloaded", (str(dest), target)))
+                    self.events.put(("downloaded", (str(dest), target, download_context,
+                                                    self.download_target_present(download_context, usb_before))))
                 elif op == "library-index":
                     self.events.put(("library",("index",firmware_library.index(source=target))))
                 elif op == "library-sync":

@@ -35,6 +35,31 @@ final class ExternalFirmwareTest {
         v4.role=1;v4.textOnly=true;expect(!ExternalFirmware.hasExactUsbTarget(b.get(0),v4));
         expect(!ExternalFirmware.hasExactUsbTarget(b.get(0),null));
 
+        t="companion-v1.19.0";
+        List<ExternalFirmware.FileEntry> n=ExternalFirmware.parse(release(t,
+            file(o.repo,t,"Heltec_t096_companion_radio_ble-v1.19.0-a292187.uf2",512),
+            file(o.repo,t,"Heltec_t114_companion_radio_ble-v1.19.0-a292187.uf2",512),
+            file(o.repo,t,"Heltec_t114_without_display_companion_radio_ble-v1.19.0-a292187.uf2",512),
+            file(o.repo,t,"Heltec_t114_without_display_companion_radio_usb-v1.19.0-a292187.uf2",512),
+            file(o.repo,t,"Heltec_t114_without_display_companion_radio_ble-v1.19.0-a292187.zip",512),
+            file(o.repo,t,"Mesh_pocket_companion_radio_ble-v1.19.0-a292187.uf2",512),
+            file(o.repo,t,"heltec_meshpocket_v2_companion_radio_ble-v1.19.0-a292187.uf2",512)),o);
+        expect(n.size()==7);
+        ExternalFirmware.NrfTarget screenless=new ExternalFirmware.NrfTarget(
+            "t114","Heltec T114 without display","companion_radio_ble");
+        expect(ExternalFirmware.hasExactNrfTarget(n.get(2),screenless));
+        for(int i:new int[]{0,1,3,4,5,6})expect(!ExternalFirmware.hasExactNrfTarget(n.get(i),screenless));
+        expect(!ExternalFirmware.hasExactNrfTarget(n.get(2),null));
+        expect(!ExternalFirmware.hasExactUsbTarget(n.get(2),v4));
+        expect(ExternalFirmware.hasExactNrfTarget(n.get(0),
+            new ExternalFirmware.NrfTarget("t096","Heltec T096","companion_radio_ble")));
+        expect(ExternalFirmware.hasExactNrfTarget(n.get(6),
+            new ExternalFirmware.NrfTarget("mesh-pocket","Heltec meshpocket v2","companion_radio_ble")));
+        expect(!ExternalFirmware.hasExactNrfTarget(n.get(5),
+            new ExternalFirmware.NrfTarget("mesh-pocket-v2","Mesh pocket","companion_radio_ble")));
+        expect(ExternalFirmware.nrfFamily(null,new Uf2Drive.Info("Unknown nRF52840","X","1","")).isEmpty());
+        expect(ExternalFirmware.nrfFamily(null,new Uf2Drive.Info("Heltec MeshPocket V2","X","1","")).equals("mesh-pocket-v2"));
+        expect(ExternalFirmware.nrfFamily(DfuBoard.T114,null).equals("t114"));
         expect(FirmwareReleases.Source.labels().length==2&&FirmwareReleases.Source.githubLabels().length==4);
         System.out.println("External source origin, format, model and role checks passed");
     }

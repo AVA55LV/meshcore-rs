@@ -20,7 +20,7 @@ final class ExternalFirmware {
 
     static final class FileEntry {
         final FirmwareReleases.Source source;
-        final String model, tag, name, url, sha;
+        final String model, tag, name, url, sha, profile;
         final int role, size;
         final boolean test;
         FileEntry(FirmwareReleases.Source source,JSONObject file,String tag,boolean test) throws IOException {
@@ -34,6 +34,7 @@ final class ExternalFirmware {
                 "Нет проверяемого файла из выбранного репозитория.");
             model=m.group(1).replace('_',' ');
             String kind=source==FirmwareReleases.Source.YAZI?"":m.group(2).toLowerCase(Locale.ROOT);
+            profile=kind;
             role=kind.equals("repeater")?1:kind.equals("room_server")?3:2;
         }
     }
@@ -70,21 +71,54 @@ final class ExternalFirmware {
             (EspInstall.isMergedName(a.name)||d.board==2&&EspInstall.isDirectName(a.name));
     }
 
+    static final class NrfTarget {
+        final String family, variant, profile;
+        NrfTarget(String family,String variant,String profile){
+            this.family=family;this.variant=modelToken(variant);this.profile=profile;
+        }
+    }
+
+    static boolean hasExactNrfTarget(FileEntry a,NrfTarget t){
+        if(t==null||a.source!=FirmwareReleases.Source.OFFICIAL||
+            !a.name.toLowerCase(Locale.ROOT).endsWith(".uf2")||
+            !a.profile.equals(t.profile)||!modelToken(a.model).equals(t.variant))return false;
+        switch(t.family){
+            case "t096":return t.variant.equals("heltec t096");
+            case "t114":return t.variant.equals("heltec t114")||t.variant.equals("heltec t114 without display");
+            case "mesh-pocket": return t.variant.equals("mesh pocket")||t.variant.equals("heltec meshpocket v2");
+            case "mesh-pocket-v2":return t.variant.equals("heltec meshpocket v2");
+            default:return false;
+        }
+    }
+
+    static String nrfFamily(DfuBoard board,Uf2Drive.Info disk){
+        if(board==DfuBoard.T096)return "t096";
+        if(board==DfuBoard.T114)return "t114";
+        if(disk==null)return "";
+        String model=modelToken(disk.model),id=modelToken(disk.boardId);
+        if(model.matches("(?:heltec )?mesh ?pocket v2")||id.matches("(?:heltec )?mesh ?pocket v2"))
+            return "mesh-pocket-v2";
+        if(model.matches("(?:heltec )?mesh ?pocket")||id.matches("(?:heltec )?mesh ?pocket"))return "mesh-pocket";
+        return "";
+    }
+
     static final class SavedFile{
         final String path,issue;
         final File ready;
         SavedFile(String path,File ready,String issue){this.path=path;this.ready=ready;this.issue=issue;}
     }
 
-    static SavedFile saveForUsb(MainActivity app,FileEntry a,Ota.Device checked,Ota.Progress progress)throws Exception{
+    static SavedFile saveForUsb(MainActivity app,FileEntry a,Ota.Device checked,NrfTarget nrf,Ota.Progress progress)throws Exception{
         byte[] bytes=FirmwareReleases.fetch(a.url,MAX_EXTERNAL,a.size,progress);
         Ota.need(bytes.length==a.size&&a.sha.equals("sha256:"+FirmwareReleases.hex(Ota.digest(bytes))),
             "Размер или SHA-256 скачанного файла не совпадает с GitHub.");
         String saved=savePublic(app,a,bytes);
-        if(!hasExactUsbTarget(a,checked))return new SavedFile(saved,null,
+        boolean exactNrf=hasExactNrfTarget(a,nrf);
+        if(!exactNrf&&!hasExactUsbTarget(a,checked))return new SavedFile(saved,null,
             "Модель, роль или формат для текущего USB-порта не подтверждены.");
         try{
-            EspInstall.checkExternalUsbImage(a.name,bytes,checked.board);
+            if(exactNrf)LegacyPackage.fromUf2(bytes);
+            else EspInstall.checkExternalUsbImage(a.name,bytes,checked.board);
             File folder=new File(app.getFilesDir(),"firmware/external/"+a.source.name()+"/release-"+a.tag);
             Ota.need(folder.isDirectory()||folder.mkdirs(),"Не удалось создать закрытую папку образов.");
             File candidate=new File(folder,a.name);

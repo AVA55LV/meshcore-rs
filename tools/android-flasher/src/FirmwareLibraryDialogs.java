@@ -239,21 +239,27 @@ final class FirmwareLibraryDialogs {
         LinearLayout body=new LinearLayout(app);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(app.dp(20),app.dp(7),app.dp(20),app.dp(8));
+        MainActivity.CatalogDownload context=app.externalCatalogContext();
+        String family=context.nrfFamily();
+        boolean nrf=!family.isEmpty()&&source==FirmwareReleases.Source.OFFICIAL;
         TextView note=new TextView(app);
-        note.setText("Не для MeshCore-RS OTA. Совместимый файл можно выбрать для USB.");
+        note.setText(nrf?"Для выбора UF2 укажите точный вариант платы и назначение прошивки. Не для MeshCore-RS OTA.":
+            "Не для MeshCore-RS OTA. Для выбора UF2 сначала подключите и проверьте загрузчик nRF52.");
         body.addView(note);
-        List<String> roles=source==FirmwareReleases.Source.YAZI?Collections.singletonList("SmartUI"):
+        List<String> roles=nrf?Arrays.asList("Все варианты","Компаньон (BLE)","Компаньон (USB)","Репитер","Сервер комнат"):
+            source==FirmwareReleases.Source.YAZI?Collections.singletonList("SmartUI"):
             Arrays.asList("Компаньон","Репитер","Сервер комнат");
         Spinner role=option(app,body,"Роль",roles);
         int[] roleIds={2,1,3};
+        String[] profiles={"","companion_radio_ble","companion_radio_usb","repeater","room_server"};
         DeviceFirmware confirmed=app.catalogRecommendationContext();
-        if(confirmed!=null&&source!=FirmwareReleases.Source.YAZI&&confirmed.device.role==1)role.setSelection(1);
+        if(!nrf&&confirmed!=null&&source!=FirmwareReleases.Source.YAZI&&confirmed.device.role==1)role.setSelection(1);
         Set<String> names=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for(ExternalFirmware.FileEntry a:entries)names.add(a.model);
         List<String> models=new ArrayList<>();
         models.add("Все модели");models.addAll(names);
         Spinner model=option(app,body,"Модель",models);
-        if(confirmed!=null)
+        if(!nrf&&confirmed!=null)
             for(int i=1;i<models.size();i++)if(models.get(i).equalsIgnoreCase(confirmed.device.model)){model.setSelection(i);break;}
         RadioGroup channel=toggle(app,body,"Релизные","Тестовые");
         CheckBox recommendations=new CheckBox(app);
@@ -269,27 +275,36 @@ final class FirmwareLibraryDialogs {
         ExternalFirmware.FileEntry[] chosen={null};
         AlertDialog dialog=new AlertDialog.Builder(app).setTitle(source.label).setView(body)
             .setNegativeButton("Закрыть",null).setPositiveButton("Скачать",(w,b)->{
-                if(chosen[0]!=null&&app.factoryScreen())app.downloadExternal(chosen[0]);
+                if(chosen[0]!=null&&app.externalFirmwareScreen()){
+                    int variant=model.getSelectedItemPosition(),what=role.getSelectedItemPosition();
+                    ExternalFirmware.NrfTarget target=nrf&&variant>0&&what>0?
+                        new ExternalFirmware.NrfTarget(family,models.get(variant),profiles[what]):null;
+                    app.downloadExternal(chosen[0],target,context);
+                }
             }).show();
         NotoText.apply(dialog.getWindow().getDecorView());
         Button download=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         Runnable refresh=()->{
-            int wanted=roleIds[Math.max(0,role.getSelectedItemPosition())];
+            int what=Math.max(0,role.getSelectedItemPosition());
+            int wanted=nrf?0:roleIds[what];
             int board=Math.max(0,model.getSelectedItemPosition());
+            ExternalFirmware.NrfTarget nrfTarget=nrf&&board>0&&what>0?
+                new ExternalFirmware.NrfTarget(family,models.get(board),profiles[what]):null;
             boolean testing=channel.getCheckedRadioButtonId()==channel.getChildAt(1).getId();
             visible.clear();
             List<String> labels=new ArrayList<>();
             ExternalFirmware.FileEntry recommended=null;
             for(ExternalFirmware.FileEntry file:entries)
-                if(file.source==source&&file.role==wanted&&file.test==testing&&
+                if(file.source==source&&(nrf?what==0||file.profile.equals(profiles[what]):file.role==wanted)&&file.test==testing&&
                     (board==0||models.get(board).equalsIgnoreCase(file.model))){
                     visible.add(file);
-                    if(recommended==null&&confirmed!=null&&recommendations.isChecked()&&!testing&&
-                        ExternalFirmware.hasExactUsbTarget(file,confirmed.device))recommended=file;
+                    if(recommended==null&&recommendations.isChecked()&&!testing&&
+                        (nrf?ExternalFirmware.hasExactNrfTarget(file,nrfTarget):
+                            confirmed!=null&&ExternalFirmware.hasExactUsbTarget(file,confirmed.device)))recommended=file;
                 }
             if(recommended!=null){visible.remove(recommended);visible.add(0,recommended);}
             for(ExternalFirmware.FileEntry f:visible)
-                labels.add((f==recommended?"Для USB · ":"")+f.tag+" · "+f.name);
+                labels.add((f==recommended?(nrf?"Для загрузчика nRF52 · ":"Для USB · "):"")+f.tag+" · "+f.name);
             list.clearChoices();
             list.setAdapter(NotoText.adapter(app,android.R.layout.simple_list_item_single_choice,labels));
             chosen[0]=visible.isEmpty()?null:visible.get(0);

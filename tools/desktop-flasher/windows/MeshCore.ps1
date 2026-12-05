@@ -1779,10 +1779,17 @@ function Test-DownloadedAsset($asset,[string]$path,$device,[bool]$external) {
     return $true
 }
 
+function Test-DownloadSerialPresent {
+    if ($method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return $true }
+    $selected = Get-Target
+    if (!$selected) { return $true } # Catalog downloads without a selected port are allowed.
+    try { return $selected -in @([IO.Ports.SerialPort]::GetPortNames()) } catch { return $false }
+}
+
 function Complete-FirmwareDownload($data,[bool]$external) {
     $request = $state.PendingDownload
     $state.PendingDownload = $null
-    if ($request -and $request.Key -eq (Get-ContextKey)) {
+    if ($request -and $request.Key -eq (Get-ContextKey) -and (Test-DownloadSerialPresent)) {
         $device = if ($state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
         if (Test-DownloadedAsset $request.Asset $data.path $device $external) {
             Set-Firmware $data.path
