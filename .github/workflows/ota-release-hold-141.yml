@@ -1,0 +1,29 @@
+name: Pause OTA 1.4.1 release builds for user preview
+on:
+  push:
+    branches: [ota-wifi-screenshots-141]
+    paths: [.github/workflows/ota-release-hold-141.yml]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  cancel:
+    if: github.repository == 'AVA55LV/meshcore-rs'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stop exact release runs, not the screenshot run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for pair in 47497941960:6f56113ac6a6ab30ac300ce57cce64fdfdcfab6e 47497794041:512f267be449dafde15af773ffebe8b71144fda6; do
+            run="${pair%:*}"; sha="${pair#*:}"
+            meta="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")"
+            jq -e --arg sha "$sha" '.head_sha == $sha and .event == "push"' <<< "$meta"
+            if jq -e '.status == "completed"' <<< "$meta"; then
+              echo "Run $run has already completed."
+            else
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run/cancel"
+              echo "Requested cancellation of $run"
+            fi
+          done
