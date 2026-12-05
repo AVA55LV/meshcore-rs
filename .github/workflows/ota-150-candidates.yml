@@ -5,6 +5,9 @@ on:
     paths: ['tools/desktop-flasher/**', 'tools/usb-console-catalog/**', '.github/workflows/ota-150-candidates.yml']
 permissions:
   contents: read
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
 defaults:
   run:
     working-directory: tools/desktop-flasher
