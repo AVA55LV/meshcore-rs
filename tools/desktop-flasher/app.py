@@ -159,9 +159,12 @@ class Appearance:
             root.option_add(f"*TCombobox*Listbox.{option}", value)
 
         self.icon = None
+        self.header_icon = None
         icon_path = pathlib.Path(getattr(sys, "_MEIPASS", pathlib.Path(__file__).resolve().parent)) / "ommesh.png"
         try:
             self.icon = tk.PhotoImage(master=root, file=icon_path)
+            step = max(1, (self.icon.width() + self.px(58) - 1) // self.px(58))
+            self.header_icon = self.icon.subsample(step)
             root.iconphoto(True, self.icon)
         except (OSError, tk.TclError):
             pass
@@ -179,8 +182,8 @@ class Appearance:
 
     def header(self, parent, title, subtitle, logo=False):
         header = ttk.Frame(parent, style="Brand.TFrame", padding=(self.px(20), self.px(10)))
-        if logo and self.icon:
-            ttk.Label(header, image=self.icon, style="BrandSubtitle.TLabel").grid(
+        if logo and self.header_icon:
+            ttk.Label(header, image=self.header_icon, style="BrandSubtitle.TLabel").grid(
                 row=0, column=0, rowspan=2, sticky="w", padx=(0, self.px(14)), pady=self.px(2))
         ttk.Label(header, text=title, style="BrandTitle.TLabel").grid(row=0, column=1, sticky="sw", pady=(self.px(4), 0))
         ttk.Label(header, text=subtitle, style="BrandSubtitle.TLabel").grid(row=1, column=1, sticky="nw", pady=(0, self.px(4)))
