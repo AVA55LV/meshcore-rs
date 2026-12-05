@@ -1,4 +1,5 @@
 """Smoke-test the real Android screen on the CI emulator without flashing."""
+import os
 import re
 import shutil
 import socket
@@ -17,17 +18,26 @@ def nodes():
     return ET.fromstring(adb("exec-out", "cat", "/sdcard/ota-wifi-test-ui.xml")).iter("node")
 
 
-def find(predicate, tries=8, scroll=False):
-    for _ in range(tries):
-        for node in nodes():
+def find(predicate, tries=8, scroll=False, description="requested text"):
+    elements=[]
+    width,height=map(int,re.findall(r"(\d+)x(\d+)",adb("shell","wm","size"))[-1])
+    for step in range(tries):
+        elements=list(nodes())
+        for node in elements:
             if predicate(node):
                 return node
         if scroll:
-            size = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))[-1]
-            width,height = map(int,size)
-            adb("shell","input","swipe",str(width//2),str(height*3//4),str(width//2),str(height//4),"450")
+            # Search upwards first from the last position, then downwards.
+            # Only the scroll content should move; leave the journal handle alone.
+            a,b=(height*3//8,height*5//8) if step<3 else (height*5//8,height*3//8)
+            adb("shell","input","swipe",str(width*4//5),str(a),str(width*4//5),str(b),"330")
         time.sleep(.5)
-    raise AssertionError("Expected Android OTA control not found")
+    diagnostic="\n".join(str({key:n.get(key) for key in ("resource-id","text","bounds","enabled")})
+                         for n in elements if n.get("text") or n.get("resource-id"))
+    screenshot=os.path.join(os.environ.get("RUNNER_TEMP","/tmp"),"ota-wifi-ui-failure.png")
+    with open(screenshot,"wb") as target:
+        subprocess.run(["adb","exec-out","screencap","-p"],check=False,stdout=target,timeout=10)
+    raise AssertionError(f"Android UI did not expose {description}; screenshot {screenshot}\n{diagnostic}")
 
 
 def tap(node):
@@ -74,12 +84,19 @@ if "--probe-fixture" in sys.argv:
     raise SystemExit(0)
 
 app_id="ru.ommesh.otg:id/"
-def control(name,scroll=False):
-    return find(lambda n:n.get("resource-id")==app_id+name,scroll=scroll)
+def control(name,scroll=True):
+    return find(lambda n:n.get("resource-id")==app_id+name,scroll=scroll,description=name)
 
 tap(control("mode_tcp"))
 tap(control("wifi_companion"))
 assert control("info").get("text") == "Проверить устройство"
+companion_scan=control("scan")
+assert companion_scan.get("text")=="Найти компаньона",companion_scan.attrib
+tap(companion_scan)
+find(lambda n:n.get("text") in ("Поиск компаньона","Прошивка","Объявления MeshCore") and
+        n.get("resource-id") in ("android:id/alertTitle",""),description="companion DNS-SD dialog or result")
+tap(find(lambda n:n.get("text","").casefold() in ("отмена","закрыть") and
+            n.get("resource-id","").startswith("android:id/button"),description="close the discovery dialog"))
 tap(control("wifi_repeater"))
 assert control("info").get("text") == "Проверить веб-страницу"
 tap(control("host"))
@@ -101,8 +118,10 @@ if sudo:command=[sudo,"-n",*command]
 probe=subprocess.Popen(command,stdout=subprocess.PIPE,text=True)
 try:
     assert probe.stdout.readline().strip()=="ready","Local HTTP fixture failed to bind"
-    tap(control("info",scroll=True))
-    find(lambda n:"не сообщает модель и версию" in n.get("text",""))
+    scan=control("scan")
+    assert scan.get("text")=="Найти страницу",scan.attrib
+    tap(scan)
+    find(lambda n:"не сообщает модель и версию" in n.get("text",""),description="read-only repeater probe result")
     result,_=probe.communicate(timeout=10)
     assert probe.returncode==0 and "one GET, no upload" in result,result
 finally:

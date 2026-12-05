@@ -4,6 +4,8 @@ import hashlib, sys, zipfile
 engine, assets, out = map(Path, sys.argv[1:])
 out.mkdir(parents=True, exist_ok=True)
 bundle = out / "bundle.zip"
+updates = {name: (assets / name).read_bytes() for name in (
+    "ota_app.py", "firmware_catalog.py", "firmware_library.py", "wifi_ota_page.py", "wifi_discovery.py")}
 with zipfile.ZipFile(engine) as src, zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
     assert src.testzip() is None
     names = set()
@@ -15,7 +17,10 @@ with zipfile.ZipFile(engine) as src, zipfile.ZipFile(bundle, "w", zipfile.ZIP_DE
         assert not path.is_absolute() and ".." not in path.parts and ":" not in name
         assert name.casefold() not in names
         names.add(name.casefold())
-        z.writestr("engine/" + name, src.read(old))
+        if name not in updates:
+            z.writestr("engine/" + name, src.read(old))
+    for name, content in updates.items():
+        z.writestr("engine/" + name, content)
     for name in ("ommesh.ico", "ommesh.png"):
         z.writestr(name, (assets / name).read_bytes())
 sha = hashlib.sha256(bundle.read_bytes()).hexdigest()

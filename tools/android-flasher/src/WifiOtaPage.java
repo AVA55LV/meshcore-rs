@@ -33,6 +33,11 @@ final class WifiOtaPage {
         return "http://"+match.group(1)+"."+match.group(2)+"."+match.group(3)+"."+match.group(4)+"/update";
     }
 
+    static final String DEFAULT_AP_PAGE="http://192.168.4.1/update";
+    static String probeAddress(String text,boolean find){
+        return find&&text.trim().isEmpty()?DEFAULT_AP_PAGE:validated(text);
+    }
+
     static final int[] MODEL_IDS={0,1,2,3,6,8};
     static boolean supportsBoard(int board){
         for(int supported:MODEL_IDS)if(supported!=0&&board==supported)return true;

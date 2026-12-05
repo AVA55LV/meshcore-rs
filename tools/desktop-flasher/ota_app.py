@@ -518,6 +518,7 @@ async def main(argv=None, *, progress=None):
     mode.add_argument("--scan-ble", action="store_true", help="scan for MeshCore devices on BLE")
     mode.add_argument("--scan-ble-combined", action="store_true", help="stream MeshCore and Nordic DFU discovery as JSON lines")
     mode.add_argument("--device-json", action="store_true", help="show the device information as JSON")
+    mode.add_argument("--discover-wifi", action="store_true", help="browse local MeshCore companion mDNS advertisements")
     mode.add_argument("--catalog", action="store_true", help="show releases for the selected device as JSON")
     mode.add_argument("--web-repeater-catalog", action="store_true",
                       help="show full .mcfw releases for a manually selected ESP repeater")
@@ -529,6 +530,13 @@ async def main(argv=None, *, progress=None):
     ap.add_argument("--uf2-board", help="with --catalog: list UF2 files for this board")
     ap.add_argument("--uf2-role", choices=("companion", "repeater"))
     args = ap.parse_args(argv)
+    if args.discover_wifi:
+        from wifi_discovery import discover
+        try:
+            print(json.dumps({"devices": discover()}, ensure_ascii=True))
+        except OSError:
+            sys.exit("Не удалось выполнить локальный поиск Wi-Fi. Укажите адрес компаньона вручную.")
+        return
     if args.list:
         return await list_devices()
     if args.scan_ble:

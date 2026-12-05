@@ -33,7 +33,9 @@ try {
         if ($cache.Count -ne 1) { throw "Unexpected cache: $mode" }
         $engine=Join-Path $cache[0].FullName 'engine'
         $py=Join-Path $engine 'python.exe'
-        foreach ($script in @('ota_app.py','nrf_flash.py','usb_flash.py')) {
+        & $py -X utf8 -c "from wifi_discovery import discover; assert callable(discover)"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        foreach ($script in @('ota_app.py','nrf_flash.py','usb_flash.py','wifi_ota_page.py')) {
             & $py -X utf8 (Join-Path $engine $script) --help | Out-Null
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
         }

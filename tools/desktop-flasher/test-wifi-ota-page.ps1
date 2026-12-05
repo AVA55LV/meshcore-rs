@@ -11,9 +11,9 @@ foreach ($path in $Paths) {
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
             $node.Name -in @('Test-WifiWeb','Get-WifiOtaPage','Test-WifiCode','Get-WifiWebBoard','Test-WifiCatalogAsset',
-                'Get-Target','Get-ContextKey','Start-Ota','Queue-DeviceCheck','Finish-Engine')
+                'Get-WifiDiscoveryRows','Get-Target','Get-ContextKey','Start-Ota','Queue-DeviceCheck','Finish-Engine')
     }, $false)
-    if ($functions.Count -ne 10) { throw "Missing Wi-Fi routing functions in $path" }
+    if ($functions.Count -ne 11) { throw "Missing Wi-Fi routing functions in $path" }
     foreach ($fn in $functions) { . ([scriptblock]::Create($fn.Extent.Text)) }
     $method = @{ SelectedIndex = 2 }
     $wifiProfile = @{ SelectedIndex = 0 }
@@ -39,6 +39,11 @@ foreach ($path in $Paths) {
     function Get-FirmwareExtension { return [IO.Path]::GetExtension($firmware.Text).ToLowerInvariant() }
     function Uses-Uf2Drive { return $false }
     function Set-Controls { }
+    function Select-WifiCompanion($rows) {
+        if ($rows.Count -ne 2 -or $rows[0].Label -cne 'Fixture · 192.168.10.2:5012' -or
+            $rows[1].Endpoint -cne '169.254.4.99:5000') { throw 'Discovery allowed ambiguous or foreign inputs' }
+        return $rows[0].Endpoint
+    }
     function Select-FirmwareSource { return 'cm4ker/meshcore-rs' }
     function Confirm-Flash([string]$message,[switch]$Warning) {
         $script:confirmCount++
@@ -118,8 +123,41 @@ foreach ($path in $Paths) {
     $script:notice = ''
     Start-Ota 'Info'
     if ($script:sent -or !$script:notice -or (Test-WifiWeb) -or (Get-Target)) { throw 'Explicit TCP routed a URL' }
+    $address.Text = ''
+    Start-Ota 'WifiDiscover'
+    if (($script:sent -join '|') -cne 'WifiDiscover|ota_app.py|--discover-wifi' -or $script:sentCode) {
+        throw 'Companion discovery must not connect to a device or write'
+    }
+    $state.Mode = 'WifiDiscover'
+    $state.Text = '{"devices":[{"name":"Fixture","host":"192.168.10.2","port":5012},{"name":"dup","host":"192.168.10.2","port":5012},{"name":"link local","host":"169.254.4.99","port":5000},{"name":"external","host":"1.1.1.1","port":5000},{"name":"invalid port","host":"192.168.2.1","port":65536},{"name":"invalid host","host":"192.168.255.256","port":5000}]}'
+    Finish-Engine 0
+    if ($address.Text -cne '192.168.10.2:5012' -or $state.Device -or $state.PendingUpdate -or
+        ($script:sent -join '|') -cne 'WifiDiscover|ota_app.py|--discover-wifi') { throw 'Child selection has side effects beyond address' }
+    $wifiProfile.SelectedIndex = 1
+    $address.Text = ''
+    $script:sent = $null
+    Start-Ota 'WifiWebCheck'
+    if ($script:sent) { throw 'Empty generic check must not try the fallback URL' }
+    Start-Ota 'WifiWebFind'
+    if (($script:sent -join '|') -cne 'WifiWebCheck|wifi_ota_page.py|--check|http://192.168.4.1/update' -or $script:sentCode) {
+        throw 'Explicit web search must try only the default endpoint without code'
+    }
+    $state.Mode = 'WifiWebCheck'
+    Finish-Engine 2
+    if ($address.Text -or $state.WifiCheckResult -ne 'unavailable') { throw 'Unreachable fallback was used as the address' }
+    Start-Ota 'WifiWebFind'
+    Finish-Engine 0
+    if ($address.Text -cne 'http://192.168.4.1/update' -or $state.WifiCheckResult -ne 'available' -or $state.Device) {
+        throw 'Reachable fallback did not fill URL or claimed device identity'
+    }
+    $address.Text = ''
+    Start-Ota 'WifiWebFind'
+    $address.Text = 'http://10.2.3.4/update'
+    Finish-Engine 0
+    if ($address.Text -cne 'http://10.2.3.4/update') { throw 'Stale search overwrote user address' }
     $wifiProfile.SelectedIndex = 1
     $address.Text = '192.168.1.37'
+    $script:sent = $null
     $script:notice = ''
     Start-Ota 'WifiWebCheck'
     if ($script:sent -or !$script:notice -or !(Test-WifiWeb)) { throw 'Explicit Web accepted a bare TCP address' }

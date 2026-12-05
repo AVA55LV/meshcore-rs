@@ -32,6 +32,7 @@ BLE = "Bluetooth"
 TCP = "Wi-Fi / TCP"
 WIFI_COMPANION = "companion"
 WIFI_REPEATER = "repeater"
+REPEATER_AP_PAGE = "http://192.168.4.1/update"
 WEB_BOARDS = {label: board for board, label in firmware_catalog.WEB_REPEATER_BOARDS.items()}
 DFU = "Загрузчик nRF52 (UF2)"
 BOARD_NAMES = {"Heltec T096": "heltec-t096", "Heltec T114": "heltec-t114",
@@ -223,6 +224,7 @@ class Flasher:
         self.pending_update = None
         self.pending_catalog = None
         self.pending_library = None
+        self.pending_wifi = None
         self.journal_open = False
         self.appearance = Appearance(root)
         px = self.appearance.px
@@ -883,12 +885,10 @@ class Flasher:
             button.configure(style="Primary.TButton" if selected_mode == mode else "Secondary.TButton",
                              state="disabled" if self.busy else "normal")
         self.address.configure(state="disabled" if self.busy or self.disk else "normal" if transport == TCP else "readonly")
-        self.scan.configure(state="disabled" if self.busy or transport == TCP or self.bt_scan_active else "normal",
-                            text={USB: "Найти USB-устройства", BLE: "Найти Bluetooth-устройства", DFU: "Найти Bluetooth-устройства"}.get(transport, "Найти устройства"))
-        if transport == TCP:
-            self.scan.grid_remove()
-        else:
-            self.scan.grid()
+        scan_label = ("Найти страницу" if web else "Найти компаньона" if transport == TCP else
+                      "Найти USB-устройства" if transport == USB else "Найти Bluetooth-устройства")
+        self.scan.configure(state="disabled" if self.busy or self.bt_scan_active else "normal", text=scan_label)
+        self.scan.grid()
         self.info.configure(state="disabled" if self.busy or transport == DFU else "normal",
                             text="Проверить веб-страницу" if web else "Проверить устройство")
         loader = self.selected_dfu_loader()
@@ -997,6 +997,14 @@ class Flasher:
             return
         transport = self.method.get()
         if Flasher.is_wifi_web(self):
+            if op == "scan":
+                current = self.address.get().strip()
+                url = wifi_ota_page.validated(current) if current else REPEATER_AP_PAGE
+                if not url:
+                    self.notice("Вставьте локальную ссылку из fw wifi, без кода.")
+                    return
+                self.launch("wifi-web-find", TCP, url, current)
+                return
             if op in ("info", "update"):
                 url = wifi_ota_page.validated(self.address.get())
                 if not url:
@@ -1036,6 +1044,9 @@ class Flasher:
                     self.notice("Укажите модель репитера для поиска прошивки.")
                     return
                 self.launch("catalog-web", TCP, board, catalog_source)
+            return
+        if op == "scan" and transport == TCP:
+            self.launch("wifi-discover", TCP, "", "")
             return
         if transport == TCP and wifi_ota_page.looks_like_web(self.address.get()):
             self.notice("Для ссылки /update переключитесь на «Репитер (веб)». Для компаньона нужен адрес TCP.")
@@ -1166,7 +1177,8 @@ class Flasher:
             self.checked = None
         self.busy = True
         self.controls()
-        status = {"info": "Проверка устройства…", "wifi-web-check": "Проверка веб-страницы…", "dfu-reset": "Подключение для перезагрузки…"}
+        status = {"info": "Проверка устройства…", "wifi-web-check": "Проверка веб-страницы…", "wifi-web-find": "Поиск веб-страницы…",
+                  "wifi-discover": "Поиск компаньонов в локальной сети…", "dfu-reset": "Подключение для перезагрузки…"}
         self.status.set(status.get(op, "Выполняется операция…"))
         self.percent.set("")
         self.progress.configure(value=0)
@@ -1235,8 +1247,16 @@ class Flasher:
                     result = firmware_library.sync(*target, source=path["source"], progress=progress)
                     print(f"Скачано: {result['downloaded']}. Уже в библиотеке: {result['existing']}.")
                     self.events.put(("library", ("saved", firmware_library.saved(path))))
-                elif op == "wifi-web-check":
+                elif op in ("wifi-web-check", "wifi-web-find"):
                     print(wifi_ota_page.check(target))
+                    if op == "wifi-web-find":
+                        self.events.put(("wifi-page", (target, path)))
+                elif op == "wifi-discover":
+                    from wifi_discovery import discover
+                    try:
+                        self.events.put(("wifi-discovered", discover()))
+                    except OSError as exc:
+                        raise ValueError("Поиск по Wi-Fi недоступен. Укажите адрес компаньона вручную.") from exc
                 elif op == "wifi-web":
                     url, code, board = target
                     print(wifi_ota_page.upload(url, code, path, progress, board=board))
@@ -1360,6 +1380,12 @@ class Flasher:
                 self.pending_library = value
             elif kind == "file":
                 self.file.set(value)
+            elif kind == "wifi-discovered":
+                self.pending_wifi = value
+            elif kind == "wifi-page":
+                target, original = value
+                if self.is_wifi_web() and not original and not self.address.get().strip():
+                    self.address.set(target)
             elif kind == "dfu-reset-unconfirmed":
                 self.busy = False
                 self.finish_progress(False)
@@ -1385,7 +1411,7 @@ class Flasher:
                         self.ports()
                     self.file.set("")
                     self.update_summary()
-                if success and operation == "wifi-web-check":
+                if success and operation in ("wifi-web-check", "wifi-web-find"):
                     self.status.set(wifi_ota_page.AVAILABLE)
                 elif success and operation == "wifi-web":
                     self.status.set(wifi_ota_page.ACCEPTED)
@@ -1402,6 +1428,10 @@ class Flasher:
                     if self.bt_resume and not self.busy:
                         self.bt_resume = False
                         self.root.after_idle(lambda: self.start_bluetooth_scan(resume=True))
+                if operation == "wifi-discover":
+                    devices, self.pending_wifi = self.pending_wifi, None
+                    if success and self.method.get() == TCP and not self.is_wifi_web():
+                        self.show_wifi_companions(devices or [])
                 if self.pending_catalog is not None:
                     catalog, self.pending_catalog = self.pending_catalog, None
                     self.show_catalog(catalog)
@@ -1594,6 +1624,42 @@ class Flasher:
             box.bind("<<ComboboxSelected>>", refresh)
         refresh()
         dialog.minsize(px(420), 1)
+
+    def show_wifi_companions(self, devices):
+        if not devices:
+            self.notice("Компаньоны, объявляющие себя по mDNS, не найдены. Проверьте сеть или введите IP и порт вручную.")
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Компаньоны Wi-Fi")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        px = self.appearance.px
+        panel = ttk.Frame(dialog, padding=px(14))
+        panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text="Выберите компаньон. Проверка устройства выполняется отдельно.").pack(anchor="w")
+        rows = tk.Listbox(panel, height=min(len(devices), 8), width=48)
+        rows.pack(fill="both", expand=True, pady=px(8))
+        for d in devices:
+            rows.insert("end", f"{d['name']}  ·  {d['host']}:{d['port']}")
+        rows.selection_set(0)
+        footer = ttk.Frame(panel)
+        footer.pack(fill="x")
+
+        def choose(*_):
+            selected = rows.curselection()
+            if selected and not self.busy and self.method.get() == TCP and not self.is_wifi_web():
+                d = devices[selected[0]]
+                self.checked = self.auto_checked = None
+                self.address.set(f"{d['host']}:{d['port']}")
+                self.status.set("Адрес подставлен. Нажмите «Проверить устройство».")
+                dialog.destroy()
+
+        ttk.Button(footer, text="Выбрать", command=choose).pack(side="right")
+        ttk.Button(footer, text="Закрыть", command=dialog.destroy).pack(side="right")
+        rows.bind("<Double-1>", choose)
+        rows.bind("<Return>", choose)
+        rows.focus_set()
 
     def show_catalog(self, catalog):
         assets = catalog["assets"]

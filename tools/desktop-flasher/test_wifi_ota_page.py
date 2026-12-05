@@ -82,6 +82,22 @@ class WifiOtaPageTest(unittest.TestCase):
             web_code=SimpleNamespace(get=lambda: CODE, set=Mock()),
             address=SimpleNamespace(get=lambda: text), notice=Mock(), launch=Mock())
 
+    def test_find_only_checks_one_web_page_or_browses_advertisements(self):
+        ui=self.gui("")
+        ui.wifi_choice=app.WIFI_REPEATER
+        ui.web_code.get=lambda: self.fail("discovery must not read the code")
+        ui.file.get=lambda: self.fail("discovery must not read a firmware file")
+        app.Flasher.start(ui,"scan")
+        ui.launch.assert_called_once_with("wifi-web-find",app.TCP,"http://192.168.4.1/update","")
+        ui.launch.reset_mock()
+        ui.address.get=lambda: URL
+        app.Flasher.start(ui,"scan")
+        ui.launch.assert_called_once_with("wifi-web-find",app.TCP,URL,URL)
+        ui.launch.reset_mock()
+        ui.wifi_choice=app.WIFI_COMPANION
+        app.Flasher.start(ui,"scan")
+        ui.launch.assert_called_once_with("wifi-discover",app.TCP,"","")
+
     def test_explicit_upload_preserves_local_selection(self):
         ui=self.gui(URL)
         ui.wifi_choice=app.WIFI_REPEATER

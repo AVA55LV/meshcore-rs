@@ -330,12 +330,12 @@ $state = @{
     Drive = $null; PendingRoot = ''; BleDevices = @{}; DeviceKey = ''; Device = $null
     BleModeChanging = $false; UpdatingBleRows = $false; ActiveBleKey = ''; ScanSelection = ''; ScanStoppedForSelection = $false; Verification = ''
     AutoCheckKey = ''; QueuedDeviceKey = ''; PendingUpdate = $null
-    WifiModeChosen = $false; WifiCheckKey = ''; WifiCheckResult = ''; WifiCatalogSource = ''; WifiCatalogBoard = 0
+    WifiModeChosen = $false; WifiCheckKey = ''; WifiCheckResult = ''; WifiCatalogSource = ''; WifiCatalogBoard = 0; WifiDiscoverKey = ''; WifiProbeUrl = ''
     JournalOpen = $false; JournalHeight = 320; JournalDrag = $null
     ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; DfuResetOutcome = ''; DfuResetError = ''; LibrarySource = 'cm4ker/meshcore-rs'
 }
 $transferModes = @('Download','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
-$structuredModes = @('Info','Catalog','WifiWebCatalog','Download','Uf2Info','BleScan','Library','LibraryIndex','LibrarySync','LibraryCheck')
+$structuredModes = @('Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','LibrarySync','LibraryCheck')
 $operationTitles = @{
     Download = 'Загрузка прошивки из GitHub'
     Library = 'Чтение сохранённых прошивок'
@@ -346,6 +346,7 @@ $operationTitles = @{
     WifiWeb = 'Обновление репитера по Wi-Fi'
     WifiWebCheck = 'Проверка веб-страницы репитера'
     WifiWebCatalog = 'Прошивки репитера из GitHub'
+    WifiDiscover = 'Поиск компаньонов в локальной сети'
     USBFlash = 'Запись прошивки через USB'
     NewNode = 'Запись прошивки со сбросом'
     DfuWrite = 'Запись прошивки через загрузчик nRF52'
@@ -419,6 +420,27 @@ function Get-WifiWebBoard {
 function Test-WifiCatalogAsset($asset,[string]$source,[int]$board) {
     return $asset -and $source -cin @('cm4ker/meshcore-rs','cm4ker/omcasm') -and
         $board -in @(1,2,3,6,8) -and $asset.source -ceq $source -and $asset.board -eq $board -and $asset.role -eq 1 -and $asset.format -ceq '.mcfw'
+}
+
+function Get-WifiDiscoveryRows($data) {
+    $seen = @{}
+    foreach ($row in @($data.devices | Select-Object -First 80)) {
+        $hostName = [string]$row.host
+        $portText = [string]$row.port
+        if ($hostName -cnotmatch '\A(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}\z' -or
+            $portText -cnotmatch '\A[1-9][0-9]{0,4}\z' -or [int]$portText -gt 65535) { continue }
+        $parts = @($hostName.Split('.') | ForEach-Object { [int]$_ })
+        if ($parts | Where-Object { $_ -gt 255 }) { continue }
+        if ($parts[0] -ne 10 -and !($parts[0] -eq 172 -and $parts[1] -ge 16 -and $parts[1] -le 31) -and
+            !($parts[0] -eq 192 -and $parts[1] -eq 168) -and !($parts[0] -eq 169 -and $parts[1] -eq 254)) { continue }
+        $endpoint = "${hostName}:$portText"
+        if ($seen.ContainsKey($endpoint)) { continue }
+        $seen[$endpoint] = $true
+        $name = ([string]$row.name -replace '[\p{C}]',' ').Trim()
+        if ($name.Length -gt 96) { $name = $name.Substring(0,96) }
+        if (!$name) { $name = 'MeshCore' }
+        @{ Endpoint=$endpoint; Label="$name · $endpoint" }
+    }
 }
 
 function Get-Target {
@@ -567,17 +589,17 @@ function Set-Controls {
         $model.SelectedIndex = [array]::IndexOf(@($boards.Values),$known.board)
         $model.Enabled = $false
     }
-    $find.Enabled = -not $busy -and $method.SelectedIndex -ne 2
-    $find.Visible = $method.SelectedIndex -ne 2
-    $help.Left = if ($method.SelectedIndex -eq 2) { $find.Left } else { $find.Right + $find.Left / 2 }
-    $find.Text = if ($ble -or $dfu) { 'Найти Bluetooth-устройства' } else { 'Найти устройства' }
+    $find.Enabled = -not $busy -and -not $web
+    $find.Visible = -not $web
+    $help.Left = if ($web) { $find.Left } else { $find.Right + $find.Left / 2 }
+    $find.Text = if ($wifi) { 'Найти компаньона' } elseif ($ble -or $dfu) { 'Найти Bluetooth-устройства' } else { 'Найти устройства' }
     $showUsbTools = $usb -and -not $drive
     $usbFlash.Visible = $showUsbTools
     $usbFlash.Enabled = -not $busy -and (Get-FirmwareExtension) -ne '.mcfd'
     $info.Visible = -not $dfu
-    $info.Text = if ($web) { 'Проверить веб-страницу' } else { 'Проверить устройство' }
-    $tips.SetToolTip($info, $(if ($web) { 'Проверяет только доступность страницы, без файла и кода.' } else { 'Читает модель устройства и установленную сборку.' }))
-    if ($web) { $info.Enabled = -not $busy -and [bool]$pageUrl }
+    $info.Text = if ($web) { 'Найти страницу' } else { 'Проверить устройство' }
+    $tips.SetToolTip($info, $(if ($web) { 'Проверяет URL, а если он пуст, ищет страницу по 192.168.4.1. Без файла и кода.' } else { 'Читает модель устройства и установленную сборку.' }))
+    if ($web) { $info.Enabled = -not $busy -and ([bool]$pageUrl -or !$address.Text.Trim()) }
     $exportDfu.Visible = $dfu -or $drive
     $exportDfu.Enabled = -not $busy -and (Get-FirmwareExtension) -eq '.uf2'
     $resetDfu.Visible = $dfu
@@ -609,7 +631,7 @@ function Set-Controls {
     if ($web) {
         $webState = if ($state.WifiCheckKey -eq (Get-ContextKey)) { $state.WifiCheckResult } else { '' }
         $deviceDetails.Text = if (!$pageUrl) {
-            'Вставьте локальную ссылку http://…/update из команды fw wifi, без кода.'
+            'Вставьте ссылку /update без кода или найдите страницу в локальной сети.'
         } elseif ($webState -eq 'available') {
             'Веб-страница доступна. Модель и версия не проверены.'
         } elseif ($webState -eq 'unavailable') {
@@ -674,9 +696,9 @@ $help.Add_Click({
         1 { 'Включите Bluetooth и откройте окно обновления на плате. Для репитера MeshCore-RS его можно открыть командой fw ble в консоли.', '', 'Нажмите «Найти Bluetooth-устройства» и выберите MeshCore для обычного обновления или загрузчик nRF52 для UF2. Проверка MeshCore начнётся при выборе. Если устройство показывает PIN, введите его.' }
         2 {
             if (Test-WifiWeb) {
-                'Выберите «Репитер (веб)». Вставьте локальную ссылку /update из fw wifi без кода. «Проверить веб-страницу» проверяет доступность, но не распознаёт модель и версию.', '', 'Выберите точную модель ESP-репитера и полный подписанный .mcfw через «Из GitHub», «Офлайн» или «Выбрать файл». Введите свежий код на этой странице, затем нажмите «Прошить репитер по Wi-Fi» и подтвердите запись.'
+                'Выберите «Репитер (веб)». Вставьте локальную ссылку /update из fw wifi без кода. «Найти страницу» проверяет доступность указанного адреса, а если его нет, пробует 192.168.4.1. Модель и версия не распознаются.', '', 'Выберите точную модель ESP-репитера и полный подписанный .mcfw через «Из GitHub», «Офлайн» или «Выбрать файл». Введите свежий код на этой странице, затем нажмите «Прошить репитер по Wi-Fi» и подтвердите запись.'
             } else {
-                'Выберите «Компаньон (TCP)». Подключите компьютер и плату к одной сети. Введите адрес устройства и нажмите «Проверить устройство». Если порт отличается от 5000, добавьте его через двоеточие.', '', 'Для TCP нужен подписанный .mcfw или .mcfd; плата должна доверять ключу выпуска.'
+                'Выберите «Компаньон (TCP)». Подключите компьютер и плату к одной сети. Нажмите «Найти компаньона» или введите адрес вручную, затем нажмите «Проверить устройство». Если порт отличается от 5000, добавьте его через двоеточие.', '', 'Для TCP нужен подписанный .mcfw или .mcfd; плата должна доверять ключу выпуска.'
             }
         }
         3 { 'Переведите плату в BLE OTA, нажмите «Найти Bluetooth-устройства» и выберите загрузчик nRF52. Если модель не распозналась, укажите её вручную.', '', 'Нажмите «Из GitHub» и выберите роль или откройте локальный .uf2. Нажмите «Установить UF2 по Bluetooth» и подтвердите запись. Кнопка «Сохранить DFU ZIP» сохраняет пакет для отдельного прошивальщика и не записывает плату.', '', '«Перезагрузить плату…» отправляет команду выбранному загрузчику без записи и без файла.' }
@@ -1682,8 +1704,35 @@ function Clear-DfuResetSelection {
     } finally { $state.UpdatingBleRows = $false }
 }
 
+function Select-WifiCompanion($rows) {
+    $dialog = New-LibraryDialog 'Компаньоны в локальной сети' 560 328
+    try {
+        $null = Add-Control Label 'Выберите адрес. Поиск не проверяет прошивку или модель.' 18 51 524 26 $dialog
+        $list = Add-Control ListBox '' 18 80 524 178 $dialog
+        foreach ($row in $rows) { $null = $list.Items.Add($row.Label) }
+        $use = Add-Control Button 'Подставить адрес' 374 274 168 34 $dialog 'Primary'
+        $use.DialogResult = 'OK'
+        $use.Enabled = $false
+        $close = Add-Control Button 'Закрыть' 244 274 119 34 $dialog 'Quiet'
+        $close.DialogResult = 'Cancel'
+        $dialog.CancelButton = $close
+        $list.Add_SelectedIndexChanged({ $use.Enabled = $list.SelectedIndex -ge 0 })
+        $list.Add_DoubleClick({ if ($use.Enabled) { $use.PerformClick() } })
+        if ($dialog.ShowDialog($form) -eq 'OK' -and $list.SelectedIndex -ge 0) {
+            return $rows[$list.SelectedIndex].Endpoint
+        }
+    } finally { $dialog.Dispose() }
+}
+
 function Start-Ota([string]$mode) {
     if ($state.Process) { return }
+    if ($mode -eq 'WifiDiscover') {
+        if ($method.SelectedIndex -eq 2 -and !(Test-WifiWeb)) {
+            $state.WifiDiscoverKey = Get-ContextKey
+            Start-Engine 'WifiDiscover' 'ota_app.py' @('--discover-wifi')
+        }
+        return
+    }
     if (Test-WifiWeb) {
         if ($mode -eq 'Catalog') {
             $board = Get-WifiWebBoard
@@ -1697,14 +1746,17 @@ function Start-Ota([string]$mode) {
             }
             return
         }
-        if ($mode -in @('Info','WifiWebCheck','Update')) {
+        if ($mode -in @('Info','WifiWebCheck','WifiWebFind','Update')) {
             $uri = Get-WifiOtaPage $address.Text
+            $probeDefault = $mode -eq 'WifiWebFind' -and !$address.Text.Trim()
+            if ($probeDefault) { $uri = 'http://192.168.4.1/update' }
             if (!$uri) {
                 Show-Notice 'Вставьте локальный адрес http://…/update из команды fw wifi, без кода.'
                 return
             }
             if ($mode -ne 'Update') {
                 $state.WifiCheckKey = Get-ContextKey
+                $state.WifiProbeUrl = if ($probeDefault) { $uri } else { '' }
                 $state.WifiCheckResult = ''
                 Start-Engine 'WifiWebCheck' 'wifi_ota_page.py' @('--check',$uri)
                 return
@@ -1737,7 +1789,7 @@ function Start-Ota([string]$mode) {
         }
         return
     }
-    if ($mode -eq 'WifiWebCheck') { return }
+    if ($mode -in @('WifiWebCheck','WifiWebFind')) { return }
     if ($method.SelectedIndex -eq 2 -and $address.Text -match '[/\\?#@]') {
         Show-Notice 'Для ссылки /update выберите «Репитер (веб)». Для TCP нужен IP-адрес.'
         return
@@ -1905,16 +1957,41 @@ function Start-Ota([string]$mode) {
 
 function Finish-Engine([int]$exitCode) {
     if ($state.Mode -eq 'WifiWebCheck') {
-        if ($state.WifiCheckKey -eq (Get-ContextKey)) {
-            $state.WifiCheckResult = if ($exitCode -eq 0) { 'available' } else { 'unavailable' }
+        $probe = $state.WifiProbeUrl
+        $state.WifiProbeUrl = ''
+        if (!(Test-WifiWeb) -or $state.WifiCheckKey -ne (Get-ContextKey)) { return }
+        if ($exitCode -eq 0 -and $probe -ceq 'http://192.168.4.1/update' -and !$address.Text.Trim()) {
+            $address.Text = $probe
+            $state.WifiCheckKey = Get-ContextKey
         }
+        $state.WifiCheckResult = if ($exitCode -eq 0) { 'available' } else { 'unavailable' }
         $status.Text = if ($exitCode -eq 0) {
             'Веб-страница доступна. Модель и версия не проверены.'
         } else {
-            'Веб-страница недоступна. Подробности в журнале.'
+            'Веб-страница недоступна. Введите локальный адрес вручную или см. журнал.'
         }
         $tips.SetToolTip($status,$status.Text)
         Set-Controls
+        return
+    }
+    if ($state.Mode -eq 'WifiDiscover') {
+        if ($method.SelectedIndex -ne 2 -or (Test-WifiWeb) -or $state.WifiDiscoverKey -ne (Get-ContextKey)) { return }
+        $rows = if ($exitCode -eq 0) { @(Get-WifiDiscoveryRows (ConvertFrom-Json $state.Text)) } else { @() }
+        if (!$rows) {
+            $status.Text = 'Компаньоны не найдены. Введите IP-адрес и порт вручную.'
+            return
+        }
+        $status.Text = 'Выберите найденный адрес или введите его вручную.'
+        Set-Controls
+        $endpoint = Select-WifiCompanion @($rows)
+        if ($endpoint -and !$state.Process -and $method.SelectedIndex -eq 2 -and !(Test-WifiWeb) -and
+            $state.WifiDiscoverKey -eq (Get-ContextKey) -and $endpoint -cin @($rows | ForEach-Object { $_.Endpoint })) {
+            $state.Device = $null
+            $state.AutoCheckKey = ''
+            $address.Text = $endpoint
+            $status.Text = 'Адрес подставлен. Нажмите «Проверить устройство».'
+            Set-Controls
+        }
         return
     }
     if ($state.Mode -eq 'DfuReset' -and $state.DfuResetOutcome -eq 'unconfirmed') {
@@ -2187,8 +2264,8 @@ function Show-UsbRecovery {
 }
 
 $usbFlash.Add_Click({ Show-UsbRecovery })
-$find.Add_Click({ Start-Ota 'List' })
-$info.Add_Click({ if (Test-WifiWeb) { Start-Ota 'WifiWebCheck' } else { Start-Ota 'Info' } })
+$find.Add_Click({ if ($method.SelectedIndex -eq 2) { Start-Ota 'WifiDiscover' } else { Start-Ota 'List' } })
+$info.Add_Click({ if (Test-WifiWeb) { Start-Ota 'WifiWebFind' } else { Start-Ota 'Info' } })
 $update.Add_Click({ Start-Ota 'Update' })
 $catalog.Add_Click({ Start-Ota 'Catalog' })
 $exportDfu.Add_Click({ Start-Ota 'Export' })
@@ -2355,14 +2432,14 @@ try {
             Set-Firmware ''
             $wifiProfile.SelectedIndex = 1
             Set-WifiProfile
-            if ($info.Enabled -or $update.Enabled -or $targetLabel.Text -notlike '*ссылка*' -or
+            if (!$info.Enabled -or $info.Text -ne 'Найти страницу' -or $update.Enabled -or $targetLabel.Text -notlike '*ссылка*' -or
                 $wifiProfile.Right -gt $webCodeLabel.Left -or $webCodeLabel.Right -gt $webCode.Left -or
                 $webCode.Right -gt $connection.ClientSize.Width -or !$webCode.UseSystemPasswordChar -or
                 $webBoard.Bottom -gt $deviceDetails.Top -or (Get-WifiWebBoard)) {
                 throw 'Wi-Fi web mode must start with an empty endpoint and a masked code field, without overlapping controls.'
             }
             $address.Text = 'http://192.168.1.50/update'
-            if (!$info.Enabled -or $info.Text -ne 'Проверить веб-страницу' -or $update.Enabled -or
+            if (!$info.Enabled -or $info.Text -ne 'Найти страницу' -or $update.Enabled -or
                 @(Get-Formats).Count -ne 1 -or (Get-Formats) -ne '.mcfw' -or $catalog.Enabled) { throw 'Web check must work alone; catalog must require explicit board selection.' }
             $webBoard.SelectedIndex = 2
             Set-Controls
@@ -2381,7 +2458,7 @@ try {
             $wifiProfile.SelectedIndex = 0
             Set-WifiProfile
             $address.Text = '192.168.1.50'
-            if ($info.Text -ne 'Проверить устройство' -or $webCode.Text -or (Get-Target) -ne '192.168.1.50:5000' -or '.mcfd' -notin @(Get-Formats)) {
+            if ($info.Text -ne 'Проверить устройство' -or $find.Text -ne 'Найти компаньона' -or $webCode.Text -or (Get-Target) -ne '192.168.1.50:5000' -or '.mcfd' -notin @(Get-Formats)) {
                 throw 'Wi-Fi companion is not a TCP device check.'
             }
             $method.SelectedIndex = $previousMode
