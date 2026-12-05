@@ -78,6 +78,8 @@ public class MainActivity extends Activity {
     private WifiOtaPage.Mode wifiRoute=WifiOtaPage.Mode.AUTO;
     private String companionAddress="",repeaterAddress="";
     private String checkedWebEndpoint;
+    private CompanionDiscovery wifiDiscovery;
+    private AlertDialog wifiDiscoveryProgress;
     private View wifiRepeaterCodeForm;
     private EditText wifiRepeaterCode;
     private Spinner wifiRepeaterModel;
@@ -327,7 +329,10 @@ public class MainActivity extends Activity {
         scan=view("scan");
         scan.setOnClickListener(v->{
             if(mode()>=2)scanBle();
-            else{
+            else if(mode()==1){
+                if(isWifiWeb())checkWifiOtaPage(true);
+                else findWifiCompanion();
+            }else{
                 refresh();
                 if(saveLogs.isChecked())startReport("Поиск USB-устройств…");
                 if(usbDiskPresent&&usesUf2Drive())line("Обнаружен USB-диск. Нажмите «Проверить устройство», чтобы прочитать данные загрузчика.");
@@ -402,9 +407,11 @@ public class MainActivity extends Activity {
         dfuModel.setVisibility(m==3?View.VISIBLE:View.GONE);
         wifiRouteGroup.setVisibility(m==1?View.VISIBLE:View.GONE);
         wifiAddressLabel.setVisibility(m==1?View.VISIBLE:View.GONE);
-        host.setVisibility(m==1?View.VISIBLE:View.GONE);devices.setVisibility(m==1?View.GONE:View.VISIBLE);scan.setVisibility(m==1?View.GONE:View.VISIBLE);
+        host.setVisibility(m==1?View.VISIBLE:View.GONE);devices.setVisibility(m==1?View.GONE:View.VISIBLE);
+        scan.setVisibility(View.VISIBLE);
         info.setVisibility(m==3?View.GONE:View.VISIBLE);
-        scan.setText(m>=2?"Найти Bluetooth-устройства":"Найти USB-устройства");
+        scan.setText(m==1?(isWifiWeb()?"Найти страницу":"Найти компаньона"):
+            m>=2?"Найти Bluetooth-устройства":"Найти USB-устройства");
     }
 
     void refresh(){
@@ -431,7 +438,10 @@ public class MainActivity extends Activity {
     void controls(){
         int m=mode();
         boolean web=isWifiWeb();
-        if(m==1)renderWifiRoute(web);
+        if(m==1){
+            renderWifiRoute(web);
+            scan.setText(web?"Найти страницу":"Найти компаньона");
+        }
         wifiRepeaterCodeForm.setVisibility(web?View.VISIBLE:View.GONE);
         wifiRepeaterCode.setEnabled(!busy);
         wifiRepeaterModel.setEnabled(!busy);
@@ -1035,7 +1045,7 @@ public class MainActivity extends Activity {
         wifiAddressLabel.setText(web?"Ссылка из команды fw wifi":"Адрес платы и порт TCP");
         host.setHint(web?"http://192.168.1.50/update":"192.168.1.50:5000");
         guide.setText(web?"Проверка покажет только доступность страницы, без модели и версии платы.":
-            "Для подключения к сервису MeshCore укажите адрес платы. Порт по умолчанию: 5000.");
+            "Найдите объявление компаньона в локальной сети или укажите его адрес вручную. Порт по умолчанию: 5000.");
     }
 
     private void selectWifiRoute(WifiOtaPage.Mode next){
@@ -1064,8 +1074,71 @@ public class MainActivity extends Activity {
         controls();
     }
 
-    private void checkWifiOtaPage(){
-        final String address=WifiOtaPage.validated(host.getText().toString());
+    private void findWifiCompanion(){
+        if(busy||mode()!=1||isWifiWeb())return;
+        final String prior=host.getText().toString();
+        final WifiOtaPage.Mode priorRoute=wifiRoute;
+        handler.removeCallbacks(autoCheck);
+        busy=true;
+        controls();
+        wifiDiscoveryProgress=new AlertDialog.Builder(this).setTitle("Поиск компаньона")
+            .setMessage("Ищем объявления MeshCore в локальной сети. Подключение к платам не выполняется.")
+            .setNegativeButton("Отмена",(dialog,button)->cancelWifiDiscovery()).create();
+        wifiDiscoveryProgress.setOnCancelListener(dialog->cancelWifiDiscovery());
+        wifiDiscoveryProgress.show();
+        wifiDiscovery=new CompanionDiscovery(this,handler,(nodes,issue)->{
+            wifiDiscovery=null;
+            dismissWifiDiscoveryProgress();
+            if(isDestroyed()||isFinishing())return;
+            idle();
+            if(mode()!=1||isWifiWeb()||wifiRoute!=priorRoute||!prior.equals(host.getText().toString()))return;
+            if(nodes.isEmpty()){
+                noticeFirmware(issue.isEmpty()?"Объявления MeshCore не найдены. Проверьте Wi-Fi или введите адрес вручную.":issue);
+                return;
+            }
+            String[] labels=new String[nodes.size()];
+            for(int i=0;i<nodes.size();i++)labels[i]=nodes.get(i).label();
+            new AlertDialog.Builder(this).setTitle("Объявления MeshCore")
+                .setItems(labels,(dialog,index)->{
+                    if(busy||mode()!=1||isWifiWeb()||wifiRoute!=priorRoute||
+                        !prior.equals(host.getText().toString()))return;
+                    handler.removeCallbacks(autoCheck);
+                    checkedDevice=null;
+                    checkedEndpoint=null;
+                    autoCheckedEndpoint=null;
+                    pendingWirelessUpdate=null;
+                    pendingVerification=null;
+                    host.setText(nodes.get(index).endpoint);
+                    line("Адрес выбран. Для подтверждения устройства нажмите «Проверить устройство».");
+                }).setNegativeButton("Закрыть",null).show();
+        });
+        wifiDiscovery.start();
+    }
+
+    private void dismissWifiDiscoveryProgress(){
+        if(wifiDiscoveryProgress!=null){
+            wifiDiscoveryProgress.dismiss();
+            wifiDiscoveryProgress=null;
+        }
+    }
+
+    private void cancelWifiDiscovery(){
+        if(wifiDiscovery!=null){
+            wifiDiscovery.cancel();
+            wifiDiscovery=null;
+            dismissWifiDiscoveryProgress();
+            if(!isDestroyed()&&!isFinishing())idle();
+        }
+    }
+
+    private void checkWifiOtaPage(){checkWifiOtaPage(false);}
+
+    private void checkWifiOtaPage(boolean find){
+        if(busy||!isWifiWeb())return;
+        final String before=host.getText().toString();
+        final WifiOtaPage.Mode beforeMode=wifiRoute;
+        final boolean ap=find&&before.trim().isEmpty();
+        final String address=WifiOtaPage.probeAddress(before,find);
         if(address==null){
             host.setError("Вставьте локальный адрес http://…/update из команды fw wifi, без кода.");
             return;
@@ -1073,18 +1146,27 @@ public class MainActivity extends Activity {
         checkedWebEndpoint=null;
         busy=true;
         controls();
-        startReport("Проверка веб-страницы репитера…");
+        startReport(ap?"Проверка страницы стандартной точки доступа 192.168.4.1…":"Проверка веб-страницы репитера…");
         new Thread(()->{
             String report;
             boolean found;
             try{report=WifiOtaUpload.checkPage(address);found=true;}
-            catch(IOException e){report=e.getMessage();found=false;}
+            catch(IOException e){
+                report=ap?"Страница 192.168.4.1 не найдена. Подключитесь к точке доступа репитера или введите адрес из fw wifi.":e.getMessage();
+                found=false;
+            }
             final String result=report;
             final boolean ok=found;
             runOnUiThread(()->{
-                if(isDestroyed())return;
-                if(ok&&isWifiWeb()&&address.equals(WifiOtaPage.validated(host.getText().toString())))
+                if(isDestroyed()||isFinishing())return;
+                if(!isWifiWeb()||wifiRoute!=beforeMode||!before.equals(host.getText().toString())){
+                    idle();
+                    return;
+                }
+                if(ok){
+                    if(ap)host.setText(address);
                     checkedWebEndpoint=endpoint();
+                }
                 line(result);
                 idle();
                 new AlertDialog.Builder(this).setTitle(ok?"Веб-страница доступна":"Веб-страница не подтверждена")
@@ -2210,7 +2292,13 @@ public class MainActivity extends Activity {
         else if(busy)Toast.makeText(this,"Дождитесь завершения операции.",Toast.LENGTH_SHORT).show();
         else super.onBackPressed();
     }
+    @Override protected void onStop(){
+        cancelWifiDiscovery();
+        super.onStop();
+    }
+
     @Override protected void onDestroy(){
+        cancelWifiDiscovery();
         stopScan();
         handler.removeCallbacksAndMessages(null);
         unregisterReceiver(permissionReceiver);unregisterReceiver(devicesReceiver);

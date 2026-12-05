@@ -26,6 +26,11 @@ public class WifiOtaPageTest {
             if(!WifiOtaPage.supportsBoard(board))throw new AssertionError("Missing supported ESP");
         for(int board:new int[]{0,4,5,7,9,10})
             if(WifiOtaPage.supportsBoard(board))throw new AssertionError("Guessed/unrelated model");
+        if(!WifiOtaPage.DEFAULT_AP_PAGE.equals(WifiOtaPage.probeAddress("  ",true))||
+            WifiOtaPage.probeAddress("  ",false)!=null||
+            WifiOtaPage.probeAddress("http://8.8.8.8/update",true)!=null||
+            !url.equals(WifiOtaPage.probeAddress("http://10.0.2.2/",true)))
+            throw new AssertionError("Only explicit find action may use the AP default");
         System.out.println("Wi-Fi web URL checks passed");
     }
 }
