@@ -206,6 +206,45 @@ class TkParityTest(unittest.TestCase):
         self.assertEqual(len(tree.get_children()), 2)
         self.assertTrue(tree.winfo_manager())
 
+    def test_recovery_window_groups_exactly_three_actions_per_scope(self):
+        save = ("Сохранить ключ", "Сохранить настройки", "Сохранить полную копию")
+        restore = ("Восстановить ключ", "Восстановить настройки", "Восстановить полную копию")
+        scopes = ("key-only", "settings-only", "full")
+
+        def descendants(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        def open_window():
+            self.ui.open_recovery()
+            return self.root.grab_current()
+
+        def label(parent, title):
+            return next(widget for widget in descendants(parent)
+                        if isinstance(widget, app.ttk.Label) and widget.cget("text") == title)
+
+        def buttons(parent):
+            return {widget.cget("text"): widget for widget in descendants(parent)
+                    if isinstance(widget, app.ttk.Button)}
+
+        window = open_window()
+        for heading, names in (("Сохранение", save), ("Восстановление", restore)):
+            self.assertEqual(tuple(buttons(label(window, heading).master)), names)
+        extras = ("Восстановить прошивку без полной очистки", "Выбрать модель вручную…")
+        self.assertEqual(label(window, "Обслуживание прошивки").cget("text"), "Обслуживание прошивки")
+        self.assertEqual(set(buttons(window)), set(save + restore + extras + ("Закрыть",)))
+        window.destroy()
+
+        with patch.object(self.ui, "open_esp_backup") as backup:
+            for restoring, names in ((False, save), (True, restore)):
+                for name, scope in zip(names, scopes):
+                    window = open_window()
+                    buttons(window)[name].invoke()
+                    backup.assert_called_once_with(restoring, scope=scope)
+                    self.assertFalse(window.winfo_exists())
+                    backup.reset_mock()
+
     def test_selective_backup_hands_role_and_scope_to_backend(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

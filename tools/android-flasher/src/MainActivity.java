@@ -34,8 +34,8 @@ public class MainActivity extends Activity {
         final UsbDevice target; final String board; final boolean restore;
         Uri uri;
         boolean useDefaultDownloads;
-        EspBackup.RestoreScope scope;
-        String selectiveScope,role;
+        final String selectiveScope;
+        String role;
         File staged;
         EspBackupJob(UsbDevice target,String board,boolean restore,String selectiveScope,String role){
             this.target=target;this.board=board;this.restore=restore;
@@ -231,6 +231,10 @@ public class MainActivity extends Activity {
             if(changed!=null&&UsbManager.ACTION_USB_DEVICE_DETACHED.equals(event.getAction())
                 &&Objects.equals(checkedEndpoint,"usb:"+changed.getDeviceName())){
                 checkedDevice=null;
+            }
+            if(changed!=null&&UsbManager.ACTION_USB_DEVICE_DETACHED.equals(event.getAction())&&
+                pendingEspBackup!=null&&changed.getDeviceName().equals(pendingEspBackup.target.getDeviceName())){
+                discardEspBackup();
             }
             if (changed != null && UsbManager.ACTION_USB_DEVICE_DETACHED.equals(event.getAction())
                 && Objects.equals(autoCheckedEndpoint, "usb:" + changed.getDeviceName())) autoCheckedEndpoint = null;
@@ -881,17 +885,57 @@ public class MainActivity extends Activity {
     boolean isUf2(){return FirmwareFormat.fromName(displayName)==FirmwareFormat.UF2;}
     void openUsbRecovery(){
         if(busy||mode()!=0||usesUf2Drive())return;
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);
+        LinearLayout groups=new LinearLayout(this);
+        groups.setOrientation(LinearLayout.VERTICAL);
+        groups.setPadding(dp(20),dp(6),dp(20),dp(8));
+        scroll.addView(groups);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Резервная копия / восстановление")
+            .setView(scroll).setNeutralButton("Инструменты прошивки",(d,w)->openUsbFirmwareRecovery())
+            .setNegativeButton("Отмена",null).create();
+        String[] scopes={EspSelectiveBackup.KEY,EspSelectiveBackup.SETTINGS,null};
+        for(boolean restore:new boolean[]{false,true}){
+            TextView heading=new TextView(this);
+            heading.setText(restore?"Восстановление":"Сохранение");
+            heading.setTextSize(15);
+            heading.setTypeface(null,android.graphics.Typeface.BOLD);
+            heading.setPadding(dp(10),dp(8),dp(10),dp(4));
+            if(Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
+            groups.addView(heading);
+            String[] labels=restore?
+                new String[]{"Восстановить ключ","Восстановить настройки","Восстановить полную копию"}:
+                new String[]{"Сохранить ключ","Сохранить настройки","Сохранить полную копию"};
+            for(int i=0;i<scopes.length;i++){
+                String scope=scopes[i];
+                Button action=new Button(this);
+                action.setText(labels[i]);action.setTextSize(15);action.setAllCaps(false);
+                action.setMinimumHeight(0);action.setMinHeight(dp(44));
+                action.setGravity(android.view.Gravity.CENTER);
+                action.setPadding(dp(6),dp(4),dp(6),dp(4));
+                int outline=getResources().getIdentifier("outline_action","drawable",getPackageName());
+                int ink=getResources().getIdentifier("action_text","color",getPackageName());
+                action.setBackgroundResource(outline);
+                action.setTextColor(getColorStateList(ink));
+                android.util.TypedValue ripple=new android.util.TypedValue();
+                if(getTheme().resolveAttribute(android.R.attr.selectableItemBackground,ripple,true))
+                    action.setForeground(getDrawable(ripple.resourceId));
+                action.setOnClickListener(v->{dialog.dismiss();openEspBackup(restore,scope);});
+                LinearLayout.LayoutParams row=new LinearLayout.LayoutParams(-1,-2);
+                row.bottomMargin=dp(4);
+                groups.addView(action,row);
+            }
+        }
+        dialog.show();
+        NotoText.apply(dialog.getWindow().getDecorView());
+    }
+
+    private void openUsbFirmwareRecovery(){
+        if(busy||mode()!=0||usesUf2Drive())return;
         UsbDevice target=selectedUsbDevice();
         final Uri selected=file;
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Резервная копия / восстановление")
-            .setItems(new String[]{"Сохранить полную копию ESP…","Сохранить только ключ ноды…",
-                    "Сохранить только настройки…","Восстановить ESP из копии…",
-                    "Восстановить прошивку без полной очистки…","Выбрать модель вручную…"},(d,which)->{
-                if(which==0){openEspBackup(false,null);return;}
-                if(which==1){openEspBackup(false,EspSelectiveBackup.KEY);return;}
-                if(which==2){openEspBackup(false,EspSelectiveBackup.SETTINGS);return;}
-                if(which==3){openEspBackup(true,null);return;}
-                if(which==5){openManualUsb();return;}
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Инструменты прошивки")
+            .setItems(new String[]{"Восстановить прошивку без полной очистки…","Выбрать модель вручную…"},(d,which)->{
+                if(which==1){openManualUsb();return;}
                 FirmwareFormat format=FirmwareFormat.fromName(displayName);
                 if(target==null||isUsbDisk(target)||selected==null||
                         (format!=FirmwareFormat.MCFW&&format!=FirmwareFormat.BIN)){
@@ -927,10 +971,11 @@ public class MainActivity extends Activity {
         text.setSingleLine(true);
         text.setHint("Модель и ревизия по маркировке");
         text.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(100)});
-        String title=restore?"Восстановление ESP из копии":
+        String title=restore?(EspSelectiveBackup.KEY.equals(scope)?"Восстановление ключа ноды":
+            EspSelectiveBackup.SETTINGS.equals(scope)?"Восстановление настроек":"Полное восстановление ESP"):
             EspSelectiveBackup.KEY.equals(scope)?"Копия ключа ноды":
             EspSelectiveBackup.SETTINGS.equals(scope)?"Копия настроек":"Полная копия ESP";
-        String message=restore?"Сверьте модель и ревизию платы назначения. Выборочная копия восстанавливает только записанные в ней данные. Ключ копии не должен одновременно использоваться двумя нодами.":
+        String message=restore?"Сверьте модель и ревизию платы назначения. Выберите файл .mcobak для выбранного действия. Несовпадающий тип копии не принимается.":
             EspSelectiveBackup.KEY.equals(scope)?"Будет сохранён только ключ ноды, без настроек. Файл не зашифрован. Храните его в закрытом месте.":
             EspSelectiveBackup.SETTINGS.equals(scope)?"Будут сохранены настройки MeshCore RS без ключа ноды и Bluetooth-сопряжений. Файл не зашифрован и может содержать секретные настройки.":
             "Укажите модель и ревизию. Будет только чтение основной флеш-памяти; нода перезапустится в загрузчик. Копия без пароля может содержать секретные данные.";
@@ -941,7 +986,7 @@ public class MainActivity extends Activity {
                     String role=scope==null?null:detectedEspRole(checkedDeviceForSelection());
                     EspBackupJob job=new EspBackupJob(target,EspBackup.label(text.getText().toString()),restore,scope,role);
                     if(busy||!sameEspBackupTarget(job))return;
-                    if(scope!=null&&role==null){
+                    if(!restore&&scope!=null&&role==null){
                         new AlertDialog.Builder(this).setTitle("Роль MeshCore RS на плате").setItems(
                             new String[]{"Репитер","Компаньон"},(window,index)->{
                                 if(busy||!sameEspBackupTarget(job))return;
@@ -1015,11 +1060,9 @@ public class MainActivity extends Activity {
                 try(InputStream in=getContentResolver().openInputStream(job.uri);OutputStream out=new FileOutputStream(staged)){
                     EspBackup.copy(in,out,EspBackup.LIMIT+1048576L);
                 }
-                boolean selective=EspSelectiveBackup.isSelective(staged);
-                org.json.JSONObject manifest=selective?EspSelectiveBackup.checked(staged):null;
-                String scope=selective?manifest.getString("scope"):null;
-                String role=selective?manifest.getString("role"):null;
-                if(selective)Ota.need(EspBackup.label(job.board).equalsIgnoreCase(manifest.getString("board")),
+                org.json.JSONObject manifest=EspSelectiveBackup.restoreManifest(staged,job.selectiveScope);
+                String role=job.selectiveScope==null?null:manifest.getString("role");
+                Ota.need(EspBackup.label(job.board).equalsIgnoreCase(manifest.getString("board")),
                     "Модель или ревизия в копии не совпадает. Запись не начата.");
                 final File local=staged;staged=null;
                 runOnUiThread(()->{
@@ -1029,16 +1072,14 @@ public class MainActivity extends Activity {
                         return;
                     }
                     String detected=detectedEspRole(checkedDeviceForSelection());
-                    if(selective&&detected!=null&&!detected.equals(role)){
+                    if(role!=null&&detected!=null&&!detected.equals(role)){
                         local.delete();discardEspBackup();idle();
                         noticeFirmware("Роль платы и роль выборочной копии различаются. Запись не начата.");
                         return;
                     }
                     synchronized(job){job.staged=local;}
-                    job.selectiveScope=scope;
                     job.role=role;
-                    if(selective)confirmEspRestore(job);
-                    else offerLegacyEspRestore(job);
+                    confirmEspRestore(job);
                 });
             }catch(Exception e){
                 runOnUiThread(()->{
@@ -1049,38 +1090,24 @@ public class MainActivity extends Activity {
         },"ESP backup preflight").start();
     }
 
-    private void offerLegacyEspRestore(EspBackupJob job){
-        AlertDialog choose=new AlertDialog.Builder(this).setTitle("Что восстановить?")
-            .setItems(new String[]{"Настройки и ключи вместе","Полностью"},(d,which)->{
-                if(pendingEspBackup!=job||!sameEspBackupTarget(job)){discardEspBackup();idle();return;}
-                job.scope=which==0?EspBackup.RestoreScope.SETTINGS:EspBackup.RestoreScope.FULL;
-                confirmEspRestore(job);
-            }).setNegativeButton("Отмена",(d,n)->{discardEspBackup();idle();}).create();
-        choose.setOnCancelListener(d->{discardEspBackup();idle();});
-        choose.show();
-        NotoText.apply(choose.getWindow().getDecorView());
-    }
-
     private void confirmEspRestore(EspBackupJob job){
-        boolean full=job.scope==EspBackup.RestoreScope.FULL;
+        boolean full=job.selectiveScope==null;
         boolean key=EspSelectiveBackup.KEY.equals(job.selectiveScope);
-        boolean settings=EspSelectiveBackup.SETTINGS.equals(job.selectiveScope);
         String scope=full?"Вся флеш-память выбранной платы будет заменена: прошивка, настройки и ключи.":
             key?"Будет заменён только ключ ноды. Настройки и прошивка не изменятся.":
-            settings?"Будут восстановлены только настройки MeshCore RS. Ключ ноды, сопряжения и прошивка не изменятся.":
-            "Будут заменены настройки и ключи вместе. Прошивка, загрузчик, разметка и выбор слота не изменятся.";
+            "Будут восстановлены только настройки MeshCore RS. Ключ ноды, сопряжения и прошивка не изменятся.";
         String checks=full?"":" Нужны та же активная сборка MeshCore RS и совпадающая поддерживаемая разметка.";
         String title=full?"Восстановить плату полностью?":key?"Восстановить только ключ ноды?":
-            settings?"Восстановить только настройки?":"Восстановить настройки и ключи?";
+            "Восстановить только настройки?";
         String role=job.role==null?"":" · "+("repeater".equals(job.role)?"репитер":"компаньон");
-        String identityWarning=settings?"":"Отключите исходную ноду от этой сети. ";
+        String identityWarning=!full&&!key?"":"Отключите исходную ноду от этой сети. ";
         AlertDialog confirm=new AlertDialog.Builder(this).setTitle(title)
             .setMessage(scope+checks+"\n\nПлата: "+job.board+role+"\n"+identityWarning+
                 "Не отключайте питание или кабель во время записи.")
             .setNegativeButton("Отмена",(d,n)->{discardEspBackup();idle();})
             .setPositiveButton("Восстановить",(d,n)->{
                 String current=detectedEspRole(checkedDeviceForSelection());
-                if(pendingEspBackup!=job||job.scope==null&&job.selectiveScope==null||!sameEspBackupTarget(job)||
+                if(pendingEspBackup!=job||!sameEspBackupTarget(job)||
                     job.role!=null&&current!=null&&!job.role.equals(current)){
                     discardEspBackup();idle();return;
                 }
@@ -1140,7 +1167,7 @@ public class MainActivity extends Activity {
                 }else{
                     raw=File.createTempFile("esp-restore-",".bin",getCacheDir());
                     manifest=EspBackup.checked(archive,raw);
-                    EspBackup.restore(esp,raw,manifest,job.board,job.scope,reportProgress());
+                    EspBackup.restore(esp,raw,manifest,job.board,EspBackup.RestoreScope.FULL,reportProgress());
                 }
             }else{
                 manifest=job.selectiveScope==null?EspBackup.save(esp,archive,job.board,reportProgress()):
@@ -2304,6 +2331,10 @@ public class MainActivity extends Activity {
         final Uri selected=file;
         final FirmwareFormat format=FirmwareFormat.fromName(displayName);
         final EspBackupJob backupJob=op.equals("esp-backup")?pendingEspBackup:null;
+        if(op.equals("esp-backup")&&(backupJob==null||!sameEspBackupTarget(backupJob)||
+            backupJob.target.getDeviceId()!=target.getDeviceId()||!backupJob.target.getDeviceName().equals(target.getDeviceName()))){
+            discardEspBackup();idle();noticeFirmware("Устройство сменилось. Выберите действие заново.");return;
+        }
         final boolean manual = op.startsWith("flash-manual:");
         final boolean bootloader = op.equals("flash") || op.equals("reset") || manual || backupJob!=null;
         final boolean reset = op.equals("reset");

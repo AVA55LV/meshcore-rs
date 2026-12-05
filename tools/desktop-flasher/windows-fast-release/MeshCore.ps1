@@ -1,4 +1,4 @@
-﻿param([switch]$SmokeTest, [string]$PreviewPath)
+﻿param([switch]$SmokeTest, [string]$PreviewPath, [string]$BackupPreviewPath)
 
 if ($MeshCorePortableSmoke) { $SmokeTest = $true }
 
@@ -3274,28 +3274,8 @@ function Show-EspBackup([switch]$Restore,[switch]$Full,[ValidateSet('','settings
     }
 }
 
-function Show-EspSeparateBackup {
-    if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
-    $dialog = New-LibraryDialog 'Ключ и настройки отдельно' 495 216
-    try {
-        foreach ($row in @(@('Сохранить настройки без ключа…','Abort',54),
-                            @('Сохранить только ключ ноды…','Ignore',92),
-                            @('Перенести только настройки…','Retry',130),
-                            @('Перенести только ключ ноды…','Yes',168))) {
-            $button = Add-Control Button $row[0] 18 $row[2] 459 31 $dialog
-            $button.DialogResult = $row[1]
-        }
-        switch ($dialog.ShowDialog($form)) {
-            'Abort' { Show-EspBackup -Separate 'settings-only' }
-            'Ignore' { Show-EspBackup -Separate 'key-only' }
-            'Retry' { Show-EspBackup -Restore -Separate 'settings-only' }
-            'Yes' { Show-EspBackup -Restore -Separate 'key-only' }
-        }
-    } finally { $dialog.Dispose() }
-}
-
-function Show-UsbRecovery {
-    if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
+function Show-UsbRecovery([switch]$TestLayout, [string]$CapturePath) {
+    if (!$TestLayout -and ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive))) { return }
     $dialog = New-Object Windows.Forms.Form
     try {
         $dialog.Text = 'Резервная копия / восстановление'
@@ -3306,32 +3286,80 @@ function Show-UsbRecovery {
         $dialog.AutoScaleMode = 'Dpi'
         $dialog.BackColor = $palette.Surface
         $dialog.FormBorderStyle = 'FixedDialog'
-        $dialog.ClientSize = [Drawing.Size]::new(500,366)
+        $dialog.ClientSize = [Drawing.Size]::new(500,409)
         $dialog.MinimizeBox = $false
         $dialog.MaximizeBox = $false
-        $backupEsp = Add-Control Button 'Сохранить полную копию ESP…' 16 15 468 40 $dialog 'Primary'
-        $backupEsp.DialogResult = 'Abort'
-        $restoreEsp = Add-Control Button 'Перенести ключ и настройки…' 16 65 468 40 $dialog
-        $restoreEsp.DialogResult = 'Ignore'
-        $fullEsp = Add-Control Button 'Восстановить ESP полностью…' 16 115 468 40 $dialog 'Quiet'
-        $fullEsp.DialogResult = 'No'
-        $restore = Add-Control Button 'Восстановить прошивку без полной очистки' 16 165 468 40 $dialog 'Quiet'
-        $restore.DialogResult = 'Yes'
-        $separate = Add-Control Button 'Ключ и настройки отдельно…' 16 215 468 40 $dialog
-        $separate.DialogResult = 'OK'
-        $manual = Add-Control Button 'Модель не определилась / выбрать вручную…' 16 265 468 40 $dialog 'Quiet'
-        $manual.DialogResult = 'Retry'
-        $close = Add-Control Button 'Отмена' 360 320 124 35 $dialog 'Quiet'
+
+        $saveHeading = Add-Control Label 'Сохранение' 16 12 468 22 $dialog
+        $saveHeading.Font = $buttonFont
+        $key = Add-Control Button 'Сохранить ключ' 16 39 229 38 $dialog 'Primary'
+        $key.Tag = 'key-only'
+        $settings = Add-Control Button 'Сохранить настройки' 255 39 229 38 $dialog 'Primary'
+        $settings.Tag = 'settings-only'
+        $both = Add-Control Button 'Сохранить полную копию' 16 85 468 36 $dialog
+        $both.Tag = 'full-backup'
+        $restoreHeading = Add-Control Label 'Восстановление' 16 132 468 22 $dialog
+        $restoreHeading.Font = $buttonFont
+        $restoreKey = Add-Control Button 'Восстановить ключ' 16 157 229 38 $dialog
+        $restoreKey.Tag = 'restore-key'
+        $restoreSettings = Add-Control Button 'Восстановить настройки' 255 157 229 38 $dialog
+        $restoreSettings.Tag = 'restore-settings'
+        $restoreFull = Add-Control Button 'Восстановить полную копию' 16 203 468 36 $dialog 'Quiet'
+        $restoreFull.Tag = 'restore-full'
+        $serviceHeading = Add-Control Label 'Прошивка и выбор платы' 16 250 468 22 $dialog
+        $serviceHeading.Font = $buttonFont
+        $firmwareRestore = Add-Control Button 'Восстановить прошивку без полной очистки' 16 275 468 36 $dialog 'Quiet'
+        $firmwareRestore.Tag = 'restore-firmware'
+        $manual = Add-Control Button 'Модель не определилась / выбрать вручную…' 16 317 468 36 $dialog 'Quiet'
+        $manual.Tag = 'manual'
+        foreach ($action in @($key,$settings,$both,$restoreKey,$restoreSettings,$restoreFull,$firmwareRestore,$manual)) {
+            $action.Add_Click({
+                param($sender, $eventArgs)
+                $owner = $sender.FindForm()
+                $owner.Tag = $sender.Tag
+                $owner.DialogResult = 'OK'
+            })
+        }
+        $close = Add-Control Button 'Отмена' 360 363 124 35 $dialog 'Quiet'
         $close.DialogResult = 'Cancel'
         $dialog.ActiveControl = $close
         $dialog.CancelButton = $close
-        switch ($dialog.ShowDialog($form)) {
-            'OK' { Show-EspSeparateBackup }
-            'Yes' { Start-Ota 'USBFlash' }
-            'Retry' { Show-ManualUsb }
-            'Abort' { Show-EspBackup }
-            'Ignore' { Show-EspBackup -Restore }
-            'No' { Show-EspBackup -Restore -Full }
+        if ($TestLayout) {
+            if ($key.Text -cne 'Сохранить ключ' -or $settings.Text -cne 'Сохранить настройки' -or
+                $key.Tag -cne 'key-only' -or $settings.Tag -cne 'settings-only' -or
+                $key.Top -ne $settings.Top -or $key.Right -ge $settings.Left -or
+                $settings.Right -gt $dialog.ClientSize.Width -or $saveHeading.Bottom -ge $key.Top -or
+                $both.Bottom -ge $restoreHeading.Top -or $restoreHeading.Bottom -ge $restoreKey.Top -or
+                $restoreKey.Text -cne 'Восстановить ключ' -or $restoreSettings.Text -cne 'Восстановить настройки' -or
+                $restoreFull.Text -cne 'Восстановить полную копию' -or $both.Text -cne 'Сохранить полную копию' -or
+                $restoreKey.Tag -cne 'restore-key' -or $restoreSettings.Tag -cne 'restore-settings' -or
+                $restoreKey.Top -ne $restoreSettings.Top -or $restoreKey.Right -ge $restoreSettings.Left -or
+                $restoreSettings.Right -gt $dialog.ClientSize.Width -or $restoreSettings.Bottom -ge $restoreFull.Top -or
+                $restoreFull.Bottom -ge $serviceHeading.Top -or $serviceHeading.Bottom -ge $firmwareRestore.Top -or
+                $manual.Bottom -ge $close.Top) {
+                throw 'Backup modes must be independent first-level buttons.'
+            }
+            if ($CapturePath) {
+                $dialog.Show()
+                [Windows.Forms.Application]::DoEvents()
+                $image = [Drawing.Bitmap]::new($dialog.Width, $dialog.Height)
+                try {
+                    $dialog.DrawToBitmap($image, [Drawing.Rectangle]::new(0,0,$image.Width,$image.Height))
+                    $image.Save([IO.Path]::GetFullPath($CapturePath), [Drawing.Imaging.ImageFormat]::Png)
+                } finally { $image.Dispose(); $dialog.Hide() }
+            }
+            return
+        }
+        if ($dialog.ShowDialog($form) -ne 'OK') { return }
+        switch ($dialog.Tag) {
+            'key-only' { Show-EspBackup -Separate 'key-only' }
+            'settings-only' { Show-EspBackup -Separate 'settings-only' }
+            'full-backup' { Show-EspBackup }
+            'restore-key' { Show-EspBackup -Restore -Separate 'key-only' }
+            'restore-settings' { Show-EspBackup -Restore -Separate 'settings-only' }
+            'restore-full' { Show-EspBackup -Restore -Full }
+            'restore-firmware' { Start-Ota 'USBFlash' }
+            'manual' { Show-ManualUsb }
         }
     } finally { $dialog.Dispose() }
 }
@@ -3465,6 +3493,10 @@ function Test-OperationProgress {
 }
 
 try {
+    if ($BackupPreviewPath) {
+        Show-UsbRecovery -TestLayout -CapturePath $BackupPreviewPath
+        return
+    }
     if ($SmokeTest -or $PreviewPath) {
         if ($transportButtons.Count -ne 3 -or $form.Icon -eq $null) { throw 'Windows UI failed to initialize' }
         foreach ($action in @($help,$info,$usbConsole,$usbFlash,$catalog,$offline,$clearFile,$journalToggle)) {
@@ -3516,6 +3548,7 @@ try {
         if ($SmokeTest) {
             Show-Library @{source='cm4ker/omcasm'; files=@(); total=0} -TestLayout
             Show-UsbConsole -TestLayout
+            Show-UsbRecovery -TestLayout
             $usbFixture = ConvertFrom-Json '{"source":"cm4ker/meshcore-rs","boards":{"1":"Heltec V4","2":"Seeed"},"versions":[{"prerelease":false,"assets":[{"board":1,"role":1,"name":"rep.mcfw","format":".mcfw"},{"board":1,"role":2,"name":"comp.mcfw","format":".mcfw"},{"board":1,"role":1,"name":"rep.mcfd","format":".mcfd"}]},{"prerelease":true,"assets":[{"board":1,"role":1,"name":"test.mcfw","format":".mcfw"}]}]}'
             Show-UsbCatalog $usbFixture -TestLayout
             $previousMode = $method.SelectedIndex

@@ -903,24 +903,36 @@ class Flasher:
             dialog.destroy()
             action()
 
-        for label, style, action in (
-            ("Сохранить полную копию ESP…", "Primary", lambda: self.open_esp_backup(False, scope="full")),
-            ("Сохранить только настройки…", "Secondary", lambda: self.open_esp_backup(False, scope="settings-only")),
-            ("Сохранить только ключ…", "Secondary", lambda: self.open_esp_backup(False, scope="key-only")),
-            ("Восстановить только настройки…", "Link", lambda: self.open_esp_backup(True, scope="settings-only")),
-            ("Восстановить только ключ…", "Link", lambda: self.open_esp_backup(True, scope="key-only")),
-            ("Перенести ключ и настройки…", "Secondary", lambda: self.open_esp_backup(True)),
-            ("Восстановить ESP полностью…", "Link", lambda: self.open_esp_backup(True, scope="full")),
-            ("Восстановить прошивку без полной очистки", "Link", lambda: self.start("usb")),
-            ("Выбрать модель вручную…", "Link", self.open_manual_usb),
+        categories = ttk.Frame(body, style="Surface.TFrame")
+        categories.pack(fill="x", pady=(0, px(10)))
+        for col, (title, restore, labels) in enumerate((
+            ("Сохранение", False, ("Сохранить ключ", "Сохранить настройки", "Сохранить полную копию")),
+            ("Восстановление", True, ("Восстановить ключ", "Восстановить настройки", "Восстановить полную копию")),
+        )):
+            categories.columnconfigure(col, weight=1, uniform="backup")
+            section = ttk.Frame(categories, style="Surface.TFrame")
+            section.grid(row=0, column=col, sticky="nsew", padx=((0, px(5)) if not col else (px(5), 0)))
+            ttk.Label(section, text=title, style="Surface.TLabel", font=self.appearance.strong).pack(
+                anchor="w", pady=(0, px(4)))
+            for label, scope in zip(labels, ("key-only", "settings-only", "full")):
+                ttk.Button(section, text=label, style="Secondary.TButton",
+                           command=lambda r=restore, s=scope: run(
+                               lambda: self.open_esp_backup(r, scope=s))).pack(fill="x", pady=(0, px(4)))
+
+        ttk.Separator(body).pack(fill="x", pady=(0, px(8)))
+        ttk.Label(body, text="Обслуживание прошивки", style="Surface.TLabel",
+                  font=self.appearance.strong).pack(anchor="w", pady=(0, px(4)))
+        for label, action in (
+            ("Восстановить прошивку без полной очистки", lambda: self.start("usb")),
+            ("Выбрать модель вручную…", self.open_manual_usb),
         ):
-            ttk.Button(body, text=label, style=style + ".TButton", command=lambda a=action: run(a)).pack(
+            ttk.Button(body, text=label, style="Link.TButton", command=lambda a=action: run(a)).pack(
                 fill="x", pady=(0, px(4)))
         ttk.Button(body, text="Закрыть", style="Page.TButton", command=dialog.destroy).pack(anchor="e", pady=(px(7), 0))
         dialog.grab_set()
         dialog.bind("<Escape>", lambda _: dialog.destroy())
 
-    def open_esp_backup(self, restore, *, scope="settings"):
+    def open_esp_backup(self, restore, *, scope):
         from tkinter import simpledialog
         if self.busy or self.method.get() != USB or self.disk:
             return
