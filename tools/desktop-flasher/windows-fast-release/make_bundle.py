@@ -5,7 +5,7 @@ engine, assets, out = map(Path, sys.argv[1:])
 out.mkdir(parents=True, exist_ok=True)
 bundle = out / "bundle.zip"
 updates = {name: (assets / name).read_bytes() for name in (
-    "ota_app.py", "firmware_catalog.py", "firmware_library.py", "wifi_ota_page.py", "wifi_discovery.py")}
+    "esp_backup.py", "ota_app.py", "firmware_catalog.py", "firmware_library.py", "wifi_ota_page.py", "wifi_discovery.py")}
 with zipfile.ZipFile(engine) as src, zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
     assert src.testzip() is None
     names = set()

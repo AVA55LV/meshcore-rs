@@ -1,7 +1,7 @@
 name: OTA 1.5.0 desktop candidates
 on:
   push:
-    branches: [ota-app-v150, meshcore-ota-clean]
+    branches: [ota-app-v150, meshcore-ota-clean, meshcore-esp-backup]
     paths: ['tools/desktop-flasher/**', 'tools/usb-console-catalog/**', '.github/workflows/ota-150-candidates.yml']
 permissions:
   contents: read
@@ -138,6 +138,8 @@ jobs:
           python -m pip install -r tools/desktop-flasher/requirements.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tools/desktop-flasher -p "test_usb*.py" -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/desktop-flasher -p "test_esp_backup.py" -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Tests for HTTP wire format, firmware library and WinForms dispatch
         shell: pwsh

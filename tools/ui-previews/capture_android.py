@@ -22,11 +22,15 @@ def tap(n):
     x1,y1,x2,y2=map(int,re.findall(r'\d+',n.get('bounds')))
     adb('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2))
 adb('shell','wm','size','900x2000')
-adb('shell','wm','density','330')
+adb('shell','wm','density','250')
 adb('shell','am','start','-W','-n','ru.ommesh.otg/.MainActivity')
 time.sleep(2)
 screen=xml()
 assert node(screen,'mode_usb') is not None
+erase=node(screen,'erase_before_flash')
+if erase is not None:  # Older preview branches did not yet have backup.
+    assert erase.get('checked')=='false'
+    assert node(screen,'usb_recovery').get('text')=='Резервная копия / восстановление'
 capture('android-usb.png')
 tap(node(screen,'mode_tcp'))
 time.sleep(1)

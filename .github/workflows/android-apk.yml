@@ -1,7 +1,7 @@
 name: Android APK
 on:
   push:
-    branches: [ota-app, meshcore-ota-clean]
+    branches: [ota-app, meshcore-ota-clean, meshcore-esp-backup]
     paths:
       - "tools/android-flasher/**"
       - ".github/workflows/android-apk.yml"
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    if: github.repository == 'AVA55LV/meshcore-rs' && (github.ref == 'refs/heads/ota-app' || github.ref == 'refs/heads/meshcore-ota-clean')
+    if: github.repository == 'AVA55LV/meshcore-rs' && (github.ref == 'refs/heads/ota-app' || github.ref == 'refs/heads/meshcore-ota-clean' || github.ref == 'refs/heads/meshcore-esp-backup')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:

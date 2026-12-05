@@ -1,7 +1,7 @@
 name: MeshCore OTA blue interface previews
 on:
   push:
-    branches: [meshcore-ota-preview, meshcore-ota-clean]
+    branches: [meshcore-ota-preview, meshcore-ota-clean, meshcore-esp-backup]
     paths:
       - "tools/android-flasher/**"
       - "tools/desktop-flasher/**"
@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   windows:
-    if: github.repository == 'AVA55LV/meshcore-rs' && (github.ref == 'refs/heads/meshcore-ota-preview' || github.ref == 'refs/heads/meshcore-ota-clean')
+    if: github.repository == 'AVA55LV/meshcore-rs' && (github.ref == 'refs/heads/meshcore-ota-preview' || github.ref == 'refs/heads/meshcore-ota-clean' || github.ref == 'refs/heads/meshcore-esp-backup')
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
@@ -34,7 +34,7 @@ jobs:
           if-no-files-found: error
 
   android:
-    if: github.repository == 'AVA55LV/meshcore-rs' && (github.ref == 'refs/heads/meshcore-ota-preview' || github.ref == 'refs/heads/meshcore-ota-clean')
+    if: github.repository == 'AVA55LV/meshcore-rs' && (github.ref == 'refs/heads/meshcore-ota-preview' || github.ref == 'refs/heads/meshcore-ota-clean' || github.ref == 'refs/heads/meshcore-esp-backup')
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:

@@ -11,6 +11,8 @@ import android.database.Cursor;
 import android.hardware.usb.*;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -27,6 +29,17 @@ public class MainActivity extends Activity {
     static final String NRF52_BOOTLOADER_MODE="Загрузчик nRF52 (UF2)";
     static final int SELECT_FIRMWARE=1, EXPORT_DFU=2, CHECK_UF2_DRIVE=3, INSTALL_UF2=4, CATALOG_UF2=5;
     private static final int ENABLE_BLUETOOTH_FOR_SCAN = 6, EXPORT_OFFLINE_FIRMWARE = 7;
+    private static final int ESP_BACKUP_FILE = 8;
+    private static final class EspBackupJob {
+        final UsbDevice target; final String board; final boolean restore;
+        Uri uri;
+        boolean useDefaultDownloads;
+        EspBackup.RestoreScope scope;
+        EspBackupJob(UsbDevice target,String board,boolean restore){
+            this.target=target;this.board=board;this.restore=restore;
+        }
+    }
+    private EspBackupJob pendingEspBackup;
     private static final int LOG_STORAGE_PERMISSION = 43, FIRMWARE_STORAGE_PERMISSION = 44;
     private Runnable pendingFirmwarePermission;
     private boolean askedForFirmwarePermission;
@@ -99,6 +112,13 @@ public class MainActivity extends Activity {
     TextView progressStage, progressPercent;
     boolean trackingProgress;
     Button usbRecovery, exportDfu, resetDfu;
+    private CheckBox eraseBeforeFlash;
+    private Uri eraseFile;
+    private String erasePort;
+    private Uri inspectedEraseFile;
+    private boolean compatibleEraseImage;
+    private long eraseInspectionGeneration;
+
     LegacyPackage pendingExport;
     TextView guide;
     BluetoothLeScanner scanner;
@@ -381,9 +401,19 @@ public class MainActivity extends Activity {
             else if(usesUf2Drive())selectUf2Drive(CHECK_UF2_DRIVE);
             else ask("info");
         });
+        eraseBeforeFlash=view("erase_before_flash");
+        eraseBeforeFlash.setOnClickListener(v->{
+            UsbDevice target=selectedUsbDevice();
+            if(eraseBeforeFlash.isChecked()&&canOfferErase(target)){
+                erasePort=usbSelectionKey(target);eraseFile=file;
+            }else clearEraseChoice();
+            controls();
+        });
         update=view("update");update.setOnClickListener(v->{
             Ota.Device node=checkedDeviceForSelection();
-            if(mode()==0&&node!=null&&node.textOnly)openManualUsb();
+            if(eraseSelected(selectedUsbDevice()))ask("reset");
+            else if(mode()==0&&EspInstall.isDirectName(displayName))ask("flash");
+            else if(mode()==0&&node!=null&&node.textOnly)openManualUsb();
             else ask("update");
         });
         usbConsoleButton=view("usb_text_console");
@@ -591,6 +621,53 @@ public class MainActivity extends Activity {
         return device;
     }
 
+    private static String usbSelectionKey(UsbDevice target){
+        return target==null?null:target.getDeviceName()+":"+target.getDeviceId();
+    }
+
+    private boolean canOfferErase(UsbDevice target){
+        return mode()==0&&!usesUf2Drive()&&target!=null&&!isUsbDisk(target)&&file!=null
+            &&file.equals(inspectedEraseFile)&&compatibleEraseImage;
+    }
+
+    private boolean eraseSelected(UsbDevice target){
+        return eraseBeforeFlash.isChecked()&&canOfferErase(target)&&file.equals(eraseFile)
+            &&usbSelectionKey(target).equals(erasePort);
+    }
+
+    private void clearEraseChoice(){
+        erasePort=null;eraseFile=null;
+        if(eraseBeforeFlash!=null)eraseBeforeFlash.setChecked(false);
+    }
+
+    private void inspectEraseEligibility(){
+        final long generation=++eraseInspectionGeneration;
+        final Uri candidate=file;
+        inspectedEraseFile=candidate;
+        compatibleEraseImage=false;
+        final boolean merged=EspInstall.isMergedName(displayName);
+        if(candidate==null||(!merged&&FirmwareFormat.fromName(displayName)!=FirmwareFormat.MCFW))return;
+        new Thread(()->{
+            boolean supported=false;
+            try(InputStream input=getContentResolver().openInputStream(candidate)){
+                if(input!=null){
+                    byte[] header=new byte[merged?24:7];
+                    new DataInputStream(input).readFully(header);
+                    if(merged)EspInstall.checkMergedHeader(header);
+                    else EspInstall.factoryDescription(header);
+                    supported=true;
+                }
+            }catch(IOException|RuntimeException ignored){}
+            final boolean result=supported;
+            runOnUiThread(()->{
+                if(!isDestroyed()&&generation==eraseInspectionGeneration&&Objects.equals(candidate,file)){
+                    compatibleEraseImage=result;
+                    controls();
+                }
+            });
+        },"ESP-erase-image-check").start();
+    }
+
     void controls(){
         int m=mode();
         boolean web=isWifiWeb();
@@ -644,8 +721,15 @@ public class MainActivity extends Activity {
             } else if (inspectedImage == null && mismatch.isEmpty()) warning = "Проверка размера файла…";
         }
         boolean loaderImage = m == 0 && EspInstall.isDirectName(displayName);
+        boolean eraseEligible=canOfferErase(serial);
+        if(!eraseSelected(serial))clearEraseChoice();
+        boolean erase=eraseSelected(serial);
+        eraseBeforeFlash.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
+        eraseBeforeFlash.setEnabled(!busy&&eraseEligible);
         if (loaderImage && mismatch.isEmpty())
-            warning = "Этот образ устанавливается через «Установка с нуля / восстановление».";
+            warning = EspInstall.isMergedName(displayName)
+                ? "Полный образ перезаписывает занимаемую область даже без полной очистки."
+                : "Образ Heltec V3 записывается через загрузчик без полной очистки.";
         fileHint.setText(mismatch.isEmpty() ? warning : mismatch);
         fileHint.setTextColor(getColor(getResources().getIdentifier(mismatch.isEmpty()?"muted":"danger","color",getPackageName())));
         fileHint.setVisibility(mismatch.isEmpty() && warning.isEmpty() ? View.GONE : View.VISIBLE);
@@ -655,9 +739,10 @@ public class MainActivity extends Activity {
         info.setText(web?"Проверить веб-страницу":retryVerification?"Проверить снова":"Проверить устройство");
         info.setEnabled(!busy&&(retryVerification||connected||checkDrive));
         update.setText(web?"Прошить репитер по Wi-Fi":dfu?"Установить UF2 по Bluetooth":usbUf2?"Установить UF2 по USB":
+            erase?"Очистить и прошить":loaderImage?"Прошить через USB":
             m==0?"Обновить и сохранить настройки":"Обновить прошивку");
         update.setEnabled(web ? readyForWebUpdate() : usbUf2 ? !busy && file!=null && mismatch.isEmpty() : ready && mismatch.isEmpty()
-            && !loaderImage && (!dfu || board != null) && (!wireless || inspectedImage != null));
+            && (!dfu || board != null) && (!wireless || inspectedImage != null));
         usbConsoleButton.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
         usbConsoleButton.setEnabled(!busy&&!drivers.isEmpty());
         usbRecovery.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
@@ -751,7 +836,9 @@ public class MainActivity extends Activity {
         }
     }
     void showFile(){
+        clearEraseChoice();
         displayName=file==null?"":nameOf(file);
+        inspectEraseEligibility();
         if(file!=null)fileName.setText(displayName);
         else fileName.setText(isWifiWeb()?"Прикрепите полный .mcfw для репитера":
             "Выберите файл "+FirmwareFormat.extensions(mode()));
@@ -789,16 +876,171 @@ public class MainActivity extends Activity {
         if(busy||mode()!=0||usesUf2Drive())return;
         UsbDevice target=selectedUsbDevice();
         final Uri selected=file;
-        new AlertDialog.Builder(this).setTitle("Установка с нуля / восстановление")
-            .setItems(new String[]{"Восстановить без полной очистки","Установить со стиранием данных…","Модель не определилась / выбрать вручную…"},(dialog,which)->{
-                if(which==1){openFactoryFiles();return;}
-                if(which==2){openManualUsb();return;}
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Резервная копия / восстановление")
+            .setItems(new String[]{"Сохранить полную копию ESP…","Восстановить ESP из копии…",
+                    "Восстановить прошивку без полной очистки…","Выбрать модель вручную…"},(d,which)->{
+                if(which<2){openEspBackup(which==1);return;}
+                if(which==3){openManualUsb();return;}
                 FirmwareFormat format=FirmwareFormat.fromName(displayName);
                 if(target==null||isUsbDisk(target)||selected==null||
                         (format!=FirmwareFormat.MCFW&&format!=FirmwareFormat.BIN)){
                     noticeFirmware("Подключите ESP по USB и выберите полный образ: .mcfw или подходящий .bin.");
                 }else if(sameUsbTarget(target,selected))ask("flash");
             }).setNegativeButton("Отмена",null).show();
+        NotoText.apply(dialog.getWindow().getDecorView());
+    }
+
+    private boolean sameEspBackupTarget(EspBackupJob job){
+        UsbDevice current=selectedUsbDevice();
+        return mode()==0&&!usesUf2Drive()&&current!=null&&!isUsbDisk(current)
+            &&current.getDeviceId()==job.target.getDeviceId()&&current.getDeviceName().equals(job.target.getDeviceName());
+    }
+
+    private void openEspBackup(boolean restore){
+        if(busy||mode()!=0||usesUf2Drive())return;
+        UsbDevice target=selectedUsbDevice();
+        if(target==null||isUsbDisk(target)){noticeFirmware("Сначала выберите USB-устройство ESP.");return;}
+        EditText text=new EditText(this);
+        text.setSingleLine(true);
+        text.setHint("Модель и ревизия по маркировке");
+        text.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(100)});
+        new AlertDialog.Builder(this).setTitle(restore?"Восстановление ESP из копии":"Полная копия ESP")
+            .setMessage(restore?"Сверьте модель и ревизию платы назначения. Затем выберите файл копии и способ восстановления. Ключ копии не должен одновременно использоваться двумя нодами."
+                               :"Укажите модель и ревизию. Будет только чтение основной флеш-памяти; нода перезапустится в загрузчик. Копия без пароля может содержать секретные данные.")
+            .setView(text).setNegativeButton("Отмена",null)
+            .setPositiveButton(restore?"Выбрать копию":"Сохранить копию",(d,n)->{
+                try{
+                    EspBackupJob j=new EspBackupJob(target,EspBackup.label(text.getText().toString()),restore);
+                    if(busy||!sameEspBackupTarget(j))return;
+                    if(!restore&&Build.VERSION.SDK_INT>=29){
+                        AlertDialog save=new AlertDialog.Builder(this).setTitle("Куда сохранить копию?")
+                            .setItems(new String[]{"Загрузки / ota-app / Backups","Выбрать папку вручную…"},(window,index)->{
+                                if(busy||!sameEspBackupTarget(j))return;
+                                if(index==0){
+                                    j.useDefaultDownloads=true;
+                                    pendingEspBackup=j;
+                                    permission(j.target,"esp-backup");
+                                }else launchEspBackupPicker(j);
+                            }).setNegativeButton("Отмена",null).show();
+                        NotoText.apply(save.getWindow().getDecorView());
+                    }else launchEspBackupPicker(j);
+                }catch(Exception e){pendingEspBackup=null;idle();noticeFirmware(e.getMessage());}
+            }).show();
+    }
+
+    private static String espBackupName(){
+        String stamp=new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date());
+        return "meshcore-esp-"+stamp+"-"+UUID.randomUUID().toString().substring(0,8)+".mcobak";
+    }
+
+    private void launchEspBackupPicker(EspBackupJob job){
+        if(busy||!sameEspBackupTarget(job))return;
+        try{
+            Intent picker=new Intent(job.restore?Intent.ACTION_OPEN_DOCUMENT:Intent.ACTION_CREATE_DOCUMENT)
+                .setType(job.restore?"*/*":"application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE)
+                .putExtra(Intent.EXTRA_LOCAL_ONLY,true);
+            if(!job.restore)picker.putExtra(Intent.EXTRA_TITLE,espBackupName());
+            if(Build.VERSION.SDK_INT>=26){
+                picker.putExtra(DocumentsContract.EXTRA_INITIAL_URI,DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents","primary:Download/ota-app/Backups"));
+            }
+            pendingEspBackup=job;
+            busy=true;controls();
+            startActivityForResult(picker,ESP_BACKUP_FILE);
+        }catch(RuntimeException e){pendingEspBackup=null;idle();noticeFirmware(e.getMessage());}
+    }
+
+    private void pickedEspBackup(int result,Intent intent) {
+        EspBackupJob j=pendingEspBackup;
+        if(j==null||result!=RESULT_OK||intent==null||intent.getData()==null||!sameEspBackupTarget(j)){
+            pendingEspBackup=null;idle();return;
+        }
+        j.uri=intent.getData();
+        if(!j.restore){permission(j.target,"esp-backup");return;}
+        AlertDialog choose=new AlertDialog.Builder(this).setTitle("Что восстановить?")
+            .setItems(new String[]{"Только настройки и ключи","Полностью"},(d,which)->{
+                if(pendingEspBackup!=j||!sameEspBackupTarget(j)){pendingEspBackup=null;idle();return;}
+                j.scope=which==0?EspBackup.RestoreScope.SETTINGS:EspBackup.RestoreScope.FULL;
+                confirmEspRestore(j);
+            })
+            .setNegativeButton("Отмена",(d,n)->{pendingEspBackup=null;idle();})
+            .create();
+        choose.setOnCancelListener(d->{pendingEspBackup=null;idle();});
+        choose.show();
+        NotoText.apply(choose.getWindow().getDecorView());
+    }
+
+    private void confirmEspRestore(EspBackupJob j){
+        boolean full=j.scope==EspBackup.RestoreScope.FULL;
+        String scope=full?"Вся флеш-память выбранной платы будет заменена: прошивка, настройки и ключи."
+            :"Будут заменены только настройки и ключи. Прошивка, загрузчик, разметка и выбор слота не изменятся. Нужна та же активная сборка MeshCore и совпадающая поддерживаемая разметка.";
+        AlertDialog confirm=new AlertDialog.Builder(this).setTitle(full?"Восстановить плату полностью?":"Восстановить настройки и ключи?")
+            .setMessage(scope+"\n\nПлата: "+j.board+"\nОтключите исходную ноду от этой сети. Не отключайте питание или кабель во время записи.")
+            .setNegativeButton("Отмена",(d,n)->{pendingEspBackup=null;idle();})
+            .setPositiveButton("Восстановить",(d,n)->{
+                if(pendingEspBackup!=j||j.scope==null||!sameEspBackupTarget(j)){pendingEspBackup=null;idle();return;}
+                permission(j.target,"esp-backup");
+            }).create();
+        confirm.setOnCancelListener(d->{pendingEspBackup=null;idle();});
+        confirm.show();
+        NotoText.apply(confirm.getWindow().getDecorView());
+    }
+
+    private void exportEspBackup(File archive,EspBackupJob job)throws Exception{
+        if(!job.useDefaultDownloads){
+            try(InputStream in=new FileInputStream(archive);OutputStream out=getContentResolver().openOutputStream(job.uri,"rwt")){
+                EspBackup.copy(in,out,EspBackup.LIMIT+1048576L);
+            }
+            return;
+        }
+        Ota.need(Build.VERSION.SDK_INT>=29,"На этой версии Android выберите папку вручную.");
+        ContentValues values=new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME,espBackupName());
+        values.put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/ota-app/Backups");
+        values.put(MediaStore.MediaColumns.IS_PENDING,1);
+        ContentResolver resolver=getContentResolver();
+        Uri result=resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),values);
+        Ota.need(result!=null,"Не удалось создать файл в Загрузки / ota-app / Backups.");
+        boolean committed=false;
+        try{
+            try(InputStream in=new FileInputStream(archive);OutputStream out=resolver.openOutputStream(result,"rwt")){
+                EspBackup.copy(in,out,EspBackup.LIMIT+1048576L);
+            }
+            try(InputStream written=resolver.openInputStream(result);InputStream source=new FileInputStream(archive)){
+                Ota.need(written!=null,"Не удалось проверить сохранённую копию.");
+                Ota.need(java.security.MessageDigest.isEqual(EspBackup.fileDigest(source),EspBackup.fileDigest(written)),
+                    "Сохранённая копия не совпадает с исходной.");
+            }
+            ContentValues ready=new ContentValues();
+            ready.put(MediaStore.MediaColumns.IS_PENDING,0);
+            committed=resolver.update(result,ready,null,null)==1;
+            Ota.need(committed,"Не удалось подтвердить сохранение резервной копии.");
+        }finally{
+            if(!committed)try{resolver.delete(result,null,null);}catch(RuntimeException ignored){}
+        }
+    }
+
+    private void performEspBackup(EspInstall esp,EspBackupJob job)throws Exception {
+        File archive=File.createTempFile("esp-copy-",".mcobak",getCacheDir());
+        File raw=null;
+        try{
+            org.json.JSONObject m;
+            if(job.restore){
+                raw=File.createTempFile("esp-restore-",".bin",getCacheDir());
+                try(InputStream in=getContentResolver().openInputStream(job.uri);OutputStream out=new FileOutputStream(archive)){
+                    EspBackup.copy(in,out,EspBackup.LIMIT+1048576L);
+                }
+                m=EspBackup.checked(archive,raw);
+                EspBackup.restore(esp,raw,m,job.board,job.scope,reportProgress());
+            }else{
+                m=EspBackup.save(esp,archive,job.board,reportProgress());
+                exportEspBackup(archive,job);
+            }
+            line((job.restore?"Запись проверена. Запуск платы проверьте отдельно. ":
+                    job.useDefaultDownloads?"Копия сохранена: Загрузки / ota-app / Backups. ":"Копия сохранена и проверена. ")
+                +m.getString("chip")+" · "+m.getInt("size")+" байт.");
+        }finally{archive.delete();if(raw!=null)raw.delete();}
     }
 
     private void openManualUsb(){
@@ -835,26 +1077,6 @@ public class MainActivity extends Activity {
 
     boolean factoryScreen(){
         return !busy&&mode()==0&&!usesUf2Drive();
-    }
-
-    private void openFactoryFiles(){
-        if(!factoryScreen())return;
-        FirmwareFormat format=FirmwareFormat.fromName(displayName);
-        final Uri selected=file;
-        final UsbDevice target=selectedUsbDevice();
-        new AlertDialog.Builder(this).setTitle("Установить со стиранием данных")
-            .setItems(new String[]{"Использовать выбранный файл","Выбрать файл с устройства","Из GitHub","Офлайн"},
-                (dialog,which)->{
-                    if(!factoryScreen())return;
-                    if(which==0){
-                        if(selected==null||target==null||isUsbDisk(target)||
-                                (format!=FirmwareFormat.MCFW&&format!=FirmwareFormat.BIN)){
-                            noticeFirmware("Подключите ESP по USB и выберите полный .mcfw или подходящий .bin.");
-                        }else if(sameUsbTarget(target,selected))ask("reset");
-                    }else if(which==1){
-                        startActivityForResult(FirmwareFormat.factoryPicker(),SELECT_FIRMWARE);
-                    }else chooseFactoryModel(which==2);
-                }).setNegativeButton("Отмена",null).show();
     }
 
     void chooseFactoryModel(boolean online){
@@ -915,6 +1137,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==ESP_BACKUP_FILE){pickedEspBackup(result,data);return;}
         if (request == ENABLE_BLUETOOTH_FOR_SCAN) {
             if (result == RESULT_OK && mode() >= 2) scanBle();
             return;
@@ -1529,7 +1752,7 @@ public class MainActivity extends Activity {
         boolean merged = flashing && EspInstall.isMergedName(displayName);
         boolean direct = flashing && EspInstall.isDirectName(displayName);
         if (direct && op.equals("update")) {
-            line("Для этого образа ESP выберите USB и откройте «Установка с нуля / восстановление».");
+            line("Для этого образа ESP выберите USB и нажмите «Прошить через USB».");
             return;
         }
         if (direct && !merged && op.equals("reset")) {
@@ -1597,6 +1820,9 @@ public class MainActivity extends Activity {
             return;
         }
         boolean reset = op.equals("reset");
+        if(reset&&!eraseSelected(target)){
+            line("Выберите совместимый полный образ ESP и подтвердите очистку галочкой.");return;
+        }
         final Uri selected=file;
         String message = displayName + "\n" + devices.getSelectedItem()
             + "\n\nСверьте модель платы и файл. Оставьте USB подключённым до окончания записи.";
@@ -1625,7 +1851,13 @@ public class MainActivity extends Activity {
         AlertDialog confirm = new AlertDialog.Builder(this).setTitle(title).setMessage(writeWarning(message))
             .setNegativeButton("Отмена", null)
             .setPositiveButton(reset?"Стереть и установить":"Прошить", (d,w)->{
-                if(sameUsbTarget(target,selected)&&allowCatalogWrite(selection))permission(target,op);
+                if(!sameUsbTarget(target,selected)||!allowCatalogWrite(selection))return;
+                if(reset&&!eraseSelected(target)){
+                    line("Плата, файл или выбор очистки изменились. Подтвердите заново.");
+                    return;
+                }
+                clearEraseChoice();
+                permission(target,op);
             }).show();
         if(reset)confirm.getButton(AlertDialog.BUTTON_POSITIVE)
             .setTextColor(getColor(getResources().getIdentifier("danger","color",getPackageName())));
@@ -1827,6 +2059,7 @@ public class MainActivity extends Activity {
     }
 
     void permission(UsbDevice target,String op){
+        if(!op.equals("info")&&!op.equals("catalog"))clearEraseChoice();
         busy=true;controls();startReport("Подключение по USB…");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(!op.equals("info")&&!op.equals("catalog"))beginProgress("Подключение по USB");
         if(usb.hasPermission(target)){runOperation(target,op);return;}
@@ -1924,8 +2157,9 @@ public class MainActivity extends Activity {
         if(flashing)pendingVerification=null;
         final Uri selected=file;
         final FirmwareFormat format=FirmwareFormat.fromName(displayName);
+        final EspBackupJob backupJob=op.equals("esp-backup")?pendingEspBackup:null;
         final boolean manual = op.startsWith("flash-manual:");
-        final boolean bootloader = op.equals("flash") || op.equals("reset") || manual;
+        final boolean bootloader = op.equals("flash") || op.equals("reset") || manual || backupJob!=null;
         final boolean reset = op.equals("reset");
         final boolean merged = bootloader && EspInstall.isMergedName(displayName);
         final boolean direct = bootloader && EspInstall.isDirectName(displayName);
@@ -1937,7 +2171,9 @@ public class MainActivity extends Activity {
             OtaVerification.Probe verify=null;
             final String serial=flashing&&!bootloader?usbSerial(target):"";
             try{
-                byte[] bytes=flashing?(merged?readFile(selected,16):readOtaFirmware(selected,format)):null;
+                Ota.need(!op.equals("esp-backup")||(backupJob!=null
+                    &&(backupJob.uri!=null||!backupJob.restore&&backupJob.useDefaultDownloads)),"Копирование отменено.");
+                byte[] bytes=flashing&&backupJob==null?(merged?readFile(selected,16):readOtaFirmware(selected,format)):null;
                 UsbSerialDriver driver=UsbSerialProber.getDefaultProber().probeDevice(target);
                 if(driver==null||driver.getPorts().isEmpty())throw new IOException("Драйвер этого USB-устройства не найден.");
                 connection=usb.openDevice(target);
@@ -1955,7 +2191,9 @@ public class MainActivity extends Activity {
                         EspInstall installer = new EspInstall(w, getAssets()::open, this::line,
                             target.getVendorId() == 0x303a && target.getProductId() == 0x1001);
                         Ota.Progress progress = reportProgress();
-                        if (manual) {
+                        if (backupJob!=null) {
+                            performEspBackup(installer,backupJob);
+                        } else if (manual) {
                             String[] choice=op.split(":");
                             if(format!=FirmwareFormat.MCFW)throw new IOException("Ручной режим принимает только .mcfw.");
                             installer.installManual(bytes,Integer.parseInt(choice[1]),Integer.parseInt(choice[2]),progress);
@@ -1967,7 +2205,7 @@ public class MainActivity extends Activity {
                             try { device = session.info(); }
                             catch (java.net.SocketTimeoutException e) {
                                 throw new IOException("Плата не ответила на запрос MeshCore-RS. Для первой установки .mcfw "
-                                    + "откройте «Установка с нуля / восстановление» и выберите установку со стиранием данных.", e);
+                                    + "поставьте галочку «Очистить память перед прошивкой» и подтвердите очистку.", e);
                             }
                             installer.install(bytes, device, reset, progress);
                         }
@@ -1990,7 +2228,16 @@ public class MainActivity extends Activity {
                 try { if(connection!=null)connection.close(); }
                 finally {
                     if(expected!=null)verifyOta(new PendingVerification(selected,expected,verify,targetEndpoint,serial));
-                    else finishOperation(targetEndpoint,detected,op.equals("catalog"),installed?selected:null);
+                    else if(backupJob!=null){
+                        final boolean ok=installed;
+                        runOnUiThread(()->{
+                            if(isDestroyed())return;
+                            checkedDevice=null;autoCheckedEndpoint=null;pendingEspBackup=null;
+                            if(ok)finishProgress(backupJob.restore?"Запись проверена":"Копия сохранена");
+                            else failProgress();
+                            idle();
+                        });
+                    }else finishOperation(targetEndpoint,detected,op.equals("catalog"),installed?selected:null);
                 }
             }
         },"MeshCore-USB").start();
@@ -2127,6 +2374,7 @@ public class MainActivity extends Activity {
         return firmware;
     }
     void idle(){
+        pendingEspBackup=null;
         if (busy) saveJournal();
         reportFile = "";
         busy=false;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);refresh();

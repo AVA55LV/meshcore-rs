@@ -10,7 +10,7 @@ modern_source = modernzip
 modernzip = out / 'modern-with-wifi.zip'
 desktop = fast.parent
 changes = {f'engine/{name}': (desktop/name).read_bytes()
-           for name in ('ota_app.py','wifi_ota_page.py','firmware_library.py','firmware_catalog.py','wifi_discovery.py','usb_text_console.py','usb_flash.py')}
+           for name in ('ota_app.py','wifi_ota_page.py','firmware_library.py','firmware_catalog.py','wifi_discovery.py','usb_text_console.py','usb_flash.py','esp_backup.py')}
 with ZipFile(modern_source) as original, ZipFile(modernzip, 'w', compression=ZIP_DEFLATED) as updated:
     for member in original.infolist():
         if member.filename not in changes:

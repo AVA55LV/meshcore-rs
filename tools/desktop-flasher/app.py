@@ -49,13 +49,17 @@ HELP = {
          "Для обновления выберите .mcfw, .mcfd или .bin для вашей платы. Кнопка «Из GitHub» открывает каталог MeshCore-RS или OMCASM.\n\n"
          "Для .uf2 переведите плату в режим USB-загрузчика и через «Диск UF2…» выберите корень её диска. "
          "Выберите файл и нажмите «Прошить UF2 по USB».\n\n"
-         "На поддерживаемых ESP можно прошить .mcfw или .bin через загрузчик. В меню «Установка с нуля / восстановление» действие со стиранием "
+         "На поддерживаемых ESP можно прошить .mcfw или .bin через загрузчик. Галочка «Очистить память перед прошивкой» "
          "также удаляет ключ, настройки, контакты и каналы.\n\n"
-         "Чтобы впервые установить MeshCore-RS, выберите .mcfw для своей модели и откройте «Установка с нуля / восстановление» и выберите установку со стиранием. "
+         "Чтобы впервые установить MeshCore-RS, выберите .mcfw для своей модели, отметьте очистку и нажмите «Обновить прошивку». "
          "После подтверждения программа очистит память, запишет загрузчик и установит прошивку.\n\n"
          "Для установки с нуля на ESP32-S3 или ESP32-C6 выберите полный *-merged.bin для своей модели. "
          "Восстановление без полного стирания запишет образ в занимаемую им область. Установка со стиранием сначала очистит всю флеш-память.\n\n"
-         "Обычный .bin Heltec V3 с flasher.meshcore.io можно записать через восстановление на плату со штатной разметкой MeshCore.",
+         "Обычный .bin Heltec V3 с flasher.meshcore.io можно записать через восстановление на плату со штатной разметкой MeshCore.\n\n"
+         "«Резервная копия / восстановление» позволяет сохранить полную копию основной флеш-памяти ESP (.mcobak). "
+         "Для переноса подключите плату той же модели и ревизии, укажите её маркировку и выберите восстановление из копии. "
+         "Программа сверит целостность архива, чип и объём памяти перед записью. Архив без пароля может содержать ключ ноды. "
+         "Не публикуйте его и не подключайте одновременно две ноды с одним ключом.",
     BLE: "Включите Bluetooth и откройте на плате окно подключения. Для репитера MeshCore-RS используйте команду "
          "fw ble. Нажмите «Найти Bluetooth-устройства» и выберите плату. Подтвердите сопряжение в системе.\n\n"
          "Нажмите «Проверить устройство». Выберите файл для своей модели и роли или нажмите «Из GitHub». "
@@ -332,7 +336,7 @@ class Flasher:
         actions.grid(row=9, column=0, sticky="ew", pady=(px(3), 0))
         actions.columnconfigure(0, weight=1)
         actions.columnconfigure(1, weight=2)
-        ttk.Button(actions, text="ИНСТРУКЦИЯ", style="Link.TButton", command=self.help).grid(row=0, column=0, sticky="ew")
+        ttk.Button(actions, text="Справка", style="Link.TButton", command=self.help).grid(row=0, column=0, sticky="ew")
         self.info = ttk.Button(actions, text="Проверить устройство", style="Link.TButton", command=lambda: self.start("info"))
         self.info.grid(row=0, column=1, sticky="ew")
         self.restart_loader = ttk.Button(actions, text="Перезагрузить плату",
@@ -385,14 +389,20 @@ class Flasher:
         self.web_form.grid_remove()
         self.web_url_seen = None
         self.console_window = None
+        self.erase_flash = tk.BooleanVar(value=False)
+        self.erase_key = None
+        self.erase_toggle = ttk.Checkbutton(firmware, text="Очистить память перед прошивкой",
+                                          variable=self.erase_flash, style="Surface.TCheckbutton",
+                                          command=self.controls)
+        self.erase_toggle.grid(row=6, column=0, sticky="w", pady=(0, px(4)))
         self.buttons = {}
         for row, (name, label, action) in enumerate((
                 ("update", "Обновить прошивку", lambda: self.start("update")),
-                ("recovery", "Установка с нуля / восстановление…", self.open_recovery),
+                ("recovery", "Резервная копия / восстановление", self.open_recovery),
                 ("export", "Сохранить DFU ZIP", lambda: self.start("export")))):
-            button = ttk.Button(firmware, text=label, style="Primary.TButton" if name == "update" else "Link.TButton",
+            button = ttk.Button(firmware, text=label, style="Primary.TButton" if name == "update" else "Secondary.TButton" if name == "recovery" else "Link.TButton",
                                 command=action)
-            button.grid(row=row + 6, column=0, sticky="ew", pady=(px(3), 0))
+            button.grid(row=row + 7, column=0, sticky="ew", pady=(px(3), 0))
             self.buttons[name] = button
 
         self.status = tk.StringVar(value="Готово к работе")
@@ -839,15 +849,85 @@ class Flasher:
     def open_recovery(self):
         if self.busy or self.method.get() != USB or self.disk:
             return
-        menu = tk.Menu(self.root, tearoff=False)
-        menu.add_command(label="Восстановить без полного стирания", command=lambda: self.start("usb"))
-        menu.add_command(label="Установить со стиранием данных…", command=self.open_factory_files)
-        menu.add_command(label="Модель не определилась / выбрать вручную…", command=self.open_manual_usb)
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Резервная копия / восстановление")
+        dialog.transient(self.root)
+        dialog.configure(background=SCREEN)
+        px = self.appearance.px
+        self.appearance.header(dialog, "Резервная копия", "USB · ESP").pack(fill="x")
+        body = ttk.Frame(dialog, style="Surface.TFrame", padding=px(16))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Полная копия содержит прошивку, настройки и ключ ноды. "
+                   "Восстанавливайте её на плате той же модели и ревизии.",
+                   style="Surface.TLabel", wraplength=px(510), justify="left").pack(anchor="w", pady=(0, px(10)))
+
+        def run(action):
+            dialog.destroy()
+            action()
+
+        for label, style, action in (
+            ("Сохранить полную копию ESP…", "Primary", lambda: self.open_esp_backup(False)),
+            ("Перенести ключ и настройки…", "Secondary", lambda: self.open_esp_backup(True)),
+            ("Восстановить ESP полностью…", "Link", lambda: self.open_esp_backup(True, scope="full")),
+            ("Восстановить прошивку без полной очистки", "Link", lambda: self.start("usb")),
+            ("Выбрать модель вручную…", "Link", self.open_manual_usb),
+        ):
+            ttk.Button(body, text=label, style=style + ".TButton", command=lambda a=action: run(a)).pack(
+                fill="x", pady=(0, px(4)))
+        ttk.Button(body, text="Закрыть", style="Page.TButton", command=dialog.destroy).pack(anchor="e", pady=(px(7), 0))
+        dialog.grab_set()
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+
+    def open_esp_backup(self, restore, *, scope="settings"):
+        from tkinter import simpledialog
+        if self.busy or self.method.get() != USB or self.disk:
+            return
+        target = self.target()
+        if not target:
+            self.notice("Сначала выберите USB-порт ESP.")
+            return
+        files = [("Копия MeshCore OTA", "*.mcobak")]
+        folder = firmware_library.downloads_dir() / "ota-app" / "Backups"
         try:
-            button = self.buttons["recovery"]
-            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
-        finally:
-            menu.grab_release()
+            if not restore:
+                folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            self.notice("Не удалось создать папку копий в «Загрузках». Выберите другую папку.")
+        where = str(folder) if folder.is_dir() else str(firmware_library.downloads_dir())
+        if restore:
+            path = filedialog.askopenfilename(parent=self.root, initialdir=where, filetypes=files)
+            if not path:
+                return
+            prompt = ("Введите модель и ревизию платы назначения точно как при создании копии. "
+                      "Сверьте её с маркировкой, а не только с чипом.")
+        else:
+            path = filedialog.asksaveasfilename(parent=self.root, defaultextension=".mcobak",
+                         initialdir=where, initialfile=time.strftime("esp-%Y%m%d-%H%M%S.mcobak"), filetypes=files)
+            if not path:
+                return
+            prompt = "Введите модель и ревизию платы по маркировке."
+        board = simpledialog.askstring("Модель и ревизия ESP", prompt, parent=self.root)
+        if not board:
+            return
+        if restore and scope == "settings":
+            warning = (f"На плате {target} будут заменены ключи и данные: nvs, meshcore, companion. "
+                       "Прошивка и выбор загрузочного слота останутся прежними. "
+                       "Исходную ноду нужно выключить. Платы должны иметь одинаковую активную прошивку.")
+        elif restore:
+            warning = (f"Плата на порту {target} будет полностью перезаписана. "
+                       "Настройки и ключ ноды будут взяты из копии. Отключите исходную ноду "
+                       "от сети, чтобы две ноды не использовали одну личность.")
+        else:
+            warning = (f"Плата на порту {target} временно перезапустится в загрузчик. "
+                       "Записи не будет. Копия хранится без пароля и может содержать секреты.")
+        if not messagebox.askokcancel("Восстановить ESP?" if restore else "Сохранить копию ESP?",
+                                      warning, icon="warning", default="cancel", parent=self.root):
+            return
+        if self.busy or self.method.get() != USB or self.disk or target != self.target():
+            self.notice("USB-порт изменился. Начните заново.")
+            return
+        op = ("esp-restore-settings" if scope == "settings" else "esp-restore") if restore else "esp-backup"
+        self.launch(op, USB, target, path, board)
 
     def open_manual_usb(self):
         if self.busy or self.method.get() != USB or self.disk:
@@ -1403,9 +1483,26 @@ class Flasher:
         else:
             self.file_hint.grid_remove()
         ext = pathlib.Path(self.file.get()).suffix.lower()
+        show_erase = transport == USB and not (self.disk or is_uf2)
+        key = (transport, self.target(), self.file.get()) if show_erase else None
+        if key != self.erase_key:
+            self.erase_key = key
+            self.erase_flash.set(False)
+        can_erase = show_erase and (ext == ".mcfw" or is_merged_esp_file(self.file.get()))
+        if not can_erase:
+            self.erase_flash.set(False)
+        if show_erase:
+            self.erase_toggle.grid()
+        else:
+            self.erase_toggle.grid_remove()
+        self.erase_toggle.configure(state="normal" if can_erase and not self.busy else "disabled")
+        if self.erase_flash.get():
+            caption = "Прошить с очисткой"
+        elif transport == USB and is_direct_esp_file(self.file.get()):
+            caption = "Прошить через USB"
         selected = ext in ((".mcfw",) if web else file_formats(transport, self.disk is not None))
         ready = selected and (bool(wifi_ota_page.validated(self.address.get()) and self.web_board_id() and wifi_ota_page.code_valid(self.web_code.get()))
-                              if web else not issue and not is_direct_esp_file(self.file.get()))
+                              if web else not issue and (transport == USB or not is_direct_esp_file(self.file.get())))
         self.buttons["update"].configure(text="Прошить репитер по Wi-Fi" if web else caption,
                                          state="normal" if not self.busy and ready else "disabled")
         if transport == USB and not (self.disk or is_uf2):
@@ -1552,8 +1649,18 @@ class Flasher:
             path = path or self.choose()
             if not path:
                 return
-            if op == "update" and is_direct_esp_file(path):
-                self.notice("Для этого образа ESP выберите USB и откройте «Установка с нуля / восстановление».")
+            if op == "update" and transport == USB and not self.disk and self.erase_flash.get():
+                self.erase_flash.set(False)
+                self.controls()
+                op = "new"
+            elif op == "update" and is_direct_esp_file(path):
+                if transport != USB or self.disk:
+                    self.notice("Этот образ ESP устанавливается через USB.")
+                    return
+                op = "usb"
+            if op == "new" and not (transport == USB and not self.disk and
+                                    (pathlib.Path(path).suffix.lower() == ".mcfw" or is_merged_esp_file(path))):
+                self.notice("Для очистки нужен полный образ ESP .mcfw или *-merged.bin.")
                 return
             if op == "new" and is_direct_esp_file(path) and not is_merged_esp_file(path):
                 self.notice("Для полной очистки Heltec V3 выберите *-merged.bin для своей модели.")
@@ -1780,6 +1887,12 @@ class Flasher:
                     import asyncio
                     import nrf_flash
                     asyncio.run(nrf_flash.install_dfu(target, path, board, progress=progress))
+                elif op in ("esp-backup", "esp-restore", "esp-restore-settings"):
+                    from esp_backup import backup, restore
+                    meta = (backup(target, path, board, progress=progress) if op == "esp-backup" else
+                            restore(target, path, board, acknowledge_replacement=True,
+                                    scope="settings" if op == "esp-restore-settings" else "full", progress=progress))
+                    print(f"{meta['board']} · {meta['chip']} · {meta['size']} байт · SHA-256 {meta['sha256']}")
                 elif op in ("usb", "new", "usb-manual"):
                     import usb_flash
                     image = pathlib.Path(path)
@@ -1930,6 +2043,16 @@ class Flasher:
                     self.status.set(wifi_ota_page.AVAILABLE)
                 elif success and operation == "wifi-web":
                     self.status.set(wifi_ota_page.ACCEPTED)
+                elif operation in ("esp-backup", "esp-restore", "esp-restore-settings"):
+                    self.checked = self.auto_checked = None
+                    if operation == "esp-backup":
+                        self.status.set("Копия ESP сохранена и проверена." if success else "Копия ESP не создана.")
+                    elif success and operation == "esp-restore-settings":
+                        self.status.set("Ключ и настройки восстановлены. Прошивка не менялась.")
+                    else:
+                        self.status.set("Запись проверена. Запуск платы проверьте отдельно." if success else
+                                        "Восстановление не подтверждено. Подробности в журнале.")
+                    self.update_summary()
                 elif success and operation == "dfu-reset":
                     self.status.set("Команда отправлена. Проверьте запуск платы и повторите поиск Bluetooth.")
                 else:

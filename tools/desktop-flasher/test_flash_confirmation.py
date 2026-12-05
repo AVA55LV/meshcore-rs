@@ -13,6 +13,7 @@ class FirmwareConfirmationTest(unittest.TestCase):
             file=SimpleNamespace(get=lambda: file), disk=("drive", None) if disk else None,
             root=object(), board=SimpleNamespace(get=lambda: "Heltec T114"),
             address=SimpleNamespace(get=lambda: "chosen board"), target=lambda: "192.0.2.1:5000",
+            erase_flash=Mock(get=Mock(return_value=False)), controls=Mock(),
             selected_device=lambda: {}, firmware_fit=lambda: ("", ""), notice=Mock(), launch=Mock(),
         )
 
@@ -44,3 +45,22 @@ class FirmwareConfirmationTest(unittest.TestCase):
             app.Flasher.start(gui, "export")
         confirm.assert_not_called()
         gui.launch.assert_called_once()
+
+    def test_erase_checkbox_routes_only_full_usb_and_defaults_to_no(self):
+        gui = self.make_ui(app.USB, "board-merged.bin")
+        with patch("app.messagebox.askyesno", return_value=True):
+            app.Flasher.start(gui, "update")
+        self.assertEqual(gui.launch.call_args.args[0], "usb")
+        gui.launch.reset_mock()
+        gui.erase_flash.get.return_value = True
+        with patch("app.messagebox.askyesno", return_value=False) as confirm:
+            app.Flasher.start(gui, "update")
+        self.assertIn("Вся флеш-память будет очищена", confirm.call_args.args[1])
+        gui.erase_flash.set.assert_called_once_with(False)
+        gui.launch.assert_not_called()
+        incompatible = self.make_ui(app.USB, "board.mcfd")
+        incompatible.erase_flash.get.return_value = True
+        with patch("app.messagebox.askyesno") as confirm:
+            app.Flasher.start(incompatible, "update")
+        confirm.assert_not_called()
+        incompatible.launch.assert_not_called()

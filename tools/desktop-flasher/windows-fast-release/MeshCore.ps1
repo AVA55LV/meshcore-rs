@@ -234,7 +234,7 @@ $deviceDetails.Padding = [Windows.Forms.Padding]::new(10, 3, 10, 3)
 $deviceDetails.TextAlign = 'MiddleLeft'
 $deviceDetails.AutoEllipsis = $true
 $find = Add-Control Button 'Найти устройства' 16 224 220 32 $connection
-$help = Add-Control Button 'ИНСТРУКЦИЯ' 244 224 130 32 $connection 'Quiet'
+$help = Add-Control Button 'Справка' 244 224 130 32 $connection 'Quiet'
 $info = Add-Control Button 'Проверить устройство' 572 224 200 32 $connection 'Quiet'
 $info.Anchor = 'Top, Right'
 $usbConsole = Add-Control Button 'USB-консоль…' 16 263 220 32 $connection 'Quiet'
@@ -272,7 +272,9 @@ $fileFit.Anchor = 'Top, Left, Right'
 $fileFit.Visible = $false
 $update = Add-Control Button 'Обновить прошивку' 16 124 756 42 $firmwareCard 'Primary'
 $update.Anchor = 'Top, Left, Right'
-$usbFlash = Add-Control Button 'Установка с нуля / восстановление…' 16 173 338 33 $firmwareCard 'Quiet'
+$eraseFlash = Add-Control CheckBox 'Очистить память перед прошивкой' 16 124 526 26 $firmwareCard
+$eraseFlash.BackColor = $palette.Surface
+$usbFlash = Add-Control Button 'Резервная копия / восстановление' 16 173 338 36 $firmwareCard
 $exportDfu = Add-Control Button 'Сохранить DFU ZIP' 16 173 171 33 $firmwareCard 'Quiet'
 $resetDfu = Add-Control Button 'Перезагрузить плату…' 195 173 246 33 $firmwareCard 'Quiet'
 
@@ -335,9 +337,12 @@ $state = @{
     JournalOpen = $false; JournalHeight = 320; JournalDrag = $null
     ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; DfuResetOutcome = ''; DfuResetError = ''; LibrarySource = 'cm4ker/meshcore-rs'
 }
-$transferModes = @('Download','ExternalDownload','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
+$transferModes = @('EspBackup','EspRestore','EspRestoreSettings','Download','ExternalDownload','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
 $structuredModes = @('AppVersion','UsbDiscovery','Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','UsbCatalogIndex','ExternalDownload','LibrarySync','LibraryCheck')
 $operationTitles = @{
+    EspBackup = 'Сохранение резервной копии ESP'
+    EspRestore = 'Восстановление полной копии ESP'
+    EspRestoreSettings = 'Восстановление ключа и настроек ESP'
     AppVersion = 'Проверка версии MeshCore OTA'
     UsbDiscovery = 'Поиск USB-нод'
     Download = 'Загрузка прошивки из GitHub'
@@ -547,6 +552,11 @@ function Get-Board {
     return $boards[$model.Text]
 }
 
+function Can-EraseEspFlash {
+    return ($method.SelectedIndex -eq 0 -and !(Uses-Uf2Drive) -and
+            (((Get-FirmwareExtension) -eq '.mcfw') -or ([IO.Path]::GetFileName($firmware.Text) -like '*-merged.bin')))
+}
+
 function Set-Controls {
     $busy = $null -ne $state.Process
     foreach ($control in $controls) { $control.Enabled = -not $busy }
@@ -604,6 +614,14 @@ function Set-Controls {
     $showUsbTools = $usb -and -not $drive
     $usbFlash.Visible = $showUsbTools
     $usbFlash.Enabled = -not $busy
+    $eraseContext = if ($showUsbTools) { (Get-ContextKey) + '|' + $firmware.Text } else { '' }
+    if ($eraseFlash.Tag -cne $eraseContext) {
+        $eraseFlash.Tag = $eraseContext
+        $eraseFlash.Checked = $false
+    }
+    $eraseFlash.Visible = $showUsbTools
+    $eraseFlash.Enabled = $showUsbTools -and !$busy -and (Can-EraseEspFlash)
+    if (!(Can-EraseEspFlash)) { $eraseFlash.Checked = $false }
     $info.Visible = -not $dfu
     $info.Text = if ($web) { 'Найти страницу' } else { 'Проверить устройство' }
     $tips.SetToolTip($info, $(if ($web) { 'Проверяет URL, а если он пуст, ищет страницу по 192.168.4.1. Без файла и кода.' } else { 'Читает модель устройства и установленную сборку.' }))
@@ -612,7 +630,7 @@ function Set-Controls {
     $exportDfu.Enabled = -not $busy -and (Get-FirmwareExtension) -eq '.uf2'
     $resetDfu.Visible = $dfu
     $resetDfu.Enabled = [bool](Get-SelectedDfuResetTarget)
-    $update.Text = if ($web) { 'Прошить репитер по Wi-Fi' } elseif ($dfu) { 'Установить UF2 по Bluetooth' } elseif ($drive) { 'Прошить UF2 по USB' } else { 'Обновить прошивку' }
+    $update.Text = if ($web) { 'Прошить репитер по Wi-Fi' } elseif ($dfu) { 'Установить UF2 по Bluetooth' } elseif ($drive) { 'Прошить UF2 по USB' } elseif ($eraseFlash.Checked) { 'Прошить с очисткой' } else { 'Обновить прошивку' }
     $fit = Get-FirmwareFit
     $fileFit.Text = $fit.Text
     $fileFit.ForeColor = if ($fit.Blocked) { $palette.Error } else { $palette.Muted }
@@ -630,9 +648,11 @@ function Set-Controls {
         $info.Enabled = $false
     }
     $gap = [int][Math]::Round(8 * (Get-UiDpi $firmwareCard) / 96)
-    $update.Top = if ($fit) { $fileFit.Bottom + $gap } else { $sources.Bottom + $gap }
+    $rowTop = if ($fit) { $fileFit.Bottom + $gap } else { $sources.Bottom + $gap }
+    $eraseFlash.Top = $rowTop
+    $update.Top = if ($showUsbTools) { $eraseFlash.Bottom + $gap } else { $rowTop }
     foreach ($button in @($usbFlash,$exportDfu,$resetDfu)) { $button.Top = $update.Bottom + $gap }
-    $actionsBottom = if ($showUsbTools -or $dfu -or $drive) { $exportDfu.Bottom } else { $update.Bottom }
+    $actionsBottom = if ($showUsbTools) { $usbFlash.Bottom } elseif ($dfu -or $drive) { $exportDfu.Bottom } else { $update.Bottom }
     $firmwareCard.Height = $actionsBottom + $update.Left
     $page.Height = $firmwareCard.Bottom + $connection.Top
     $clearFile.Enabled = -not $busy -and [bool]$firmware.Text
@@ -706,7 +726,7 @@ function Show-DetailsDialog([string]$title,[string]$message) {
 
 $help.Add_Click({
     $modeIntro = switch ($method.SelectedIndex) {
-        0 { 'Подключите плату кабелем с передачей данных. Выберите COM-порт. Если порт один, программа подставит его сама.', '', 'Для первой установки или восстановления ESP выберите полный образ и откройте «Установка с нуля / восстановление…». Стирание удаляет ключ, настройки, каналы, контакты и сопряжения.', '', 'Для UF2 переведите nRF52 в USB-загрузчик. Нажмите «USB-диск UF2…», выберите его диск и файл для точной модели и роли.' }
+        0 { 'Подключите плату кабелем с передачей данных. Выберите COM-порт. Если порт один, программа подставит его сама.', '', 'Для первой установки ESP выберите полный образ, отметьте «Очистить память перед прошивкой» и нажмите «Обновить прошивку». Стирание удаляет ключ, настройки, каналы, контакты и сопряжения. «Резервная копия / восстановление» сохраняет полный снимок основной флеш-памяти ESP в .mcobak. Восстанавливайте его на плате той же модели и ревизии. Ключ ноды копируется вместе с настройками: не публикуйте архив и не запускайте обе ноды одновременно.', '', 'Для UF2 переведите nRF52 в USB-загрузчик. Нажмите «USB-диск UF2…», выберите его диск и файл для точной модели и роли.' }
         1 { 'Включите Bluetooth и откройте окно обновления на плате. Для репитера MeshCore-RS его можно открыть командой fw ble в консоли.', '', 'Нажмите «Найти Bluetooth-устройства» и выберите MeshCore для обычного обновления или загрузчик nRF52 для UF2. Проверка MeshCore начнётся при выборе. Если устройство показывает PIN, введите его.' }
         2 {
             if (Test-WifiWeb) {
@@ -1913,7 +1933,12 @@ function Select-WifiCompanion($rows) {
 }
 
 function Start-Ota([string]$mode) {
-    if ($state.Process) { return }
+    if ($state.Process -or $mode -eq 'NewNode') { return }
+    if ($mode -eq 'Update' -and $eraseFlash.Checked) {
+        $eraseFlash.Checked = $false
+        if (!(Can-EraseEspFlash)) { Show-Notice 'Для очистки нужен полный образ ESP .mcfw или *-merged.bin.'; return }
+        $mode = 'NewNode'
+    }
     if ($mode -eq 'WifiDiscover') {
         if ($method.SelectedIndex -eq 2 -and !(Test-WifiWeb)) {
             $state.WifiDiscoverKey = Get-ContextKey
@@ -2045,8 +2070,8 @@ function Start-Ota([string]$mode) {
         $merged = $fileName -like '*-merged.bin'
         $direct = $merged -or $fileName -like 'Heltec_v3_*.bin'
         if ($direct -and $mode -eq 'Update') {
-            Show-Notice 'Для этого образа ESP выберите USB и нажмите «Прошить через USB».'
-            return
+            if ($transport -ne 0 -or $drive) { Show-Notice 'Этот образ ESP устанавливается через USB.'; return }
+            $mode = 'USBFlash'
         }
         if ($direct -and -not $merged -and $mode -eq 'NewNode') {
             Show-Notice 'Для полной очистки Heltec V3 выберите *-merged.bin для своей модели.'
@@ -3009,11 +3034,65 @@ function Show-ManualUsb {
     }
 }
 
+function Show-EspBackup([switch]$Restore,[switch]$Full) {
+    if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
+    $target = Get-Target
+    if (!$target) { Show-Notice 'Сначала выберите USB-порт ESP.'; return }
+    $picker = if ($Restore) { New-Object Windows.Forms.OpenFileDialog } else { New-Object Windows.Forms.SaveFileDialog }
+    try {
+        $picker.Filter = 'Копия MeshCore OTA (*.mcobak)|*.mcobak'
+        $picker.DefaultExt = 'mcobak'
+        $folder = Join-Path (Get-WindowsDownloads) 'ota-app\Backups'
+        if (!$Restore) {
+            try { $null = [IO.Directory]::CreateDirectory($folder) } catch { Show-Notice 'Не удалось создать папку копий в «Загрузках». Выберите другое расположение.' }
+            $picker.FileName = ('esp-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.mcobak')
+        }
+        if ([IO.Directory]::Exists($folder)) { $picker.InitialDirectory = $folder }
+        if ($picker.ShowDialog($form) -ne 'OK') { return }
+        $file = $picker.FileName
+    } finally { $picker.Dispose() }
+    $title = if ($Restore -and !$Full) { 'Перенести ключ и настройки' } elseif ($Restore) { 'Восстановить ESP полностью' } else { 'Сохранить полную копию ESP' }
+    $dialog = New-LibraryDialog $title 565 258
+    try {
+        $text = if ($Restore -and !$Full) {
+            "На $target будут заменены ключ и данные: nvs, meshcore, companion. Прошивка не меняется. Нужна точно такая же активная прошивка. Отключите исходную ноду."
+        } elseif ($Restore) {
+            "Память платы на порту $target будет перезаписана целиком, включая настройки и ключ ноды. Отключите исходную ноду. Сверьте модель и ревизию по маркировке."
+        } else {
+            "Будет считана основная флеш-память платы на порту $target. Нода перезапустится в загрузчик. Копия без пароля может содержать секретные данные."
+        }
+        $null = Add-Control Label $text 16 53 531 64 $dialog
+        $null = Add-Control Label 'Модель и ревизия по маркировке платы' 16 119 531 25 $dialog
+        $board = Add-Control TextBox '' 16 144 531 27 $dialog
+        $board.MaxLength = 100
+        $ok = Add-Control Button $(if ($Restore -and !$Full) { 'Записать настройки' } elseif ($Restore) { 'Перезаписать плату' } else { 'Сохранить копию' }) 331 199 216 37 $dialog
+        $ok.DialogResult = 'OK'
+        $ok.Enabled = $false
+        $board.Add_TextChanged({ $ok.Enabled = $board.Text.Trim().Length -ge 3 })
+        $cancel = Add-Control Button 'Отмена' 198 199 123 37 $dialog 'Quiet'
+        $cancel.DialogResult = 'Cancel'
+        $dialog.CancelButton = $cancel
+        if ($dialog.ShowDialog($form) -ne 'OK' -or !$ok.Enabled) { return }
+        $label = $board.Text.Trim()
+    } finally { $dialog.Dispose() }
+    if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive) -or $target -cne (Get-Target)) {
+        Show-Notice 'USB-порт изменился. Начните заново.'
+        return
+    }
+    if ($Restore) {
+        $scope = if ($Full) { 'full' } else { 'settings' }
+        $op = if ($Full) { 'EspRestore' } else { 'EspRestoreSettings' }
+        Start-Engine $op 'esp_backup.py' @('restore',$file,'--port',$target,'--board',$label,'--scope',$scope,'--confirm-replace-flash')
+    } else {
+        Start-Engine 'EspBackup' 'esp_backup.py' @('save',$file,'--port',$target,'--board',$label)
+    }
+}
+
 function Show-UsbRecovery {
     if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
     $dialog = New-Object Windows.Forms.Form
     try {
-        $dialog.Text = 'Установка с нуля / восстановление'
+        $dialog.Text = 'Резервная копия / восстановление'
         $dialog.Icon = $form.Icon
         $dialog.Font = $form.Font
         $dialog.StartPosition = 'CenterParent'
@@ -3021,23 +3100,29 @@ function Show-UsbRecovery {
         $dialog.AutoScaleMode = 'Dpi'
         $dialog.BackColor = $palette.Surface
         $dialog.FormBorderStyle = 'FixedDialog'
-        $dialog.ClientSize = [Drawing.Size]::new(500,216)
+        $dialog.ClientSize = [Drawing.Size]::new(500,316)
         $dialog.MinimizeBox = $false
         $dialog.MaximizeBox = $false
-        $restore = Add-Control Button 'Восстановить без полной очистки' 16 15 468 40 $dialog
+        $backupEsp = Add-Control Button 'Сохранить полную копию ESP…' 16 15 468 40 $dialog 'Primary'
+        $backupEsp.DialogResult = 'Abort'
+        $restoreEsp = Add-Control Button 'Перенести ключ и настройки…' 16 65 468 40 $dialog
+        $restoreEsp.DialogResult = 'Ignore'
+        $fullEsp = Add-Control Button 'Восстановить ESP полностью…' 16 115 468 40 $dialog 'Quiet'
+        $fullEsp.DialogResult = 'No'
+        $restore = Add-Control Button 'Восстановить прошивку без полной очистки' 16 165 468 40 $dialog 'Quiet'
         $restore.DialogResult = 'Yes'
-        $erase = Add-Control Button 'Установить со стиранием данных…' 16 65 468 40 $dialog
-        $erase.DialogResult = 'No'
-        $manual = Add-Control Button 'Модель не определилась / выбрать вручную…' 16 115 468 40 $dialog
+        $manual = Add-Control Button 'Модель не определилась / выбрать вручную…' 16 215 468 40 $dialog 'Quiet'
         $manual.DialogResult = 'Retry'
-        $close = Add-Control Button 'Отмена' 360 170 124 35 $dialog 'Quiet'
+        $close = Add-Control Button 'Отмена' 360 270 124 35 $dialog 'Quiet'
         $close.DialogResult = 'Cancel'
         $dialog.ActiveControl = $close
         $dialog.CancelButton = $close
         switch ($dialog.ShowDialog($form)) {
             'Yes' { Start-Ota 'USBFlash' }
-            'No' { Show-FactoryFiles }
             'Retry' { Show-ManualUsb }
+            'Abort' { Show-EspBackup }
+            'Ignore' { Show-EspBackup -Restore }
+            'No' { Show-EspBackup -Restore -Full }
         }
     } finally { $dialog.Dispose() }
 }
@@ -3046,6 +3131,7 @@ $usbConsole.Add_Click({ Show-UsbConsole })
 $usbFlash.Add_Click({ Show-UsbRecovery })
 $find.Add_Click({ if ($method.SelectedIndex -eq 2) { Start-Ota 'WifiDiscover' } else { Start-Ota 'List' } })
 $info.Add_Click({ if (Test-WifiWeb) { Start-Ota 'WifiWebFind' } else { Start-Ota 'Info' } })
+$eraseFlash.Add_CheckedChanged({ if ($eraseFlash.Checked) { $update.Text = 'Прошить с очисткой' } elseif ($update.Text -eq 'Прошить с очисткой') { $update.Text = 'Обновить прошивку' } })
 $update.Add_Click({ Start-Ota 'Update' })
 $catalog.Add_Click({ Start-Ota 'Catalog' })
 $exportDfu.Add_Click({ Start-Ota 'Export' })

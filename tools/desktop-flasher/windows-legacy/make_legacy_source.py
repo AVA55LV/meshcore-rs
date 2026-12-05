@@ -9,7 +9,7 @@ base, single, target = map(Path, sys.argv[1:])
 target.mkdir(parents=True, exist_ok=True)
 engine=target/'engine'
 engine.mkdir(exist_ok=True)
-names='usb_flash.py ota_app.py meshcore_ota.py firmware_catalog.py firmware_library.py nrf_flash.py ble_scan.py desktop_connections.py wifi_ota_page.py wifi_discovery.py usb_text_console.py'.split()
+names='esp_backup.py usb_flash.py ota_app.py meshcore_ota.py firmware_catalog.py firmware_library.py nrf_flash.py ble_scan.py desktop_connections.py wifi_ota_page.py wifi_discovery.py usb_text_console.py'.split()
 for name in names:
     text=(base/name).read_text(encoding="utf-8-sig")
     body=ast.parse(text).body
