@@ -5,6 +5,7 @@ on:
     paths:
       - "tools/android-flasher/**"
       - "tools/desktop-flasher/**"
+      - "tools/ui-previews/**"
       - ".github/workflows/meshcore-ota-previews.yml"
   workflow_dispatch:
 permissions:
@@ -19,25 +20,17 @@ jobs:
     if: github.repository == 'AVA55LV/meshcore-rs' && (github.ref == 'refs/heads/meshcore-ota-preview' || github.ref == 'refs/heads/meshcore-ota-clean')
     runs-on: windows-2025
     timeout-minutes: 12
-    defaults:
-      run:
-        working-directory: tools/desktop-flasher
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Capture the current Windows UI using its test fixture
+      - name: Capture the main window and Wi-Fi repeater mode
         shell: pwsh
-        run: |
-          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File ./windows/MeshCore.ps1 -PreviewPath "$env:RUNNER_TEMP/ota-app-Windows.png"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File ./windows-fast-release/MeshCore.ps1 -PreviewPath "$env:RUNNER_TEMP/ota-app-Windows-legacy.png"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-Item "$env:RUNNER_TEMP/ota-app-Windows.png").Length -lt 2000) { throw 'Preview missing or empty' }
+        run: ./tools/ui-previews/capture_windows.ps1 "$env:RUNNER_TEMP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ota-app-current-Windows-preview
-          path: ${{ runner.temp }}/ota-app-Windows*.png
+          name: meshcore-ota-windows-screens
+          path: ${{ runner.temp }}/windows-*.png
           if-no-files-found: error
 
   android:
@@ -85,14 +78,11 @@ jobs:
           disable-animations: true
           script: |
             adb install "$RUNNER_TEMP/ota-preview.apk"
-            adb shell am start -W -n ru.ommesh.otg/.MainActivity
-            sleep 3
-            adb exec-out screencap -p > "$RUNNER_TEMP/ota-app-Android.png"
-            test "$(wc -c < "$RUNNER_TEMP/ota-app-Android.png")" -gt 2000
+            python3 tools/ui-previews/capture_android.py "$RUNNER_TEMP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ota-app-current-Android-preview
-          path: ${{ runner.temp }}/ota-app-Android.png
+          name: meshcore-ota-android-screens
+          path: ${{ runner.temp }}/android-*.png
           if-no-files-found: error
 
   desktop:
