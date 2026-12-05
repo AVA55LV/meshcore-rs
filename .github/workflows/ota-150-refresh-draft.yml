@@ -1,4 +1,4 @@
-name: Verify button-style builds and refresh only the existing private draft
+name: Verify the USB, backup and catalog builds and refresh only the existing private draft
 on:
   push:
     branches: [ota-app-v150]
@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify_and_stage:
-    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == 'a1c11461266e6e94f17e624510ebd142b7e1cb6f'
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == '57bb9d07115fda8b5fbd9db6f8447f515b4e4f7a'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 160); do
             ok=1
-            for id in 47526005596 47525204103 47526005641; do
+            for id in 47529277453 47529254722 47529277574; do
               read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '[.status,.conclusion // "pending"]|join(" ")')
               echo "$id: $status $conclusion"
               if [[ "$status" != completed ]]; then ok=0
@@ -49,7 +49,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 tools/ota-app/finalize_buttons.py \
-            47526005596 407266c2667c18bca3ea26088da8d0ca34e54da0 \
-            47525204103 551a7ad23b6e1fbaf4cabe875a4cfbc53af15443 \
-            tools/ota-app/RELEASE-1.5.0.md "$OTA_VERIFY_TOOLS"
+          python3 tools/ota-app/finalize_ux_followup.py \
+            47529277453 cf8d847d8ad48eb92f7d2753f7a9370858236d91 \
+            47529254722 f24309d73540c3f5dc654f333f1f76e021444485 \
+            tools/ota-app/RELEASE-1.5.0-UX.md "$OTA_VERIFY_TOOLS"
