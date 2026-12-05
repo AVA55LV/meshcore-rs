@@ -7,9 +7,9 @@ foreach ($name in @('windows/MeshCore.ps1','windows-fast-release/MeshCore.ps1'))
     $functions = $ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-            $node.Name -in @('Get-DetectedCatalogBoard','Get-ExactExternalModel','Test-DownloadedAsset','Complete-FirmwareDownload','Select-AutoUsbConsolePort','Get-FirmwareFit','Can-EraseEspFlash','Test-FullEspBin')
+            $node.Name -in @('Get-DetectedCatalogBoard','Get-ExactExternalModel','Test-DownloadedAsset','Complete-FirmwareDownload','Select-AutoUsbConsolePort','Get-FirmwareFit','Can-EraseEspFlash','Test-FullEspBin','Test-EspAppBin')
     },$true)
-    if ($functions.Count -ne 8) { throw 'Required selection logic missing' }
+    if ($functions.Count -ne 9) { throw 'Required selection logic missing' }
     foreach ($fn in $functions) { . ([scriptblock]::Create($fn.Extent.Text)) }
     if ((Select-AutoUsbConsolePort @('COM7','COM9') 'COM9') -ne 'COM9' -or
         (Select-AutoUsbConsolePort @('COM7') '') -ne 'COM7' -or
@@ -55,7 +55,7 @@ foreach ($name in @('windows/MeshCore.ps1','windows-fast-release/MeshCore.ps1'))
         $firmware.Text = Join-Path $root 'Другой-update.bin'
         if (!(Get-FirmwareFit).Blocked) { throw 'Unapproved BIN schema must not open USB flashing' }
         $firmware.Text = Join-Path $root $external.name
-        if (!(Can-EraseEspFlash)) { throw 'Full merged BIN must allow erase' }
+        if (Can-EraseEspFlash) { throw 'Filename alone must not permit full erase' }
         $firmware.Text = Join-Path $root 'custom.bin'
         $image = New-Object byte[] 65572
         $image[0] = 0xe9
@@ -76,6 +76,27 @@ foreach ($name in @('windows/MeshCore.ps1','windows-fast-release/MeshCore.ps1'))
         if (!(Test-DownloadedAsset $unsupported $firmware.Text $state.Device $true) -or !(Get-FirmwareFit).Blocked) {
             throw 'Unknown BIN may be selected but must not be flashable'
         }
+        $esp = @{name='omcasm-esp-app.bin';source='cm4ker/omcasm';format='.bin';board=1;role=2;kind='esp-app';export_only=$false}
+        $nrf = @{name='omcasm-nrf.bin';source='cm4ker/omcasm';format='.bin';board=9;role=2;kind='nrf-bin';export_only=$true}
+        $installer = @{name='omcasm-installer.bin';source='cm4ker/omcasm';format='.bin';board=9;role=0;kind='installer';export_only=$true}
+        $appHeader = New-Object byte[] 36
+        $appHeader[0] = 0xe9; $appHeader[12] = 9
+        [Array]::Copy([BitConverter]::GetBytes([uint32]0xabcd5432L),0,$appHeader,32,4)
+        foreach ($asset in @($esp,$nrf,$installer)) { [IO.File]::WriteAllBytes((Join-Path $root $asset.name),$appHeader) }
+        $firmware.Text = Join-Path $root $esp.name
+        if (!(Test-DownloadedAsset $esp $firmware.Text $null $false) -or (Get-FirmwareFit).Blocked -or (Can-EraseEspFlash)) {
+            throw 'USB must select a valid ESP app without MeshCore discovery, without enabling erase'
+        }
+        foreach ($asset in @($nrf,$installer)) {
+            if (Test-DownloadedAsset $asset (Join-Path $root $asset.name) $null $false) {
+                throw 'OMCASM export-only BIN was attached'
+            }
+        }
+        $method.SelectedIndex = 1
+        if (Test-DownloadedAsset $esp $firmware.Text $null $false) { throw 'USB-only BIN attached to BLE' }
+        $method.SelectedIndex = 2
+        if (Test-DownloadedAsset $esp $firmware.Text $null $false) { throw 'USB-only BIN attached to TCP' }
+        $method.SelectedIndex = 0
         $firmware.Text = $original
         if (Test-DownloadedAsset $external (Join-Path $root $external.name) @{board=1;model='Heltec V4 R8';role=2} $true) { throw 'External variant mismatch accepted' }
         if (Test-DownloadedAsset $delta (Join-Path $root $delta.name) @{board=1;role=2;build=116} $false) { throw 'Wrong delta base accepted' }

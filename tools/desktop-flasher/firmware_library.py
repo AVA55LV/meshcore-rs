@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from firmware_catalog import (API, API_ROOT, MESHCORE_RS, OMCASM, SOURCES, omcasm_uf2_name,
+from firmware_catalog import (API, API_ROOT, MESHCORE_RS, OMCASM, SOURCES, omcasm_uf2_name, OMCASM_UF2_BOARDS, omcasm_bin_identity,
                               BOARDS, ROLES, ROLE_LABELS, UF2_BOARDS, MAX_SIZE, EXTERNAL_SOURCES,
                               BUILD_NUMBER, DELTA_BASE, asset_url, build_number, download_data,
                               fetch, update_issue, validate_firmware)
@@ -102,7 +102,10 @@ def owned_path(path, root):
 
 def identify_name(name, source=MESHCORE_RS):
     if source == OMCASM:
-        for board in UF2_BOARDS:
+        raw = omcasm_bin_identity(name)
+        if raw:
+            return dict(raw,name=name,format=".bin",base=0)
+        for board in OMCASM_UF2_BOARDS:
             for role in ROLES:
                 if name == omcasm_uf2_name(board, role):
                     return dict(name=name, board=board, role=role, format=".uf2", base=0)
@@ -132,7 +135,7 @@ def build_index(releases, source=MESHCORE_RS):
         assets = []
         for metadata in release["assets"]:
             asset = identify_name(metadata["name"], source)
-            if not asset or not 0 < metadata["size"] <= MAX_SIZE or (asset["format"] != ".uf2" and not build):
+            if not asset or not 0 < metadata["size"] <= MAX_SIZE or (asset["format"] not in (".uf2",".bin") and not build):
                 continue
             asset.update(tag=tag, build=build, prerelease=prerelease, size=metadata["size"], source=source,
                          url=metadata["browser_download_url"], digest=metadata.get("digest") or "")
@@ -153,11 +156,12 @@ def usb_console_board(model):
 
 
 def usb_catalog_files(data,board,role,testing):
-    if role not in data.get("roles",(1,2)):
+    if role and role not in data.get("roles",(1,2)):
         return []
-    formats=(".bin",".uf2",".zip") if data.get("external") else (".mcfw",".uf2")
+    formats=(".bin",".uf2",".zip") if data.get("external") else (
+        (".mcfw",".mcfd",".uf2",".bin") if data.get("source")==OMCASM else (".mcfw",".uf2"))
     return [asset for release in data["versions"] if bool(release["prerelease"]) == bool(testing)
-            for asset in release["assets"] if asset["role"] == role and
+            for asset in release["assets"] if (not role or asset["role"] == role) and
             asset["format"] in formats and (not board or asset["board"] == board)]
 
 
@@ -178,6 +182,8 @@ def write_json(path, data):
 
 
 def library_dir(directory, source):
+    if source in EXTERNAL_FOLDERS:
+        return Path(directory) / EXTERNAL_FOLDERS[source]
     if source not in SOURCES:
         raise ValueError("Неизвестный источник прошивок.")
     return Path(directory) / ("library-omcasm" if source == OMCASM else "library")
@@ -185,9 +191,9 @@ def library_dir(directory, source):
 
 def index(directory=None, *, source=MESHCORE_RS):
     directory = new_root(directory)
-    url = API if source == MESHCORE_RS else API_ROOT + source + "/releases?per_page=20"
     catalog_path = owned_path(library_dir(directory, source) / "catalog.json", directory)
-    versions = build_index(json.loads(fetch(url)), source)
+    catalog = github_catalog_index(source)
+    versions = catalog["versions"]
     if not versions:
         raise ValueError("В выпусках GitHub не найдено файлов для офлайн-набора.")
     write_json(catalog_path, versions)
@@ -195,7 +201,7 @@ def index(directory=None, *, source=MESHCORE_RS):
         {**version, "assets": [{k: a[k] for k in ("board", "role", "size")} for a in version["assets"]]}
         for version in versions
     ]
-    return dict(versions=brief, boards=BOARD_LABELS, source=source)
+    return dict(versions=brief, boards=catalog["boards"], source=source, roles=catalog.get("roles",(1,2)))
 
 
 UPSTREAM_ASSET = re.compile(r"^(.+?)_(companion_radio_(?:ble|usb|wifi)|repeater|room_server)-v[0-9][A-Za-z0-9._-]*[.](?:uf2|bin|zip)$", re.I)
@@ -282,7 +288,25 @@ def store_external(asset, source, directory=None, *, progress=None):
             write_new(dest,data)
     except FileExistsError as e:
         raise ValueError("Файл появился в папке во время загрузки. Существующий файл не заменён.") from e
+    record=dict(asset, build=0, base=0, format=Path(asset["name"]).suffix.casefold())
+    model,role=external_asset(record,source)
+    record.update(model=model,role=role,export_only=True)
+    write_json(owned_path(dest.with_name(dest.name+".json"),root),record)
     return dest
+
+
+def external_record(path, source):
+    if not path.is_file() or path.is_symlink() or path.stat().st_size>8192:
+        return None
+    record=json.loads(path.read_bytes())
+    if not isinstance(record,dict):
+        return None
+    model,role=external_asset(record,source)
+    file=path.with_suffix("")
+    if file.name!=record["name"] or path.parent.name!="release-"+record["tag"] or not file.is_file() or file.is_symlink() or file.stat().st_size!=record["size"]:
+        return None
+    return dict(record,model=model,role=role,board=0,build=0,base=0,export_only=True,
+        format=file.suffix.casefold(),path=str(file.resolve()))
 
 
 def paths(asset, directory):
@@ -297,7 +321,9 @@ def make_record(asset, data):
     record = {k: asset[k] for k in ("name", "board", "role", "format", "base", "tag", "build", "prerelease", "size")}
     record["source"] = asset.get("source", MESHCORE_RS)
     record["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
-    if record["format"] != ".uf2":
+    if record["source"]==OMCASM and record["format"]==".bin":
+        record.update(omcasm_bin_identity(record["name"]))
+    if record["format"] in (".mcfw",".mcfd"):
         record["image_size"] = int.from_bytes(data[12:16], "little")
     if record["format"] == ".mcfd":
         count = 53 + data[52]
@@ -354,18 +380,22 @@ def verify(path, digest, directory=None, *, legacy=None, source=None):
                 parts = file.relative_to(candidate).parts
                 if len(parts) not in (2, 3) or not parts[-2].startswith("release-"):
                     break
-                origin = OMCASM if parts[0] in ("library-omcasm", "omcasm") else MESHCORE_RS
+                origin = next((s for s,folder in EXTERNAL_FOLDERS.items() if parts[0]==folder),
+                              OMCASM if parts[0] in ("library-omcasm", "omcasm") else MESHCORE_RS)
                 if source is not None and source != origin:
                     break
                 record_path = file.with_name(file.name + ".json")
-                if parts[0] in ("library", "library-omcasm"):
+                if origin in EXTERNAL_FOLDERS:
+                    record=external_record(record_path,origin)
+                elif parts[0] in ("library", "library-omcasm"):
                     record = read_record(record_path, origin)
                 else:
                     record = legacy_record(file, origin)
                 if record and record["digest"] == digest and record["path"] == str(file):
                     data = file.read_bytes()
                     if "sha256:" + hashlib.sha256(data).hexdigest() == digest:
-                        validate_firmware(record, data)
+                        if origin not in EXTERNAL_FOLDERS:
+                            validate_firmware(record, data)
                         return file
                 break
     except (OSError, ValueError):
@@ -417,7 +447,17 @@ def sync(tag, board, role, directory=None, *, source=MESHCORE_RS, progress=None)
             progress(done + current, total)
 
         try:
-            _, fresh = store(asset, directory, progress=report if progress else None)
+            if source in EXTERNAL_FOLDERS:
+                root=new_root(directory)
+                destination=root/EXTERNAL_FOLDERS[source]/("release-"+tag)/asset["name"]
+                try:
+                    verify(destination,asset["digest"],directory,source=source)
+                    fresh=False
+                except ValueError:
+                    store_external(asset, source, directory, progress=report if progress else None)
+                    fresh=True
+            else:
+                _, fresh = store(asset, directory, progress=report if progress else None)
         except (OSError, ValueError) as exc:
             raise ValueError(f"В наборе сохранено {downloaded + existing} из {len(plan)} файлов. {asset['name']}. {exc}") from exc
         downloaded += int(fresh)
@@ -430,7 +470,7 @@ def sync(tag, board, role, directory=None, *, source=MESHCORE_RS, progress=None)
 
 def legacy_record(path, source=MESHCORE_RS):
     asset = identify_name(path.name, source)
-    if not asset or not path.is_file() or path.is_symlink() or not 0 < path.stat().st_size <= MAX_SIZE:
+    if not asset or asset["format"]==".bin" or not path.is_file() or path.is_symlink() or not 0 < path.stat().st_size <= MAX_SIZE:
         return None
     data = path.read_bytes()
     build = struct.unpack_from("<I", data, 8)[0] if asset["format"] != ".uf2" and len(data) >= 12 else 0
@@ -451,11 +491,13 @@ def records(directory, source=MESHCORE_RS):
             continue
         for path in sorted(folder.glob("*.json")):
             try:
-                record = read_record(path, source)
+                record = external_record(path,source) if source in EXTERNAL_FOLDERS else read_record(path, source)
                 if record:
                     yield record
             except (OSError, ValueError):
                 continue
+    if source in EXTERNAL_FOLDERS:
+        return
     legacy_dir = root / "omcasm" if source == OMCASM else root
     if legacy_dir.resolve() != legacy_dir:
         return
@@ -511,6 +553,8 @@ def local_issue(device, asset):
 
 
 def file_label(asset):
+    if asset.get("source") in EXTERNAL_FOLDERS or asset.get("source")==OMCASM:
+        return f"{asset['tag']} · {asset['name']}"
     version = f"r{asset['build']}" if asset["build"] else asset["tag"]
     if asset["format"] == ".mcfd":
         kind = f"Дельта .mcfd · r{asset['base']} → {version}"
@@ -540,7 +584,7 @@ def saved(context, directory=None, *, legacy=None):
             yield asset
         if old is not None and old != directory:
             for asset in records(old, source):
-                if (asset["name"], asset["digest"], asset["build"]) not in current:
+                if source not in EXTERNAL_FOLDERS and (asset["name"], asset["digest"], asset["build"]) not in current:
                     migrated = migrate_record(asset, directory, source, old)
                     if migrated:
                         yield migrated
@@ -548,19 +592,26 @@ def saved(context, directory=None, *, legacy=None):
     for asset in candidates():
         key = asset["name"], asset["digest"], asset["build"]
         all_files.add(key)
-        if (asset["format"] not in formats or (board and asset["board"] != board) or
-                (role and asset["role"] != role) or
-                (device and asset["format"] != ".uf2" and asset["role"] != device["role"])):
+        matches_board = not board or asset["board"]==board
+        matches_role = not role or asset["role"]==role
+        matches_role = matches_role and (not device or asset["format"]==".uf2" or asset["role"]==device["role"])
+        fits = asset["format"] in formats and matches_board and matches_role
+        if source==OMCASM and asset["format"]==".bin":
+            fits = bool(context.get("usb")) and matches_board and matches_role and asset.get("kind")=="esp-app"
+        archive = bool(asset.get("export_only") or not fits)
+        if archive and not (source==OMCASM or source in EXTERNAL_FOLDERS or context.get("browse_all")):
             continue
         if key in selected:
             continue
-        issue = local_issue(device, asset) if device and asset["format"] != ".uf2" else ""
+        issue = local_issue(device, asset) if not archive and device and asset["format"] in (".mcfw",".mcfd") else ""
         usb_install = (context.get("usb") and asset["format"] == ".mcfw" and asset["board"] in (1, 2, 3, 6, 8))
-        selected[key] = dict(asset, model=BOARD_LABELS[asset["board"]], role_title=ROLE_LABELS[asset["role"]],
-                             issue=issue, enabled=not issue or bool(usb_install), recommended=False)
+        selected[key] = dict(asset, model=asset.get("model",BOARD_LABELS.get(asset["board"],"")),
+                             role_title=ROLE_LABELS.get(asset["role"],"Сервер комнат" if asset["role"]==3 else "Установщик"),
+                             issue=issue or ("Только скачивание / экспорт" if archive else ""),
+                             export_only=archive, enabled=not archive and (not issue or bool(usb_install)), recommended=False)
     files = sorted(selected.values(), key=lambda a: (a["issue"] != "", a["prerelease"], -a["build"],
                                                      a["format"] != ".mcfd", a["model"], a["role"], -a["base"], a["name"].casefold()))
-    candidate = next((a for a in files if not a["issue"] and a["format"] != ".uf2"), None)
+    candidate = next((a for a in files if not a["issue"] and a["format"] in (".mcfw",".mcfd")), None)
     if device and candidate:
         candidate["recommended"] = True
     for asset in files:

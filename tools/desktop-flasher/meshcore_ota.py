@@ -93,8 +93,17 @@ def is_merged_esp_file(path):
 
 
 def is_direct_esp_file(path):
-    name = pathlib.Path(path).name.casefold()
-    return name.endswith("-merged.bin") or (name.startswith("heltec_v3_") and name.endswith(".bin"))
+    path=pathlib.Path(path)
+    if path.suffix.casefold()!=".bin":
+        return False
+    if path.name.casefold().endswith("-merged.bin"):
+        return True
+    try:
+        with path.open("rb") as stream:
+            header=stream.read(36)
+        return len(header)==36 and header[0]==0xe9 and int.from_bytes(header[12:14],"little") in (9,13)
+    except OSError:
+        return False
 
 
 def load_firmware(path):

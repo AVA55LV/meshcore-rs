@@ -11,10 +11,12 @@ import app
 def make_esp_bin(path, *, full=False):
     data = bytearray(36)
     data[0] = 0xe9
+    data[12:14] = b"\x09\x00"
     data[32:] = bytes.fromhex("3254cdab")
     if full:
         image = bytearray(0x10000) + data
         image[0] = 0xe9
+        image[12:14] = b"\x09\x00"
         image[0x8000:0x8002] = b"\xaa\x50"
         data = image
     path.write_bytes(data)
@@ -174,7 +176,8 @@ class TkParityTest(unittest.TestCase):
                                     context or self.ui.download_context(), present)
 
         attach()
-        self.assertEqual(self.ui.file.get(), "")
+        self.assertEqual(self.ui.file.get(), file)  # ESP ROM port, no running MeshCore needed.
+        self.ui.file.set("")
         self.ui.checked = app.USB, "/dev/mock", dict(board=7, role=2, model="Heltec V3", summary="Heltec V3")
         attach(role=1)
         attach(model="Heltec V3 OLED")
@@ -207,8 +210,10 @@ class TkParityTest(unittest.TestCase):
             root = Path(folder)
             smartui = make_esp_bin(root / "Heltec_V4.3_UI_0.22-update.bin")
             renamed = make_esp_bin(root / "renamed.bin", full=True)
-            unknown = make_esp_bin(root / "another.bin")
-            fake = make_esp_bin(root / "heltec_v3-invalid-merged.bin")
+            unknown = str(root / "another.bin")
+            Path(unknown).write_bytes(b"not an ESP image")
+            fake = str(root / "heltec_v3-invalid-merged.bin")
+            Path(fake).write_bytes(b"not an ESP image")
 
             self.ui.checked = app.USB, "/dev/mock", dict(board=1, role=2, model="Heltec V4", summary="Heltec V4")
             self.ui.attach_download(smartui, asset, self.ui.download_context())
@@ -221,6 +226,15 @@ class TkParityTest(unittest.TestCase):
             launch.assert_called_once_with("usb", app.USB, "/dev/mock", smartui, None)
             launch.reset_mock()
 
+            no_runtime = make_esp_bin(root / "unbranded-esp.bin")
+            self.ui.checked = None
+            self.ui.attach_download(no_runtime, dict(source=app.firmware_catalog.OMCASM, board=1, role=2,
+                                                     kind="esp-app"), self.ui.download_context())
+            self.assertEqual(self.ui.file.get(), no_runtime)
+            self.ui.start("update")
+            launch.assert_called_once_with("usb", app.USB, "/dev/mock", no_runtime, None)
+            launch.reset_mock()
+            self.ui.checked = app.USB, "/dev/mock", dict(board=1, role=2, model="Heltec V4.3 OLED", summary="Heltec V4.3 OLED")
             self.ui.attach_download(renamed, asset, self.ui.download_context())
             self.assertEqual(self.ui.file.get(), renamed)
             self.assertNotIn("disabled", self.ui.erase_toggle.state())
@@ -245,6 +259,61 @@ class TkParityTest(unittest.TestCase):
             self.ui.file.set(smartui)
             self.ui.start("update")
             launch.assert_not_called()
+
+    def test_four_catalog_sources_in_every_mode_without_device(self):
+        expected = tuple(app.firmware_catalog.GITHUB_SOURCE_LABELS.items())
+        self.assertEqual(len(expected), 4)
+        for transport, web in ((app.USB, False), (app.TCP, False), (app.TCP, True), (app.BLE, False)):
+            self.ui.pick_mode(transport)
+            if transport == app.TCP:
+                self.ui.pick_wifi_role(app.WIFI_REPEATER if web else app.WIFI_COMPANION)
+            self.ui.address.set("")
+            with patch.object(app.tk.Menu, "tk_popup"), patch.object(self.ui, "launch") as launch:
+                for widget, open_menu, operation in ((self.ui.github,self.ui.select_catalog_source,"catalog-usb-index"),
+                                                     (self.ui.offline,self.ui.open_library,"library")):
+                    open_menu()
+                    menu = self.ui._source_menus[widget]
+                    self.assertEqual(tuple(menu.entrycget(i, "label") for i in range(len(expected))),
+                                     tuple(label for _, label in expected))
+                    for i, (source, _) in enumerate(expected):
+                        menu.invoke(i)
+                        op, method, value, _ = launch.call_args.args
+                        self.assertEqual((op, method), (operation, transport))
+                        self.assertEqual(value if widget == self.ui.github else value["source"], source)
+                        if widget == self.ui.offline:
+                            self.assertTrue(value["browse_all"])
+
+    def test_omcasm_test_only_assets_browse_and_download_without_board(self):
+        self.ui.pick_mode(app.BLE)
+        repo = app.firmware_catalog.OMCASM
+        raw = dict(source=repo, name="t096-raw.bin", tag="r10", board=9, role=2, format=".bin",
+                   kind="nrf-bin", export_only=True)
+        esp = dict(source=repo, name="esp.bin", tag="r10", board=1, role=1, format=".bin", kind="esp-app")
+        data = dict(source=repo, boards={1:"Heltec V4", 9:"Heltec T096"}, roles=(1,2),
+                    versions=[dict(prerelease=True, assets=[raw, esp])])
+        dialog = self.ui.show_usb_catalog(data)
+        def walk(parent):
+            for widget in parent.winfo_children():
+                yield widget
+                yield from walk(widget)
+        files = next(widget for widget in walk(dialog) if isinstance(widget, tk.Listbox))
+        self.assertEqual(files.size(), 2)
+        self.assertIn("только скачивание", files.get(0))
+        action = next(widget for widget in walk(dialog) if isinstance(widget, app.ttk.Button) and
+                      widget.cget("text") == "Скачать")
+        with patch.object(self.ui, "launch") as launch:
+            action.invoke()
+            launch.assert_called_once_with("download", app.BLE, raw, "")
+        self.ui.pick_mode(app.USB)
+        self.ui.address.set("/dev/mock")
+        self.ui.attach_download(raw["name"], raw, self.ui.download_context())
+        self.assertEqual(self.ui.file.get(), "")
+        self.ui.show_library(dict(source=repo, total=1, device="", files=[dict(raw, enabled=True,
+                             label=raw["name"], issue="")]))
+        dialog = self.root.grab_current()
+        choose = next(widget for widget in walk(dialog) if isinstance(widget, app.ttk.Button) and
+                      widget.cget("text") == "Выбрать")
+        self.assertIn("disabled", choose.state())
 
     def test_catalog_recommendation_is_opt_out_and_external_ids_are_local(self):
         dev = dict(board=2, role=2, model="Heltec V3", summary="Heltec V3")

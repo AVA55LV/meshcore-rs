@@ -15,7 +15,7 @@ class UsbCatalogBrowser(unittest.TestCase):
         self.assertEqual(usb_catalog_files(index,1,2,False),[comp])
         self.assertEqual(usb_catalog_files(index,1,1,True),[test])
         self.assertEqual(usb_catalog_files(index,0,1,False),[rep,other])
-        self.assertEqual(usb_catalog_files(index,1,0,False),[])
+        self.assertEqual([a["name"] for a in usb_catalog_files(index,1,0,False)],["rep","comp"])
 
     def test_detected_name_is_only_a_model_default(self):
         self.assertEqual(usb_console_board("Heltec V4.3 OLED"),1)

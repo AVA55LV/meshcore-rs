@@ -376,7 +376,7 @@ $state = @{
     AutoCheckKey = ''; QueuedDeviceKey = ''; PendingUpdate = $null
     WifiModeChosen = $false; WifiCheckKey = ''; WifiCheckResult = ''; WifiCatalogSource = ''; WifiCatalogBoard = 0; WifiDiscoverKey = ''; WifiProbeUrl = ''
     JournalOpen = $false; JournalHeight = 320; JournalDrag = $null
-    ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; DfuResetOutcome = ''; DfuResetError = ''; LibrarySource = 'cm4ker/meshcore-rs'
+    ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; DfuResetOutcome = ''; DfuResetError = ''; LibrarySource = 'cm4ker/meshcore-rs'; PendingLibraryCheck = $null; SelectedCatalogBin = $null
 }
 $transferModes = @('EspBackup','EspRestore','EspRestoreSettings','EspRestoreSettingsOnly','EspRestoreKeyOnly','Download','ExternalDownload','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
 $structuredModes = @('AppVersion','UsbDiscovery','Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','UsbCatalogIndex','ExternalDownload','LibrarySync','LibraryCheck')
@@ -520,7 +520,6 @@ function Get-ContextKey {
 
 function Test-FullEspBin([string]$path) {
     if (!$path -or [IO.Path]::GetExtension($path) -ine '.bin') { return $false }
-    if ([IO.Path]::GetFileName($path) -like '*-merged.bin') { return $true }
     try {
         $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($path))
         try {
@@ -534,15 +533,32 @@ function Test-FullEspBin([string]$path) {
     } catch { return $false }
 }
 
+function Test-EspAppBin([string]$path) {
+    if (!$path -or [IO.Path]::GetExtension($path) -ine '.bin') { return $false }
+    try {
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($path))
+        try {
+            $head = $reader.ReadBytes(36)
+            return $head.Length -eq 36 -and $head[0] -eq 0xe9 -and
+                [BitConverter]::ToUInt16($head,12) -in @(9,13) -and
+                [BitConverter]::ToUInt32($head,32) -eq 0xabcd5432L
+        } finally { $reader.Dispose() }
+    } catch { return $false }
+}
+
 function Get-FirmwareFit {
     if ($method.SelectedIndex -eq 0 -and $firmware.Text -and (Get-FirmwareExtension) -eq '.bin') {
         $bin = [IO.Path]::GetFileName($firmware.Text)
         if ($bin -ieq 'Heltec_V4.3_UI_0.22-update.bin') {
             return @{Blocked=$false; Text='SmartUI V4.3 OLED: загрузчик проверит разметку. Полная очистка недоступна.'}
         }
-        if (!(Test-FullEspBin $firmware.Text) -and $bin -notlike 'Heltec_v3_*.bin') {
-            return @{Blocked=$true; Text='BIN выбран, но схема записи этого файла не поддерживается.'}
+        if (Test-FullEspBin $firmware.Text) {
+            return @{Blocked=$false; Text='Полный образ ESP с загрузчиком и таблицей разделов. Запись через USB.'}
         }
+        if ($bin -like 'Heltec_v3_*.bin' -or (Test-EspAppBin $firmware.Text)) {
+            return @{Blocked=$false; Text='Приложение ESP: загрузчик проверит чип и разметку. Полная очистка недоступна.'}
+        }
+        return @{Blocked=$true; Text='BIN выбран, но схема записи этого файла не поддерживается.'}
     }
     if ((Test-WifiWeb) -or $method.SelectedIndex -notin @(1,2) -or !$firmware.Text -or !$state.Device -or $state.DeviceKey -ne (Get-ContextKey)) { return }
     try {
@@ -621,8 +637,15 @@ function Get-Board {
 }
 
 function Can-EraseEspFlash {
-    return ($method.SelectedIndex -eq 0 -and !(Uses-Uf2Drive) -and
-            (((Get-FirmwareExtension) -eq '.mcfw') -or (Test-FullEspBin $firmware.Text)))
+    if ($method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return $false }
+    if ((Get-FirmwareExtension) -eq '.bin') { return (Test-FullEspBin $firmware.Text) }
+    if ((Get-FirmwareExtension) -ne '.mcfw') { return $false }
+    try {
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($firmware.Text))
+        try { $header = $reader.ReadBytes(7) } finally { $reader.Dispose() }
+        return $header.Length -eq 7 -and [Text.Encoding]::ASCII.GetString($header,0,4) -ceq 'MCFW' -and
+            $header[4] -eq 1 -and $header[5] -in @(1,2,3,6,8) -and $header[6] -in @(1,2)
+    } catch { return $false }
 }
 
 function Set-Controls {
@@ -693,9 +716,10 @@ function Set-Controls {
         $eraseFlash.Tag = $eraseContext
         $eraseFlash.Checked = $false
     }
-    $eraseFlash.Visible = $showUsbTools
-    $eraseFlash.Enabled = $showUsbTools -and !$busy -and (Can-EraseEspFlash)
-    if (!(Can-EraseEspFlash)) { $eraseFlash.Checked = $false }
+    $canErase = Can-EraseEspFlash
+    $eraseFlash.Visible = $showUsbTools -and $canErase
+    $eraseFlash.Enabled = $showUsbTools -and !$busy -and $canErase
+    if (!$canErase) { $eraseFlash.Checked = $false }
     $info.Visible = -not $dfu
     $info.Text = if ($web) { 'Найти страницу' } else { 'Проверить устройство' }
     $tips.SetToolTip($info, $(if ($web) { 'Проверяет URL, а если он пуст, ищет страницу по 192.168.4.1. Без файла и кода.' } else { 'Читает модель устройства и установленную сборку.' }))
@@ -714,17 +738,16 @@ function Set-Controls {
     $update.Enabled = -not $busy -and ((Get-FirmwareExtension) -in @(Get-Formats)) -and -not $fit.Blocked -and -not $invalidSelection
     if ($web) {
         $hasWebBoard = [bool](Get-WifiWebBoard)
-        $browse.Enabled = $catalog.Enabled = $offline.Enabled = -not $busy -and $hasWebBoard
+        $browse.Enabled = -not $busy -and $hasWebBoard
         $update.Enabled = -not $busy -and $hasWebBoard -and [bool]$pageUrl -and (Test-WifiCode $webCode.Text) -and (Get-FirmwareExtension) -eq '.mcfw'
     }
     if ($invalidSelection) {
-        $catalog.Enabled = $false
         $info.Enabled = $false
     }
     $gap = [int][Math]::Round(8 * (Get-UiDpi $firmwareCard) / 96)
     $rowTop = if ($fit) { $fileFit.Bottom + $gap } else { $sources.Bottom + $gap }
     $eraseFlash.Top = $rowTop
-    $update.Top = if ($showUsbTools) { $eraseFlash.Bottom + $gap } else { $rowTop }
+    $update.Top = if ($showUsbTools -and $canErase) { $eraseFlash.Bottom + $gap } else { $rowTop }
     foreach ($button in @($exportDfu,$resetDfu)) { $button.Top = $update.Bottom + $gap }
     $actionsBottom = if ($dfu -or $drive) { $exportDfu.Bottom } else { $update.Bottom }
     $firmwareCard.Height = $actionsBottom + $update.Left
@@ -813,7 +836,7 @@ $help.Add_Click({
     }
     $steps = @('Все действия по прошивке вы выполняете на свой страх и риск. Сохраните нужные данные и не отключайте питание во время записи.', '') + @($modeIntro)
     if ($method.SelectedIndex -ne 3 -and -not (Uses-Uf2Drive)) {
-        $steps += '', '1. Проверьте устройство. Появятся модель, версия и сборка.', '2. В «Из GitHub» выберите MeshCore-RS или OMCASM, затем «Релизные» или «Тестовые». Дельта .mcfd подходит только для указанной исходной сборки и образа.', '3. Нажмите «Обновить прошивку», сверьте файл и подтвердите запись. Если новая сборка не подтвердилась после перезапуска, проверьте устройство, не повторяя запись.'
+        $steps += '', '1. Проверьте устройство. Появятся модель, версия и сборка.', '2. В «Из GitHub» и «Офлайн» доступны все четыре источника даже без подключения платы. Дельта .mcfd подходит только для указанной исходной сборки и образа.', '3. Нажмите «Обновить прошивку», сверьте файл и подтвердите запись. Если новая сборка не подтвердилась после перезапуска, проверьте устройство, не повторяя запись.'
     }
     $steps += '', 'Перед работой без интернета сохраните набор в «Офлайн». «Развернуть» открывает журнал.'
     Show-DetailsDialog $method.Text ($steps -join $newline)
@@ -1068,7 +1091,14 @@ function Refresh-Ports([switch]$Force) {
     $addressLabel.Text = if ($current.Count) { 'Выберите COM-порт устройства' } else { 'Подключите плату по USB или выберите диск UF2.' }
 }
 
-function Set-Firmware([string]$path) {
+function Get-SelectedCatalogEspBin {
+    $record = $state.SelectedCatalogBin
+    if ($record -and $record.Path -ceq $firmware.Text -and $record.Asset.source -ceq 'cm4ker/omcasm' -and
+        $record.Asset.kind -ceq 'esp-app' -and !$record.Asset.export_only -and
+        $record.Asset.board -in @(1,2,3,6,8)) { return $record.Asset }
+}
+
+function Set-Firmware([string]$path,$asset) {
     if ($path -and [IO.Path]::GetExtension($path).ToLowerInvariant() -notin @(Get-Formats)) {
         Show-Notice ('Допустимые форматы — ' + ((Get-Formats) -join ', ') + '.')
         return
@@ -1077,6 +1107,10 @@ function Set-Firmware([string]$path) {
         $state.Drive = $null
         $address.Text = ''
     }
+    $state.SelectedCatalogBin = if ($asset -and $asset.kind -ceq 'esp-app' -and !$asset.export_only -and
+        $asset.source -ceq 'cm4ker/omcasm' -and $asset.board -in @(1,2,3,6,8)) {
+        @{ Path=$path; Asset=$asset }
+    } else { $null }
     $firmware.Text = $path
     Set-Controls
     Refresh-Ports
@@ -1555,7 +1589,12 @@ function Get-LegacyDownloadDirectory {
 }
 
 function Get-LibraryBrowseDirectory([string]$directory,[string]$legacy,[string]$source,$asset) {
-    $branch = if ($source -eq 'cm4ker/omcasm') { 'library-omcasm' } else { 'library' }
+    $branch = switch -CaseSensitive ($source) {
+        'cm4ker/omcasm' { 'library-omcasm' }
+        'meshcore-dev/MeshCore' { 'meshcore-official' }
+        'YaziAranea/MeshCore' { 'yaziaranea-smartui' }
+        default { 'library' }
+    }
     $root = Join-Path $directory $branch
     if (!$asset -or $asset.tag -cnotmatch '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?\z') { return $root }
     $current = Join-Path $root "release-$($asset.tag)"
@@ -1618,12 +1657,11 @@ $offline.Add_Click({
     $slug = Get-Board
     $boardId = if ($slug) { [int]$nrfIds[$slug] } else { 0 }
     $formats = if ($state.Drive) { @('.uf2') } else { @(Get-Formats) }
-    $context = @{ device=$device; board=$boardId; formats=@($formats); usb=$method.SelectedIndex -eq 0 -and !$state.Drive }
+    $context = @{ device=$device; board=$boardId; formats=@($formats); browse_all=$true; usb=$method.SelectedIndex -eq 0 -and !$state.Drive }
     if (Test-WifiWeb) {
         $context.device = $null
         $context.board = Get-WifiWebBoard
-        if (!$context.board) { Show-Notice 'Выберите точную модель ESP-репитера.'; return }
-        $context.role = 1
+        if ($context.board) { $context.role = 1 }
     }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $context -Depth 6 -Compress)))
     Start-Library 'Library' @('list',$encoded)
@@ -1652,7 +1690,7 @@ function Show-Library($data,[switch]$TestLayout) {
     $items = @($data.files | Where-Object { $null -ne $_ })
     $deltas = @($items | Where-Object format -eq '.mcfd')
     $visible = @{ Rows = @() }
-    $sourceLabel = if ($data.source -eq 'cm4ker/omcasm') { 'OMCASM' } else { 'MeshCore-RS' }
+    $sourceLabel = Get-FirmwareSourceLabel $data.source
     $dialog = New-LibraryDialog "Офлайн-библиотека · $sourceLabel" 680 473
     try {
         $null = Add-Control Label "Сохранено $($data.total) · Доступно в этом режиме $($items.Count)" 18 52 644 24 $dialog
@@ -1667,7 +1705,7 @@ function Show-Library($data,[switch]$TestLayout) {
             $roles.DialogResult = 'Ignore'
         }
         $list = Add-Control ListBox '' 18 151 644 204 $dialog
-        $empty = if ($data.total) { 'Нет сохранённых прошивок для выбранного подключения.' } else {
+        $empty = if ($data.total) { 'Нет сохранённых прошивок с выбранными фильтрами.' } else {
             'Скачайте набор заранее, чтобы прошивать без интернета.'
         }
         $fileDetails = Add-Control Label $empty 18 366 644 51 $dialog
@@ -1698,7 +1736,13 @@ function Show-Library($data,[switch]$TestLayout) {
                 $description += "$prefix$($asset.issue)"
             }
             $fileDetails.Text = $description -join $newline
-            $use.Enabled = $asset.enabled
+            $selectable = $asset.enabled -and !$asset.export_only -and
+                ($asset.source -cnotin @('meshcore-dev/MeshCore','YaziAranea/MeshCore') -or
+                    ($method.SelectedIndex -eq 0 -or $asset.format -eq '.uf2' -and $method.SelectedIndex -eq 3)) -and
+                ($asset.format -ne '.bin' -or ($method.SelectedIndex -eq 0 -and !(Uses-Uf2Drive)))
+            $use.Text = if ($selectable) { 'Выбрать' } else { 'К файлу' }
+            $use.Enabled = $true
+            $visible.Selectable = $selectable
         })
         $list.Add_DoubleClick({ if ($use.Enabled) { $use.PerformClick() } })
         $refresh = {
@@ -1726,7 +1770,9 @@ function Show-Library($data,[switch]$TestLayout) {
         if ($answer -eq 'Retry') { return @{ download = $true } }
         if ($answer -eq 'Ignore') { return @{ roles = $true } }
         if ($answer -eq 'OK' -and $use.Enabled -and $list.SelectedIndex -ge 0) {
-            return @{ asset = $visible.Rows[$list.SelectedIndex] }
+            $asset = $visible.Rows[$list.SelectedIndex]
+            if (!$visible.Selectable) { Open-LibraryFolder $data.source $asset $form; return }
+            return @{ asset = $asset }
         }
     } finally { $dialog.Dispose() }
 }
@@ -1734,8 +1780,8 @@ function Show-Library($data,[switch]$TestLayout) {
 function Show-LibraryIndex($data) {
     $versions = @($data.versions)
     $boardIds = @(0) + @($data.boards.PSObject.Properties | Sort-Object Value | ForEach-Object { [int]$_.Name })
-    $roleIds = @(0,2,1)
-    $sourceLabel = if ($data.source -eq 'cm4ker/omcasm') { 'OMCASM' } else { 'MeshCore-RS' }
+    $roleIds = @(0,2,1,3)
+    $sourceLabel = Get-FirmwareSourceLabel $data.source
     $dialog = New-LibraryDialog "Скачать набор · $sourceLabel" 560 333
     try {
         $null = Add-Control Label 'Выпуск' 18 52 524 22 $dialog
@@ -1755,7 +1801,7 @@ function Show-LibraryIndex($data) {
         $null = Add-Control Label 'Роль' 18 184 524 22 $dialog
         $rolePick = Add-Control ComboBox '' 18 209 524 27 $dialog
         $rolePick.DropDownStyle = 'DropDownList'
-        $rolePick.Items.AddRange(@('Обе роли','Компаньон','Репитер'))
+        $rolePick.Items.AddRange(@('Все роли','Компаньон','Репитер','Сервер'))
         $summary = Add-Control Label '' 18 248 524 28 $dialog
         $summary.ForeColor = $palette.Muted
         $download = Add-Control Button 'Скачать' 377 282 165 35 $dialog 'Primary'
@@ -1763,16 +1809,17 @@ function Show-LibraryIndex($data) {
         $close = Add-Control Button 'Закрыть' 253 282 115 35 $dialog 'Quiet'
         $close.DialogResult = 'Cancel'
         $dialog.CancelButton = $close
-        $version.SelectedIndex = $boardPick.SelectedIndex = $rolePick.SelectedIndex = 0
+        $boardPick.SelectedIndex = $rolePick.SelectedIndex = 0
+        if ($versions.Count) { $version.SelectedIndex = 0 }
         if (Test-WifiWeb) {
             $boardPick.SelectedIndex = [Math]::Max(0,[array]::IndexOf($boardIds,[int](Get-WifiWebBoard)))
             $rolePick.SelectedIndex = [array]::IndexOf($roleIds,1)
-            $boardPick.Enabled = $rolePick.Enabled = $false
         } elseif ($state.Device -and $state.DeviceKey -eq (Get-ContextKey)) {
             $boardPick.SelectedIndex = [Math]::Max(0,[array]::IndexOf($boardIds,[int]$state.Device.board))
             $rolePick.SelectedIndex = [Math]::Max(0,[array]::IndexOf($roleIds,[int]$state.Device.role))
         }
         $refresh = {
+            if ($version.SelectedIndex -lt 0) { $download.Enabled = $false; $summary.Text = 'Нет доступных выпусков.'; return }
             $boardId = $boardIds[$boardPick.SelectedIndex]
             $roleId = $roleIds[$rolePick.SelectedIndex]
             $files = @($versions[$version.SelectedIndex].assets | Where-Object {
@@ -1813,7 +1860,7 @@ function Get-ExactExternalModel([string]$name) {
 }
 
 function Test-DownloadedAsset($asset,[string]$path,$device,[bool]$external) {
-    if (!$asset -or $asset.issue -or !$path -or ![IO.File]::Exists($path) -or [IO.Path]::GetFileName($path) -cne $asset.name) { return $false }
+    if (!$asset -or $asset.export_only -or $asset.issue -or !$path -or ![IO.File]::Exists($path) -or [IO.Path]::GetFileName($path) -cne $asset.name) { return $false }
     $extension = [IO.Path]::GetExtension($path).ToLowerInvariant()
     if ($extension -cne $asset.format -or $extension -notin @(Get-Formats)) { return $false }
     if (Test-WifiWeb) {
@@ -1821,7 +1868,15 @@ function Test-DownloadedAsset($asset,[string]$path,$device,[bool]$external) {
     }
     if ($external) {
         if ($asset.source -cnotin @('meshcore-dev/MeshCore','YaziAranea/MeshCore')) { return $false }
-        if ($method.SelectedIndex -ne 0 -or !$device -or $device.role -notin @(1,2) -or $device.role -ne $asset.role) { return $false }
+        if ($extension -eq '.uf2') {
+            if ($method.SelectedIndex -notin @(0,3)) { return $false }
+            if ($device) { return (Get-DetectedCatalogBoard $device) -in @(4,5,7,9,10) -and $device.role -eq $asset.role -and
+                (Get-ExactExternalModel $device.model) -ceq (Get-ExactExternalModel $asset.model) }
+            return [bool](Get-ExactExternalModel $asset.model)
+        }
+        if ($method.SelectedIndex -ne 0 -or (Uses-Uf2Drive) -or $extension -ne '.bin') { return $false }
+        if (!$device) { return $true }
+        if ($device.role -notin @(1,2) -or $device.role -ne $asset.role) { return $false }
         $modelName = Get-ExactExternalModel $device.model
         if (!$modelName -or $modelName -cne (Get-ExactExternalModel $asset.model)) { return $false }
         if ($extension -eq '.uf2') { return (Get-DetectedCatalogBoard $device) -in @(4,5,7,9,10) }
@@ -1830,6 +1885,10 @@ function Test-DownloadedAsset($asset,[string]$path,$device,[bool]$external) {
         return $extension -eq '.bin' -and !(Uses-Uf2Drive)
     }
     if ($asset.source -cnotin @('cm4ker/meshcore-rs','cm4ker/omcasm')) { return $false }
+    if ($extension -eq '.bin') {
+        return $asset.source -ceq 'cm4ker/omcasm' -and $asset.kind -ceq 'esp-app' -and $asset.board -in @(1,2,3,6,8) -and
+            $method.SelectedIndex -eq 0 -and !(Uses-Uf2Drive)
+    }
     $board = Get-DetectedCatalogBoard $device
     if (($board -gt 0 -and $board -ne $asset.board) -or
         ($device -and $device.role -in @(1,2) -and $device.role -ne $asset.role)) { return $false }
@@ -1850,24 +1909,29 @@ function Complete-FirmwareDownload($data,[bool]$external) {
     if ($request -and $request.Key -eq (Get-ContextKey) -and (Test-DownloadSerialPresent)) {
         $device = if ($state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
         if (Test-DownloadedAsset $request.Asset $data.path $device $external) {
-            Set-Firmware $data.path
+            Set-Firmware $data.path $request.Asset
             $status.Text = if ($external -and $request.Asset.name -like '*-update.bin') {
                 'BIN сохранён и выбран. Совместимость проверяется перед записью через ESP.'
             } else { 'Файл из GitHub сохранён и выбран.' }
             return
         }
     }
-    $status.Text = 'Файл сохранён в «Загрузки», но не выбран: он не подходит для текущего подключения.'
+    $status.Text = if ($request.Asset.export_only) { 'Файл сохранён для ручного использования. Программа не прошивает этот формат.' }
+        else { 'Файл сохранён в «Загрузки», но не выбран для текущего подключения.' }
     $log.AppendText($data.path + $newline)
 }
 
-function Show-UsbCatalog($data,[switch]$TestLayout) {
-    $project = switch ($data.source) {
+function Get-FirmwareSourceLabel([string]$source) {
+    switch -CaseSensitive ($source) {
         'cm4ker/omcasm' {'OMCASM'}
         'meshcore-dev/MeshCore' {'MeshCore · meshcore-dev (официальный)'}
         'YaziAranea/MeshCore' {'MeshCore · YaziAranea'}
         default {'MeshCore-RS'}
     }
+}
+
+function Show-UsbCatalog($data,[switch]$TestLayout) {
+    $project = Get-FirmwareSourceLabel $data.source
     $external = [bool]$data.external
     $dialog = New-LibraryDialog "Прошивки из GitHub · $project" 690 478
     try {
@@ -1879,6 +1943,9 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
         $rolePanel = Add-Control Panel '' 18 108 270 35 $dialog
         $companion = Add-Control RadioButton 'Компаньон' 0 0 128 33 $rolePanel
         $repeater = Add-Control RadioButton 'Репитер' 133 0 130 33 $rolePanel
+        $allRoles = Add-Control RadioButton 'Все' 202 0 66 33 $rolePanel
+        $allRoles.Visible = $data.source -ceq 'cm4ker/omcasm'
+        if ($data.source -ceq 'cm4ker/omcasm') { $companion.Width = 103; $repeater.Left = 103; $repeater.Width = 86 }
         $room = Add-Control RadioButton 'Сервер' 180 0 84 33 $rolePanel
         $room.Visible = $external -and $data.source -eq 'meshcore-dev/MeshCore'
         if ($room.Visible) {
@@ -1898,11 +1965,15 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
         $channelPanel = Add-Control Panel '' 18 152 310 33 $dialog
         $released = Add-Control RadioButton 'Релизные' 0 0 140 32 $channelPanel
         $testing = Add-Control RadioButton 'Тестовые' 148 0 140 32 $channelPanel
-        foreach ($choice in @($companion,$repeater,$room,$released,$testing)) {
+        foreach ($choice in @($companion,$repeater,$room,$allRoles,$released,$testing)) {
             Set-FilterTheme $choice
         }
         $model.SelectedIndex = 0
-        $companion.Checked = $released.Checked = $true
+        $companion.Checked = $true
+        if ($data.source -ceq 'cm4ker/omcasm') { $allRoles.Checked = $true }
+        $released.Checked = $true
+        if (!@($data.versions | Where-Object { !$_.prerelease }).Count -and
+            @($data.versions | Where-Object prerelease).Count) { $testing.Checked = $true }
         $recommendations = Add-Control CheckBox 'Рекомендации' 334 151 336 28 $dialog
         $recommendations.Checked = $true
         $device = if (!$TestLayout -and $state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
@@ -1917,7 +1988,7 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
         }
         if ($detectedBoard -and $device.role -in @(1,2) -and $device.role -in @(if ($external) { $data.roles } else { 1;2 })) {
             $model.SelectedIndex = [Math]::Max(0,[array]::IndexOf($modelIds,[int]$detectedBoard))
-            if ($device.role -eq 1) { $repeater.Checked = $true }
+            if ($data.source -cne 'cm4ker/omcasm' -and $device.role -eq 1) { $repeater.Checked = $true }
         }
         $list = Add-Control ListBox '' 18 196 652 178 $dialog
         $summary = Add-Control Label '' 18 385 652 38 $dialog
@@ -1934,11 +2005,11 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
         $values = @{Rows=@()}
         $refresh = {
             $needed = $modelIds[$model.SelectedIndex]
-            $roleId = if ($room.Checked) { 3 } elseif ($repeater.Checked) { 1 } else { 2 }
-            $formats = if ($external) { @('.bin','.uf2','.zip') } else { @('.mcfw','.uf2') }
+            $roleId = if ($allRoles.Checked) { 0 } elseif ($room.Checked) { 3 } elseif ($repeater.Checked) { 1 } else { 2 }
+            $formats = if ($external -or $data.source -ceq 'cm4ker/omcasm') { @('.bin','.uf2','.zip','.mcfw') } else { @('.mcfw','.uf2') }
             $values.Rows = @(foreach ($v in $data.versions) {
                 if ([bool]$v.prerelease -ne $testing.Checked) { continue }
-                $v.assets | Where-Object { $_.role -eq $roleId -and $_.format -in $formats -and (!$needed -or $_.board -eq $needed) }
+                $v.assets | Where-Object { (!$roleId -or $_.role -eq $roleId -or $_.kind -ceq 'installer') -and $_.format -in $formats -and (!$needed -or $_.board -eq $needed -or $_.kind -ceq 'installer') }
             })
             $list.Items.Clear()
             $recommended = if ($recommendations.Checked -and $device -and $detectedBoard -and $needed -eq $detectedBoard -and $device.role -eq $roleId) {
@@ -1950,7 +2021,7 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
                 } | Select-Object -First 1
             }
             foreach ($asset in $values.Rows) {
-                $badge = if ($recommended -and $asset -eq $recommended) { 'Рекомендация · ' } else { '' }
+                $badge = if ($asset.export_only) { 'Только скачать · ' } elseif ($recommended -and $asset -eq $recommended) { 'Рекомендация · ' } else { '' }
                 [void]$list.Items.Add("$badge$($asset.tag)  ·  $($asset.name)")
             }
             if ($recommended) { $list.SelectedIndex = [array]::IndexOf($values.Rows,$recommended) }
@@ -1963,7 +2034,7 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
         }
         $model.Add_SelectedIndexChanged($refresh)
         $recommendations.Add_CheckedChanged($refresh)
-        foreach ($radio in @($companion,$repeater,$room,$released,$testing)) { $radio.Add_CheckedChanged($refresh) }
+        foreach ($radio in @($companion,$repeater,$room,$allRoles,$released,$testing)) { $radio.Add_CheckedChanged($refresh) }
         $list.Add_SelectedIndexChanged({ $download.Enabled = $list.SelectedIndex -ge 0 })
         $list.Add_DoubleClick({ if ($download.Enabled) { $download.PerformClick() } })
         & $refresh
@@ -1992,7 +2063,7 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
     } finally { $dialog.Dispose() }
 }
 
-function Select-FirmwareSource([switch]$IncludeExternal) {
+function Select-FirmwareSource {
     $dialog = New-Object Windows.Forms.Form
     try {
         $dialog.Text = 'Источник прошивок'
@@ -2002,7 +2073,7 @@ function Select-FirmwareSource([switch]$IncludeExternal) {
         $dialog.AutoScaleDimensions = [Drawing.SizeF]::new(96, 96)
         $dialog.AutoScaleMode = 'Dpi'
         $dialog.BackColor = $palette.Surface
-        $dialog.ClientSize = [Drawing.Size]::new(390,$(if ($IncludeExternal) {229} else {125}))
+        $dialog.ClientSize = [Drawing.Size]::new(390,229)
         $dialog.FormBorderStyle = 'FixedDialog'
         $dialog.MinimizeBox = $false
         $dialog.MaximizeBox = $false
@@ -2010,15 +2081,13 @@ function Select-FirmwareSource([switch]$IncludeExternal) {
         $choice.DialogResult = 'Yes'
         $choice = Add-Control Button 'OMCASM' 16 68 358 38 $dialog
         $choice.DialogResult = 'No'
-        if ($IncludeExternal) {
-            $choice = Add-Control Button 'MeshCore · YaziAranea' 16 121 358 38 $dialog
-            $choice.DialogResult = 'Retry'
-            $choice = Add-Control Button 'MeshCore · meshcore-dev (официальный)' 16 174 358 38 $dialog
-            $choice.DialogResult = 'Ignore'
-        }
+        $choice = Add-Control Button 'MeshCore · YaziAranea' 16 121 358 38 $dialog
+        $choice.DialogResult = 'Retry'
+        $choice = Add-Control Button 'MeshCore · meshcore-dev (официальный)' 16 174 358 38 $dialog
+        $choice.DialogResult = 'Ignore'
         $result = $dialog.ShowDialog($form)
-        if ($result -eq 'Retry' -and $IncludeExternal) { return 'YaziAranea/MeshCore' }
-        if ($result -eq 'Ignore' -and $IncludeExternal) { return 'meshcore-dev/MeshCore' }
+        if ($result -eq 'Retry') { return 'YaziAranea/MeshCore' }
+        if ($result -eq 'Ignore') { return 'meshcore-dev/MeshCore' }
         if ($result -eq 'Yes') { return 'cm4ker/meshcore-rs' }
         if ($result -eq 'No') { return 'cm4ker/omcasm' }
     } finally { $dialog.Dispose() }
@@ -2111,19 +2180,15 @@ function Start-Ota([string]$mode) {
         }
         return
     }
-    if (Test-WifiWeb) {
-        if ($mode -eq 'Catalog') {
-            $board = Get-WifiWebBoard
-            if (!$board) { Show-Notice 'Выберите точную модель ESP-репитера.'; return }
-            $source = Select-FirmwareSource
-            if ($source -cin @('cm4ker/meshcore-rs','cm4ker/omcasm') -and (Test-WifiWeb) -and
-                !$state.Process -and (Get-WifiWebBoard) -eq $board) {
-                $state.WifiCatalogSource = $source
-                $state.WifiCatalogBoard = $board
-                Start-Engine 'WifiWebCatalog' 'ota_app.py' @('--web-repeater-catalog','--web-board',"$board",'--catalog-source',$source)
-            }
-            return
+    if ($mode -eq 'Catalog') {
+        $source = Select-FirmwareSource
+        if ($source) {
+            $state.LibrarySource = $source
+            Start-Library 'UsbCatalogIndex' @('github-catalog')
         }
+        return
+    }
+    if (Test-WifiWeb) {
         if ($mode -in @('Info','WifiWebCheck','WifiWebFind','Update')) {
             $uri = Get-WifiOtaPage $address.Text
             $probeDefault = $mode -eq 'WifiWebFind' -and !$address.Text.Trim()
@@ -2212,16 +2277,6 @@ function Start-Ota([string]$mode) {
         }
     }
     if ($mode -eq 'Info' -and $drive) { Select-Uf2Disk; return }
-    if ($mode -eq 'Catalog') {
-        $catalogSource = Select-FirmwareSource -IncludeExternal:($transport -eq 0 -and !$drive)
-        if (!$catalogSource) { return }
-        if ($transport -eq 3 -or $drive) { Start-Catalog @() $catalogSource; return }
-        if ($transport -eq 0) {
-            $state.LibrarySource = $catalogSource
-            Start-Library 'UsbCatalogIndex' @('github-catalog')
-            return
-        }
-    }
     $flashing = $mode -in @('Update','USBFlash','NewNode','Export')
     if ($flashing) {
         if (!$firmware.Text) { $browse.PerformClick() }
@@ -2234,7 +2289,9 @@ function Start-Ota([string]$mode) {
         $fileName = [IO.Path]::GetFileName($firmware.Text)
         $merged = Test-FullEspBin $firmware.Text
         $smartUi = $fileName -ieq 'Heltec_V4.3_UI_0.22-update.bin'
-        $direct = $merged -or $fileName -like 'Heltec_v3_*.bin' -or $smartUi
+        $catalogEsp = Get-SelectedCatalogEspBin
+        $appEsp = Test-EspAppBin $firmware.Text
+        $direct = $merged -or $fileName -like 'Heltec_v3_*.bin' -or $smartUi -or $appEsp
         if ($transport -eq 0 -and $extension -eq '.bin' -and !$direct) {
             Show-Notice 'Для этого BIN схема записи не поддерживается. Запись не начата.'
             return
@@ -2294,6 +2351,9 @@ function Start-Ota([string]$mode) {
             $message += $newline + $newline + 'Образ содержит загрузчик и таблицу разделов и перезапишет данные в занимаемой области флеш-памяти.'
         } elseif ($smartUi) {
             $message += $newline + $newline + 'Только для Heltec V4.3 OLED с совместимой разметкой SmartUI. Записывается приложение в app0 без полной очистки. Сначала сохраните резервную копию.'
+        } elseif ($appEsp) {
+            $label = if ($catalogEsp.model) { " · $($catalogEsp.model)" } else { '' }
+            $message += $newline + $newline + "Приложение ESP$label. Без полной очистки. Сверьте маркировку платы."
         }
         if ($mode -eq 'NewNode' -and $extension -eq '.mcfw') {
             $header = New-Object byte[] 7
@@ -2318,7 +2378,14 @@ function Start-Ota([string]$mode) {
             } else { 'Будут удалены прежний ключ, настройки, контакты, каналы и сопряжения обеих ролей.' })
             $arguments += '--new-node'
         }
-        if (Confirm-Flash $message -Warning) { Start-Engine $mode 'usb_flash.py' $arguments }
+        if (Confirm-Flash $message -Warning) {
+            if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive) -or
+                (Get-Target) -cne $target -or $firmware.Text -cne $arguments[2]) {
+                Show-Notice 'USB-порт или файл изменился. Подтвердите прошивку заново.'
+                return
+            }
+            Start-Engine $mode 'usb_flash.py' $arguments
+        }
         return
     }
     $arguments = @(@('--port','--ble','--tcp')[$transport],$target)
@@ -2332,7 +2399,6 @@ function Start-Ota([string]$mode) {
             $state.Device = $null
             Start-Engine 'Info' 'ota_app.py' ($arguments + '--device-json')
         }
-        'Catalog' { Start-Catalog $arguments $catalogSource }
         'Update' {
             if ($transport -in @(1,2) -and (!$state.Device -or $state.DeviceKey -ne (Get-ContextKey))) {
                 $state.PendingUpdate = @{ Key = Get-ContextKey; File = $firmware.Text }
@@ -2511,16 +2577,25 @@ function Finish-Engine([int]$exitCode) {
             $selection = Show-Library (ConvertFrom-Json $state.Text)
             if ($selection.roles) { Show-FactoryFiles -LibraryOnly }
             elseif ($selection.download) { Start-Library 'LibraryIndex' @('index') }
-            elseif ($selection.asset) { Start-Library 'LibraryCheck' @('check',$selection.asset.path,$selection.asset.digest) }
+            elseif ($selection.asset) {
+                $state.PendingLibraryCheck = @{ Key=(Get-ContextKey); Asset=$selection.asset }
+                Start-Library 'LibraryCheck' @('check',$selection.asset.path,$selection.asset.digest)
+            }
         }
         'UsbCatalogIndex' {
-            if ($method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
             $data = ConvertFrom-Json $state.Text
             $status.Text = 'Список выпусков загружен.'
             Set-Controls
             $selection = Show-UsbCatalog $data
-            if ($selection.Recommend -and (Get-Target) -match '^COM[0-9]+$') {
-                Start-Catalog @('--port',(Get-Target)) $data.source
+            if ($selection.Recommend) {
+                $target = Get-Target
+                if (!$target) { return }
+                $arguments = switch ($method.SelectedIndex) {
+                    0 { '--port'; $target }
+                    1 { '--ble'; $target; if ($pin.Text -match '^[0-9]{6}$') { '--pin'; $pin.Text } }
+                    2 { if (!(Test-WifiWeb)) { '--tcp'; $target } }
+                }
+                if (@($arguments).Count) { Start-Catalog $arguments $data.source }
             } elseif ($selection.Asset -and $selection.Asset.source -ceq $data.source) {
                 $state.PendingDownload = @{ Key=(Get-ContextKey); Asset=$selection.Asset }
                 $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $selection.Asset -Depth 6 -Compress)))
@@ -2548,8 +2623,16 @@ function Finish-Engine([int]$exitCode) {
         }
         'LibraryCheck' {
             $data = ConvertFrom-Json $state.Text
-            Set-Firmware $data.path
-            $status.Text = 'Выбрана сохранённая прошивка.'
+            $request = $state.PendingLibraryCheck
+            $state.PendingLibraryCheck = $null
+            $asset = $request.Asset
+            $device = if ($state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
+            $external = $asset.source -cin @('meshcore-dev/MeshCore','YaziAranea/MeshCore')
+            if ($request -and $request.Key -eq (Get-ContextKey) -and
+                (Test-DownloadedAsset $asset $data.path $device $external)) {
+                Set-Firmware $data.path $asset
+                $status.Text = 'Выбрана сохранённая прошивка.'
+            } else { $status.Text = 'Файл остался в библиотеке: не выбран для текущего подключения.' }
         }
         'Uf2Info' {
             $state.Drive = ConvertFrom-Json $state.Text
@@ -3607,7 +3690,7 @@ try {
             }
             $address.Text = 'http://192.168.1.50/update'
             if (!$info.Enabled -or $info.Text -ne 'Найти страницу' -or $update.Enabled -or
-                @(Get-Formats).Count -ne 1 -or (Get-Formats) -ne '.mcfw' -or $catalog.Enabled) { throw 'Web check must work alone; catalog must require explicit board selection.' }
+                @(Get-Formats).Count -ne 1 -or (Get-Formats) -ne '.mcfw' -or !$catalog.Enabled -or !$offline.Enabled) { throw 'Web check and catalogs must work without explicit board selection.' }
             $webBoard.SelectedIndex = 2
             Set-Controls
             if (!$catalog.Enabled -or (Get-WifiWebBoard) -ne 2) { throw 'Catalog must allow the selected non-V4 board.' }

@@ -11,9 +11,10 @@ foreach ($path in $Paths) {
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
             $node.Name -in @('Test-WifiWeb','Get-WifiOtaPage','Test-WifiCode','Get-WifiWebBoard','Test-WifiCatalogAsset',
-                'Get-WifiDiscoveryRows','Get-Target','Get-ContextKey','Start-Ota','Queue-DeviceCheck','Finish-Engine')
+                'Get-WifiDiscoveryRows','Get-Target','Get-ContextKey','Start-Ota','Queue-DeviceCheck','Finish-Engine',
+                'Test-FullEspBin','Test-EspAppBin','Get-SelectedCatalogEspBin','Can-EraseEspFlash')
     }, $false)
-    if ($functions.Count -ne 11) { throw "Missing Wi-Fi routing functions in $path" }
+    if ($functions.Count -ne 15) { throw "Missing Wi-Fi routing functions in $path" }
     foreach ($fn in $functions) { . ([scriptblock]::Create($fn.Extent.Text)) }
     $method = @{ SelectedIndex = 2 }
     $wifiProfile = @{ SelectedIndex = 0 }
@@ -38,6 +39,8 @@ foreach ($path in $Paths) {
     $newline = [Environment]::NewLine
     function Get-FirmwareExtension { return [IO.Path]::GetExtension($firmware.Text).ToLowerInvariant() }
     function Uses-Uf2Drive { return $false }
+    function Get-PortNumber([string]$text) { return $text }
+    function Get-Formats { '.mcfw'; '.mcfd'; '.bin'; '.uf2' }
     function Set-Controls { }
     function Select-WifiCompanion($rows) {
         if ($rows.Count -ne 2 -or $rows[0].Label -cne 'Fixture · 192.168.10.2:5012' -or
@@ -45,9 +48,15 @@ foreach ($path in $Paths) {
         return $rows[0].Endpoint
     }
     function Select-FirmwareSource { return 'cm4ker/meshcore-rs' }
+    function Start-Library([string]$mode,[string[]]$arguments) {
+        $script:sent = @($mode,$state.LibrarySource) + $arguments
+        $script:sentCode = ''
+    }
     function Confirm-Flash([string]$message,[switch]$Warning) {
         $script:confirmCount++
-        if ($message -like '*654321*' -or !$Warning -or $message -notlike "*$($webBoard.Text) (репитер)*") { throw 'Code leaked to confirmation or wrong model/role' }
+        if ($message -like '*654321*' -or !$Warning -or
+            ($method.SelectedIndex -eq 0 -and $message -notlike '*через загрузчик ESP*') -or
+            ($method.SelectedIndex -ne 0 -and $message -notlike "*$($webBoard.Text) (репитер)*")) { throw 'Code leaked to confirmation or wrong model/role' }
         if ($script:changeAfterConfirm) { & $script:changeAfterConfirm }
         return $script:confirmAnswer
     }
@@ -57,16 +66,22 @@ foreach ($path in $Paths) {
         if (($argsList -join '|') -like '*654321*') { throw 'Code leaked in arguments' }
     }
     function Show-Notice([string]$message) { $script:notice = $message }
-    Start-Ota 'Catalog'
-    if ($script:sent) { throw 'Catalog must not guess a board' }
+    foreach ($transport in @(0,1,2,3)) {
+        $method.SelectedIndex = $transport
+        $script:sent = $null
+        Start-Ota 'Catalog'
+        if (($script:sent -join '|') -cne 'UsbCatalogIndex|cm4ker/meshcore-rs|github-catalog' -or
+            $script:sentCode -or $script:confirmCount) { throw 'Catalog required a target or attempted a write' }
+    }
+    $method.SelectedIndex = 2
     $webBoard.SelectedIndex = 2
     $webBoard.Text = 'Heltec V3'
     $wifiProfile.SelectedIndex = 1
     $state.WifiModeChosen = $true
     $address.Text = ''
     Start-Ota 'Catalog'
-    if (($script:sent -join '|') -cne 'WifiWebCatalog|ota_app.py|--web-repeater-catalog|--web-board|2|--catalog-source|cm4ker/meshcore-rs' -or $script:sentCode) {
-        throw 'Catalog is not a static board-scoped query'
+    if (($script:sent -join '|') -cne 'UsbCatalogIndex|cm4ker/meshcore-rs|github-catalog' -or $script:sentCode) {
+        throw 'Web-repeater mode must use the same offline-safe catalog browser'
     }
     foreach ($bad in @(
         @{board=1;role=1;format='.mcfw';source='cm4ker/meshcore-rs'},
@@ -197,5 +212,41 @@ foreach ($path in $Paths) {
         $status.Text -notlike '*Модель и версия не проверены*') { throw 'Web availability was reported as device verification' }
     Finish-Engine 2
     if ($state.WifiCheckResult -ne 'unavailable') { throw 'Failed Web availability did not clear the success result' }
+    $method.SelectedIndex = 0
+    $address.Text = 'COM7'
+    $eraseFlash = @{Checked=$false}
+    $tempBin = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N') + '.bin')
+    try {
+        $app = New-Object byte[] 36
+        $app[0] = 0xe9; $app[12] = 9
+        [Array]::Copy([BitConverter]::GetBytes([uint32]0xabcd5432L),0,$app,32,4)
+        [IO.File]::WriteAllBytes($tempBin,$app)
+        $firmware.Text = $tempBin
+        $script:sent = $null
+        Start-Ota 'Update'
+        if ($script:sent) { throw 'Cancel on the ESP image dispatched a write.' }
+        $script:confirmAnswer = $true
+        Start-Ota 'Update'
+        if (($script:sent -join '|') -cne "USBFlash|usb_flash.py|--port|COM7|$tempBin") {
+            throw 'The regular button must dispatch a structurally valid raw ESP BIN to the USB loader, without prior OTA discovery.'
+        }
+        $script:sent = $null
+        $eraseFlash.Checked = $true
+        Start-Ota 'Update'
+        if ($script:sent -or $eraseFlash.Checked) { throw 'App-only flash must not dispatch erase.' }
+        $full = New-Object byte[] 65572
+        $full[0] = 0xe9; $full[0x8000] = 0xaa; $full[0x8001] = 0x50
+        [Array]::Copy($app,0,$full,0x10000,$app.Length)
+        [IO.File]::WriteAllBytes($tempBin,$full)
+        $eraseFlash.Checked = $true
+        Start-Ota 'Update'
+        if (($script:sent -join '|') -cne "NewNode|usb_flash.py|--port|COM7|$tempBin|--new-node") {
+            throw 'Only the structurally full image may dispatch explicit erase.'
+        }
+        $script:sent = $null
+        $script:changeAfterConfirm = {$address.Text = 'COM8'}
+        Start-Ota 'Update'
+        if ($script:sent) { throw 'Changed COM port dispatched a write.' }
+    } finally { Remove-Item -LiteralPath $tempBin -ErrorAction SilentlyContinue }
     "Verified: $path"
 }

@@ -385,6 +385,74 @@ def install_manual(args, *, progress=None):
     print("Свободный слот записан и проверен. Запуск приложения ещё не подтверждён; проверьте ответ в USB-консоли.")
 
 
+def inspect_app_bin(data):
+    chip_id=int.from_bytes(data[12:14],"little")
+    chip={9:"ESP32-S3",13:"ESP32-C6"}.get(chip_id)
+    require(chip and data[32:36]==ESP_APP_DESCRIPTOR,
+            "Нужен BIN приложения ESP32-S3 или ESP32-C6.")
+    require(validate_esp_image(data,chip,chip_id)==len(data),"Длина BIN не совпадает с образом приложения.")
+    return chip,chip_id
+
+
+def find_partition(parts, kind, subtype):
+    found=[entry for entry in parts.values() if entry[:2]==(kind,subtype)]
+    require(len(found)<=1,"В таблице есть повторяющиеся разделы приложения или OTA.")
+    return found[0] if found else None
+
+
+def plan_app_bin(parts, capacity, length, records=None):
+    end=PARTITION_TABLE+SECTOR_SIZE
+    for kind,sub,address,size in sorted(parts.values(),key=lambda entry:entry[2]):
+        require(address>=end and size>0 and address%SECTOR_SIZE==0 and size%SECTOR_SIZE==0 and address+size<=capacity,
+                "Таблица ESP выходит за пределы памяти либо разделы пересекаются.")
+        require(kind!=0 or not 18<=sub<=31,"Не удалось однозначно определить загрузочный слот ESP.")
+        end=address+size
+    factory,ota0,ota1=[find_partition(parts,0,sub) for sub in (0,16,17)]
+    meta=find_partition(parts,1,0)
+    target=factory or ota0
+    switch=None
+    if meta is not None:
+        require(meta[3]>=2*SECTOR_SIZE and records is not None and len(records)==2*SECTOR_SIZE,
+                "Не удалось прочитать данные выбора слота ESP.")
+        blank=b"\xff"*(2*SECTOR_SIZE)
+        initial=struct.pack("<I",0)+b"\xff"*24+struct.pack("<I",zlib.crc32(b"\0"*4,0xffffffff))+blank[32:]
+        if records not in (blank,initial):
+            active,sector,sequence=manual_slot(records)
+            target=(ota0,ota1)[1-active]
+            if target:
+                switch=(meta[2],sector,sequence)
+            else:
+                target=(ota0,ota1)[active]
+    require(target and target[2]>=APP_ADDRESS and target[2]%0x10000==0 and 0<length<=target[3],
+            "Не найден подходящий раздел приложения или BIN не помещается.")
+    return target[2],switch
+
+
+def install_app_bin(args, data, *, progress=None):
+    require(not args.new_node,"Этот BIN содержит только приложение. Для очистки нужен полный образ.")
+    chip,_=inspect_app_bin(data)
+    with tempfile.TemporaryDirectory() as tmp:
+        directory=pathlib.Path(tmp)
+        app=directory/"application.bin"
+        app.write_bytes(data)
+        with connect_stub(args.port,chip) as stub:
+            capacity=flash_size_bytes(esptool.detect_flash_size(stub))
+            require(capacity is not None,"Не удалось определить размер флеш-памяти.")
+            parts=partition_entries(stub.read_flash(PARTITION_TABLE,SECTOR_SIZE))
+            meta=find_partition(parts,1,0)
+            if meta is not None:
+                require(meta[2]>=PARTITION_TABLE+SECTOR_SIZE and meta[3]>=2*SECTOR_SIZE and meta[2]+meta[3]<=capacity,
+                        "Некорректный раздел выбора слота.")
+            address,switch=plan_app_bin(parts,capacity,len(data),stub.read_flash(meta[2],2*SECTOR_SIZE) if meta else None)
+            if args.check:
+                print(f"Проверено: {chip}, раздел 0x{address:x}. Данные не записаны.")
+                return
+            write_verified(stub,chip,address,app,progress=progress)
+            if switch:
+                select_boot_slot(stub,chip,*switch,directory)
+    print("BIN записан и проверен. Запуск проверьте после перезагрузки.")
+
+
 def install_smartui_v43(args, *, progress=None):
     """Use the publisher's documented local ESP-ROM path, never runtime OTA."""
     require(not args.new_node, "Этот BIN содержит только приложение. Для очистки нужен *-merged.bin.")
@@ -432,11 +500,11 @@ def install(args, *, progress=None):
         return install_factory(args, progress=progress)
     if is_merged_esp_file(args.image) or has_full_bin_layout(args.image):
         return install_full_image(args, args.image.read_bytes(), erase=args.new_node, progress=progress)
-    if args.image.name.casefold() == SMARTUI_V43_APP.casefold():
-        return install_smartui_v43(args, progress=progress)
-    if is_direct_esp_file(args.image):
-        return install_heltec_v3_app(args, progress=progress)
-    require(args.image.suffix.lower() != ".bin", "Для этого BIN не подтверждены модель и формат записи.")
+    if args.image.suffix.casefold()==".bin":
+        data=args.image.read_bytes()
+        if args.image.name.casefold()==SMARTUI_V43_APP.casefold() or hashlib.sha256(data).hexdigest()==SMARTUI_V43_APP_SHA:
+            return install_smartui_v43(args,progress=progress)
+        return install_app_bin(args,data,progress=progress)
     board, running_size, running_hash = asyncio.run(identify(args.port))
     require(board in CHIPS, f"Неподдерживаемая модель: {board}.")
     chip = CHIPS[board][0]

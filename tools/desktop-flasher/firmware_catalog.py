@@ -24,7 +24,8 @@ EXTERNAL_SOURCES = {"YaziAranea/MeshCore": "MeshCore · YaziAranea",
                     "meshcore-dev/MeshCore": "MeshCore · meshcore-dev (официальный)"}
 GITHUB_SOURCE_LABELS = {**SOURCE_LABELS, **EXTERNAL_SOURCES}
 RELEASE_TAG = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?")
-OMCASM_UF2_BOARDS = {4: "t-echo", 5: "promicro", 7: "t114", 9: "t096"}
+OMCASM_UF2_BOARDS = {4: "t-echo", 5: "promicro", 7: "t114", 9: "t096", 10: "mesh-pocket"}
+OMCASM_ESP_CHIPS = {1:9, 2:9, 3:13, 6:9, 8:9}
 MAX_SIZE = 8 * 1024 * 1024
 MAX_ENVELOPE = 54 + 31 + 8 * 96
 UF2_BOARDS = {4, 5, 7, 9}
@@ -285,9 +286,24 @@ def parse(releases, device, source=MESHCORE_RS):
 
 def omcasm_uf2_name(board, role):
     slug = OMCASM_UF2_BOARDS.get(board)
-    if not slug or role not in ROLES or board == 9 and role != 2:
+    if not slug or role not in ROLES or board in (9,10) and role != 2:
         return None
     return f"{slug}-{ROLES[role]}.uf2"
+
+
+def omcasm_bin_identity(name):
+    for board, slug in OMCASM_UF2_BOARDS.items():
+        if board in (4,5) and name == f"{slug}-installer.bin":
+            return dict(board=board, role=0, kind="installer", export_only=True)
+        for role in ROLES:
+            uf2 = omcasm_uf2_name(board, role)
+            if uf2 and name == uf2[:-4]+".bin":
+                return dict(board=board, role=role, kind="nrf-bin", export_only=True)
+    for board in OMCASM_ESP_CHIPS:
+        for role in ROLES:
+            if name == f"{BOARDS[board]}-{ROLES[role]}.bin":
+                return dict(board=board, role=role, kind="esp-app", export_only=False)
+    return None
 
 
 def parse_omcasm(releases, device):
@@ -311,12 +327,16 @@ def asset_url(asset):
     prefix = f"{BOARDS.get(board, '')}-{ROLES.get(role, '')}"
     extension = Path(name).suffix.casefold()
     if extension == ".uf2":
-        name_matches = board in UF2_BOARDS and (name == prefix + ".uf2" or (
-            source == OMCASM and name == omcasm_uf2_name(board, role)))
+        name_matches = board in UF2_BOARDS and name == prefix + ".uf2" or (
+            source == OMCASM and name == omcasm_uf2_name(board, role))
     else:
         name_matches = name.startswith((prefix + "-", prefix + ".")) and (
             extension == ".mcfw" or extension == ".mcfd" and bool(build_number(DELTA_BASE, name)))
-    if (board not in BOARDS or role not in ROLES or not name_matches or asset["format"] != extension or
+    raw = omcasm_bin_identity(name) if source == OMCASM and extension == ".bin" else None
+    if raw:
+        name_matches = (board,role)==(raw["board"],raw["role"]) and bool(
+            re.fullmatch(r"sha256:[0-9a-f]{64}",asset.get("digest","")))
+    if (board not in BOARDS or role not in ROLES and not raw or not name_matches or asset["format"] != extension or
             not RELEASE_TAG.fullmatch(tag) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}", name) or
             asset["url"] != f"https://github.com/{source}/releases/download/{tag}/{name}"):
         raise ValueError("Неверный файл или адрес выпуска.")
@@ -325,8 +345,18 @@ def asset_url(asset):
 
 def validate_firmware(asset, data):
     extension = Path(asset["name"]).suffix.casefold()
+    if extension == ".bin" and asset.get("source") == OMCASM:
+        raw = omcasm_bin_identity(asset["name"])
+        if not raw or (asset["board"],asset["role"])!=(raw["board"],raw["role"]) or not data:
+            raise ValueError("Формат BIN не соответствует выпуску OMCASM.")
+        if raw["kind"] == "esp-app":
+            from usb_flash import inspect_app_bin
+            if inspect_app_bin(data)[1] != OMCASM_ESP_CHIPS[raw["board"]]:
+                raise ValueError("Чип BIN не соответствует выпуску OMCASM.")
+        return
     if extension == ".uf2":
-        if asset["board"] not in UF2_BOARDS or not data or len(data) % 512:
+        allowed = OMCASM_UF2_BOARDS if asset.get("source")==OMCASM else UF2_BOARDS
+        if asset["board"] not in allowed or not data or len(data) % 512:
             raise ValueError("Неверный формат UF2.")
         for offset in range(0, len(data), 512):
             if (struct.unpack_from("<II", data, offset) != (0x0A324655, 0x9E5D5157) or

@@ -15,6 +15,7 @@ class FirmwareConfirmationTest(unittest.TestCase):
         path = Path(folder.name) / name
         payload = bytearray(0x10000 + 36)
         payload[0] = payload[0x10000] = 0xe9
+        payload[12:14] = payload[0x1000c:0x1000e] = b"\x09\x00"
         payload[0x8000:0x8002] = b"\xaa\x50"
         payload[0x10020:0x10024] = bytes.fromhex("3254cdab")
         path.write_bytes(payload)
