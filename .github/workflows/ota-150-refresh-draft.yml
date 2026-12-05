@@ -6,10 +6,10 @@ on:
 permissions: {}
 concurrency:
   group: ota-app-draft-470165945
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   verify_and_stage:
-    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == 'd978c57cb6bb86142154d662eef1c50124c3b17a'
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == 'd01ef1cf14df4d496bb4303a812c209a419df7fd'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 160); do
             ok=1
-            for id in 47518581387 47518647504; do
+            for id in 47518812198 47518647504; do
               read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '[.status,.conclusion // "pending"]|join(" ")')
               echo "$id: $status $conclusion"
               if [[ "$status" != completed ]]; then ok=0
@@ -50,6 +50,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 tools/ota-app/finalize_esp_backup.py \
-            47518581387 3978ba6dc180a254156ffa8c76b2f442f6114476 \
+            47518812198 68415f32ca95d5c07a8e8eb58193ed8f230caa54 \
             47518647504 ab702eb639c7b4c43db2462d5284bc109c8b156d \
             tools/ota-app/RELEASE-1.5.0.md "$OTA_VERIFY_TOOLS"
