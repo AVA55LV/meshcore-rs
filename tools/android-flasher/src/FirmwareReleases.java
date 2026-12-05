@@ -177,7 +177,7 @@ final class FirmwareReleases {
         return slug+(role==REPEATER?"-repeater.":"-companion.")+format.name().toLowerCase(Locale.ROOT);
     }
 
-    private static int omcasmEspChip(int board){
+    static int omcasmEspChip(int board){
         if(board==3)return 13;
         return board==1||board==2||board==6||board==8?9:0;
     }

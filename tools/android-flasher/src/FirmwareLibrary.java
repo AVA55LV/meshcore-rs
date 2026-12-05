@@ -181,7 +181,9 @@ final class FirmwareLibrary {
         for(Entry item:entries(directory,source)){
             String key=item.key();
             all.add(key);
-            if(source.external()||source==FirmwareReleases.Source.OMCASM&&(item.format==FirmwareFormat.BIN||
+            if(source.external()||source==FirmwareReleases.Source.OMCASM&&(item.format==FirmwareFormat.BIN&&
+                !(mode==0&&!uf2Only&&!web&&FirmwareReleases.omcasmEspChip(item.board)!=0&&
+                    (target==null||target.role==item.role&&selectedBoard==item.board))||
                 item.format==FirmwareFormat.UF2&&!canUseOmcasmUf2(item,mode,board)||
                 web&&!WifiOtaPage.supportsBoard(board))){
                 item.exportOnly=true;
@@ -197,7 +199,7 @@ final class FirmwareLibrary {
                     (selectedBoard!=0&&item.board!=selectedBoard)||(target!=null&&item.format!=FirmwareFormat.UF2&&item.role!=target.role))
                 continue;
             if(selected.containsKey(key))continue;
-            if(target!=null&&item.format!=FirmwareFormat.UF2)item.issue=issue(item,target,device,mode);
+            if(target!=null&&item.format!=FirmwareFormat.UF2&&item.format!=FirmwareFormat.BIN)item.issue=issue(item,target,device,mode);
             boolean esp=item.board==1||item.board==2||item.board==3||item.board==6||item.board==8;
             item.enabled=item.issue.isEmpty()||mode==0&&item.format==FirmwareFormat.MCFW&&esp;
             selected.put(key,item);
@@ -206,7 +208,7 @@ final class FirmwareLibrary {
         Collections.sort(files,FirmwareLibrary::compareEntries);
         if(target!=null){
             for(Entry entry:files){
-                if(!entry.prerelease&&!entry.exportOnly&&entry.issue.isEmpty()&&entry.format!=FirmwareFormat.UF2){entry.recommended=true;break;}
+                if(!entry.prerelease&&!entry.exportOnly&&entry.issue.isEmpty()&&entry.format!=FirmwareFormat.UF2&&entry.format!=FirmwareFormat.BIN){entry.recommended=true;break;}
             }
         }
         return new Saved(files,all.size());

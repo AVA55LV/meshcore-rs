@@ -225,7 +225,7 @@ final class FirmwareLibraryDialogs {
             download.setEnabled(selected[0]!=null);
             summary.setText(shown.isEmpty()?(testing?"Нет тестовых файлов для выбранных фильтров.":
                 "Нет релизных файлов. Можно посмотреть вкладку «Тестовые»."):
-                "Файлов: "+shown.size()+(omcasm?" · BIN можно скачать, но не выбрать для записи автоматически":
+                "Файлов: "+shown.size()+(omcasm?" · BIN приложения ESP прошивается через USB":
                     recommended==null?" · Полные образы":""));
         };
         files.setOnItemClickListener((parent,view,at,id)->{

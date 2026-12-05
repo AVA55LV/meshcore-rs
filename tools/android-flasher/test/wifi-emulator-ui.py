@@ -87,6 +87,21 @@ app_id="ru.ommesh.otg:id/"
 def control(name,scroll=True):
     return find(lambda n:n.get("resource-id")==app_id+name,scroll=scroll,description=name)
 
+# Both dialogs must be available from all three transports before a node is connected.
+def sources(button, heading):
+    tap(control(button))
+    find(lambda n:n.get("text")==heading,description=heading)
+    labels={n.get("text","") for n in nodes()}
+    assert {"MeshCore-RS","OMCASM","MeshCore · YaziAranea","MeshCore · meshcore-dev (официальный)"} <= labels,labels
+    adb("shell","input","keyevent","4")
+for mode in ("mode_usb","mode_tcp","mode_ble","mode_usb"):
+    tap(control(mode))
+    if mode=="mode_tcp":
+        tap(control("wifi_companion"))
+    sources("releases","Источник прошивок")
+    sources("offline","Офлайн-библиотека")
+print("USB, Wi-Fi and Bluetooth expose the same four online and offline sources without a node.")
+
 assert control("update").get("enabled")=="false"
 erase=control("erase_before_flash")
 assert erase.get("checked")=="false" and erase.get("enabled")=="false",erase.attrib
@@ -178,16 +193,3 @@ print("Android offline source picker has an enabled folder button that opens Doc
 
 print("ESP backup menu exposed all six direct actions in order; no device write attempted.")
 
-# Scope of the catalog is independent of the selected connection and hardware.
-adb("shell","input","keyevent","4")
-def sources(button, heading):
-    tap(control(button))
-    find(lambda n:n.get("text")==heading,description=heading)
-    labels={n.get("text","") for n in nodes()}
-    assert {"MeshCore-RS","OMCASM","MeshCore · YaziAranea","MeshCore · meshcore-dev (официальный)"} <= labels,labels
-    adb("shell","input","keyevent","4")
-for mode in ("mode_usb","mode_tcp","mode_ble"):
-    tap(control(mode))
-    sources("releases","Источник прошивок")
-    sources("offline","Офлайн-библиотека")
-print("USB, Wi-Fi and Bluetooth expose the same four online and offline sources without a node.")

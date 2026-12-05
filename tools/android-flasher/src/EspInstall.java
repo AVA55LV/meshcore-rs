@@ -245,14 +245,11 @@ class EspInstall {
     private static final String SMARTUI_V43_TABLE="9af3af2b74e944337ba85f2b0027ee80df160579a1ab746ba0f95853f618cd60";
     private static final String SMARTUI_V43_BOOT="1e38ea0f6a98a3db017ad4e1acf3a2daf0a3611d0dfcf37852693693a2b50b85";
     private static final String SMARTUI_V43_INIT="f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0";
-    enum BinKind { MERGED, V3_APP, SMARTUI_APP }
+    enum BinKind { MERGED, APP, SMARTUI_APP }
     static boolean isDirectName(String name) {
         return FirmwareFormat.BIN==FirmwareFormat.fromName(name);
     }
     static boolean isSmartUiName(String name){return SMARTUI_V43.equalsIgnoreCase(name);}
-    private static boolean namedStockV3(String name){
-        return name!=null&&name.toLowerCase(Locale.ROOT).startsWith("heltec_v3_");
-    }
     private static boolean hasHash(byte[] data,String hash)throws Exception{
         return EspBackup.hex(digest(data)).equals(hash);
     }
@@ -263,12 +260,11 @@ class EspInstall {
             return BinKind.MERGED;
         }
         int chip=u16(file,12);
-        need(chip==9&&file[23]==1&&embeddedImageEnd(file,0,file.length,chip,true)==file.length,
-            "Нужен проверенный отдельный образ приложения ESP с SHA-256.");
-        if(hasHash(file,SMARTUI_V43_APP))return BinKind.SMARTUI_APP;
+        need((chip==9||chip==13)&&embeddedImageEnd(file,0,file.length,chip,true)==file.length,
+            "Повреждён образ приложения либо чип не поддерживается (ESP32-S3 / ESP32-C6).");
+        if(chip==9&&hasHash(file,SMARTUI_V43_APP))return BinKind.SMARTUI_APP;
         need(!isSmartUiName(name),"SHA-256 не совпадает с опубликованным SmartUI 0.22 для Heltec V4.3 OLED.");
-        if(namedStockV3(name))return BinKind.V3_APP;
-        throw new IOException("Отдельное приложение не подтверждено для этой платы. Выберите совместимый полный BIN.");
+        return BinKind.APP;
     }
 
     static String factoryDescription(byte[] header) throws IOException {
@@ -502,7 +498,6 @@ class EspInstall {
         int chip=Board.fromId(boardId).chip;
         BinKind kind=inspectBin(name,file);
         need(u16(file,12)==chip,"Чип образа не подходит для выбранной платы.");
-        if(kind==BinKind.V3_APP)need(boardId==2,"Приложение предназначено для Heltec V3.");
         if(kind==BinKind.SMARTUI_APP)need(boardId==1,"Приложение предназначено для Heltec V4.3 OLED.");
     }
 
@@ -511,9 +506,88 @@ class EspInstall {
         need(!erase||kind==BinKind.MERGED,"Этот BIN содержит только приложение. Для очистки нужен полный образ.");
         switch(kind){
             case MERGED:installMerged(file,erase,progress);break;
-            case V3_APP:installStockV3(file,progress);break;
+            case APP:installAppBin(file,progress);break;
             case SMARTUI_APP:installSmartUi(file,progress);break;
         }
+    }
+
+    static final class AppBinTarget {
+        final int address,meta;
+        final BootSlot slot;
+        AppBinTarget(int address,int meta,BootSlot slot){this.address=address;this.meta=meta;this.slot=slot;}
+    }
+
+    private static int[] findPartition(Map<String,int[]> parts,int type,int subtype)throws IOException{
+        int[] found=null;
+        for(int[] part:parts.values())if(part[2]==type&&part[3]==subtype){
+            need(found==null,"В таблице есть повторяющиеся разделы приложения или OTA.");
+            found=part;
+        }
+        return found;
+    }
+
+    static AppBinTarget planAppBin(Map<String,int[]> parts,int capacity,int length,byte[] records)throws IOException{
+        List<int[]> ordered=new ArrayList<>(parts.values());
+        Collections.sort(ordered,(a,b)->Integer.compare(a[0],b[0]));
+        long end=PARTITION_TABLE+SECTOR_SIZE;
+        for(int[] part:ordered){
+            long next=(long)part[0]+part[1];
+            need(part[0]>=end&&part[1]>0&&part[0]%SECTOR_SIZE==0&&part[1]%SECTOR_SIZE==0&&next<=capacity,
+                "Таблица ESP выходит за пределы памяти либо разделы пересекаются.");
+            end=next;
+        }
+        int[] factory=findPartition(parts,0,0),first=findPartition(parts,0,16),second=findPartition(parts,0,17);
+        for(int[] part:ordered)if(part[2]==0&&part[3]>=18&&part[3]<=31)
+            throw new IOException("Не удалось однозначно определить загрузочный слот ESP.");
+        int[] meta=findPartition(parts,1,0), target=factory==null?first:factory;
+        BootSlot confirmed=null;
+        boolean initial=true;
+        if(meta!=null){
+            need(meta[1]>=2*SECTOR_SIZE&&records!=null&&records.length==2*SECTOR_SIZE,
+                "Не удалось прочитать данные выбора слота ESP.");
+            for(int i=0;i<records.length;i++)if(records[i]!=(byte)0xff){
+                if(i==0&&i32(records,0)==0&&i32(records,28)==seqCrc(0)){
+                    byte[] bootstrap=records.clone();
+                    Arrays.fill(bootstrap,0,4,(byte)0xff);Arrays.fill(bootstrap,28,32,(byte)0xff);
+                    boolean empty=true;for(byte b:bootstrap)if(b!=(byte)0xff){empty=false;break;}
+                    initial=empty;
+                }else initial=false;
+                break;
+            }
+        }
+        if(!initial){
+            BootSlot current=manualSlot(records);
+            target=current.inactive()==0?first:second;
+            if(target!=null)confirmed=current;
+            else{
+                // A one-slot layout keeps using its only valid OTA slot without a slot change.
+                target=current.inactive()==0?second:first;
+                need(target!=null,"Активный раздел ESP не найден.");
+            }
+        }
+        need(target!=null&&target[0]>=APP_ADDRESS&&target[0]%0x10000==0&&length>0&&length<=target[1],
+            "Не найден подходящий раздел приложения или BIN не помещается.");
+        return new AppBinTarget(target[0],meta==null?0:meta[0],confirmed);
+    }
+
+    void installAppBin(byte[] file,Progress progress)throws Exception{
+        int chip=u16(file,12);
+        need((chip==9||chip==13)&&embeddedImageEnd(file,0,file.length,chip,true)==file.length,
+            "Повреждён BIN приложения ESP.");
+        try{
+            enterBoot(chip,chip==9?"ESP32-S3":"ESP32-C6",progress,file.length);
+            int capacity=flashCapacity(chip);
+            configureFlash(capacity);
+            Map<String,int[]> parts=partitions(read(PARTITION_TABLE,SECTOR_SIZE));
+            int[] meta=findPartition(parts,1,0);
+            need(meta==null||(meta[0]>=PARTITION_TABLE+SECTOR_SIZE&&meta[1]>=2*SECTOR_SIZE&&
+                (long)meta[0]+meta[1]<=capacity),"Некорректный раздел выбора слота.");
+            AppBinTarget target=planAppBin(parts,capacity,file.length,meta==null?null:read(meta[0],2*SECTOR_SIZE));
+            log.show(String.format(Locale.ROOT,"Запись приложения ESP в раздел 0x%X.",target.address));
+            write(target.address,file,progress);
+            if(target.slot!=null)selectSlot(target.meta,target.slot);
+        }finally{restart();}
+        log.show("BIN записан и проверен. Запуск проверьте после перезагрузки.");
     }
 
     void installSmartUi(byte[] file,Progress progress)throws Exception{

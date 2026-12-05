@@ -759,7 +759,7 @@ public class MainActivity extends Activity {
             warning=inspectedBin==null?"Проверка содержимого BIN…":
                 inspectedBin==EspInstall.BinKind.MERGED?"Полный образ перезаписывает занимаемую область даже без полной очистки.":
                 inspectedBin==EspInstall.BinKind.SMARTUI_APP?"SmartUI для Heltec V4.3 OLED · только приложение, без очистки.":
-                "Образ Heltec V3 записывается через загрузчик без полной очистки.";
+                "BIN приложения ESP · через USB-загрузчик, без полной очистки.";
         }
         fileHint.setText(mismatch.isEmpty() ? warning : mismatch);
         fileHint.setTextColor(getColor(getResources().getIdentifier(mismatch.isEmpty()?"muted":"danger","color",getPackageName())));
@@ -770,8 +770,8 @@ public class MainActivity extends Activity {
         info.setText(web?"Проверить веб-страницу":retryVerification?"Проверить снова":"Проверить устройство");
         info.setEnabled(!busy&&(retryVerification||connected||checkDrive));
         update.setText(web?"Прошить репитер по Wi-Fi":dfu?"Установить UF2 по Bluetooth":usbUf2?"Установить UF2 по USB":
-            erase?"Очистить и прошить":loaderImage?"Прошить через USB":
-            m==0?"Обновить и сохранить настройки":"Обновить прошивку");
+            erase?"Очистить и прошить":
+            m==0?"Прошить":"Обновить прошивку");
         update.setEnabled(web ? readyForWebUpdate() : usbUf2 ? !busy && file!=null && mismatch.isEmpty() : ready && mismatch.isEmpty()
             && (!loaderImage || inspectedBin!=null) && (!dfu || board != null) && (!wireless || inspectedImage != null));
         usbConsoleButton.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
@@ -2003,6 +2003,9 @@ public class MainActivity extends Activity {
         } else if (merged) {
             message += "\n\nПолный образ содержит загрузчик и таблицу разделов.";
             if(!reset)message += " Образ перезапишет занимаемую область; сохранение данных не гарантируется.";
+        } else if(direct){
+            message += "\n\nЭто BIN приложения. Будет записан раздел приложения без полной очистки."
+                +" BIN не подтверждает модель платы и роль. После смены прошивки настройки могут оказаться несовместимы.";
         }
         if(reset){
             message = (format==FirmwareFormat.MCFW||merged
@@ -2934,6 +2937,7 @@ public class MainActivity extends Activity {
     final class CatalogDownload {
         final FirmwareReleases.Target expected;
         final DeviceFirmware active=currentFirmware();
+        final Ota.Device usbDetected=mode()==0?checkedDeviceForSelection():null;
         final int transport=mode(),generation=usbDiskGeneration;
         final boolean web=isWifiWeb();
         final int board=web?webBoard():0;
@@ -2977,8 +2981,16 @@ public class MainActivity extends Activity {
 
     private ReadyForDevice checkDownloadedAttachment(FirmwareReleases.Asset asset,CatalogDownload context,File downloaded)throws Exception{
         FirmwareReleases.Target target=context.expected;
-        Ota.need(asset.source!=FirmwareReleases.Source.OMCASM||asset.format!=FirmwareFormat.BIN,
-            "BIN OMCASM сохранён для ручной установки; совместимость записи не подтверждена.");
+        if(asset.source==FirmwareReleases.Source.OMCASM&&asset.format==FirmwareFormat.BIN){
+            Ota.Device usb=context.usbDetected;
+            Ota.need(context.transport==0&&context.usbPort!=null&&context.disk==null&&
+                FirmwareReleases.omcasmEspChip(asset.board)!=0,
+                "Файл сохранён. BIN приложения ESP можно выбрать только в USB.");
+            Ota.need(usb==null||usb.textOnly||usb.board==asset.board&&usb.role==asset.role,
+                "Файл сохранён; определённая плата или роль отличается.");
+            EspInstall.inspectBin(asset.name,readFile(Uri.fromFile(downloaded),16));
+            return new ReadyForDevice(downloaded,null,asset.tag);
+        }
         Ota.need(asset.format.supportsMode(context.transport),"Формат не подходит для текущего подключения.");
         if(target!=null){
             Ota.need(FirmwareReleases.BOARDS[asset.board].equals(target.board)&&
