@@ -88,10 +88,15 @@ def control(name,scroll=True):
     return find(lambda n:n.get("resource-id")==app_id+name,scroll=scroll,description=name)
 
 assert control("update").get("enabled")=="false"
-tap(control("usb_recovery"))
-tap(find(lambda n:"Установить со стиранием данных" in n.get("text",""),description="USB erase installation action"))
-find(lambda n:n.get("text")=="Из GitHub",description="GitHub installation source")
-find(lambda n:n.get("text")=="Офлайн",description="offline installation source")
+erase=control("erase_before_flash")
+assert erase.get("checked")=="false" and erase.get("enabled")=="false",erase.attrib
+assert control("releases").get("text")=="Из GitHub"
+assert control("offline").get("text")=="Офлайн"
+backup=control("usb_recovery")
+assert backup.get("text")=="Резервная копия / восстановление",backup.attrib
+tap(backup)
+find(lambda n:"Сохранить полную копию ESP" in n.get("text",""),description="save complete USB archive")
+find(lambda n:"Восстановить ESP из копии" in n.get("text",""),description="restore from a USB archive")
 adb("shell","input","keyevent","4")
 tap(control("mode_tcp"))
 tap(control("wifi_companion"))
