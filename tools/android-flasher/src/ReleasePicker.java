@@ -40,6 +40,7 @@ final class ReleasePicker {
         TextView context=view(content,"catalog_context");
         model.setText(target.uf2?target.model:target.model+" · "+FirmwareReleases.roleTitle(target.role));
         context.setText(target.webRepeater?"Полные .mcfw. Веб-страница не сообщает установленную сборку.":
+            target.factory?"Полные .mcfw для установки по USB. Выбор файла не запускает запись.":
             target.uf2?"Выберите роль прошивки":target.installed>0?
             "Установлена сборка №"+target.installed:"Номер установленной сборки неизвестен");
 
@@ -78,7 +79,7 @@ final class ReleasePicker {
     private void render(int role) {
         selectedRole=role;
         List<FirmwareReleases.Asset> filtered=FirmwareReleases.forChannel(assets,role,testChannel);
-        if(target.webRepeater){
+        if(target.webRepeater||target.factory){
             view(content,"catalog_recommended").setVisibility(View.GONE);
             view(content,"catalog_more").setVisibility(View.GONE);
             TextView message=view(content,"catalog_message");

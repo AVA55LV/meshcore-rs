@@ -500,7 +500,7 @@ public class MainActivity extends Activity {
         info.setEnabled(!busy&&(retryVerification||connected||checkDrive));
         update.setText(web?"Прошить репитер по Wi-Fi":dfu?"Установить UF2 по Bluetooth":usbUf2?"Установить UF2 по USB":
             m==0?"Обновить и сохранить настройки":"Обновить прошивку");
-        update.setEnabled(web ? readyForWebUpdate() : usbUf2 ? !busy && mismatch.isEmpty() : ready && mismatch.isEmpty()
+        update.setEnabled(web ? readyForWebUpdate() : usbUf2 ? !busy && file!=null && mismatch.isEmpty() : ready && mismatch.isEmpty()
             && !loaderImage && (!dfu || board != null) && (!wireless || inspectedImage != null));
         usbRecovery.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
         usbRecovery.setEnabled(!busy);
@@ -630,25 +630,69 @@ public class MainActivity extends Activity {
     void openUsbRecovery(){
         if(busy||mode()!=0||usesUf2Drive())return;
         UsbDevice target=selectedUsbDevice();
-        FirmwareFormat format=FirmwareFormat.fromName(displayName);
-        if(target==null||isUsbDisk(target)||file==null||format==null||format==FirmwareFormat.MCFD){
-            new AlertDialog.Builder(this).setTitle("Установка с нуля / восстановление")
-                .setMessage(format==FirmwareFormat.MCFD
-                    ? "Дельта подходит только для обновления работающей платы. Для восстановления выберите полный образ."
-                    : "Подключите ESP по USB и выберите полный образ для её модели и роли: .mcfw или подходящий .bin.")
-                .setPositiveButton("Закрыть",null).show();
-            return;
-        }
         final Uri selected=file;
-        boolean merged=EspInstall.isMergedName(displayName);
-        boolean stockV3=EspInstall.isDirectName(displayName)&&!merged;
-        String keep=merged?"Записать полный образ без полной очистки":
-            stockV3?"Восстановить приложение Heltec V3":"Восстановить работающую MeshCore-RS без сброса";
-        String[] actions=stockV3?new String[]{keep}:
-            new String[]{keep,"Установить со стиранием данных…"};
         new AlertDialog.Builder(this).setTitle("Установка с нуля / восстановление")
-            .setItems(actions,(dialog,which)->{
-                if(sameUsbTarget(target,selected))ask(which==0?"flash":"reset");
+            .setItems(new String[]{"Восстановить без полной очистки","Установить со стиранием данных…"},(dialog,which)->{
+                if(which==1){openFactoryFiles();return;}
+                FirmwareFormat format=FirmwareFormat.fromName(displayName);
+                if(target==null||isUsbDisk(target)||selected==null||
+                        (format!=FirmwareFormat.MCFW&&format!=FirmwareFormat.BIN)){
+                    noticeFirmware("Подключите ESP по USB и выберите полный образ: .mcfw или подходящий .bin.");
+                }else if(sameUsbTarget(target,selected))ask("flash");
+            }).setNegativeButton("Отмена",null).show();
+    }
+
+    private boolean factoryScreen(){
+        return !busy&&mode()==0&&!usesUf2Drive();
+    }
+
+    private void openFactoryFiles(){
+        if(!factoryScreen())return;
+        FirmwareFormat format=FirmwareFormat.fromName(displayName);
+        final Uri selected=file;
+        final UsbDevice target=selectedUsbDevice();
+        new AlertDialog.Builder(this).setTitle("Установить со стиранием данных")
+            .setItems(new String[]{"Использовать выбранный файл","Выбрать файл с устройства","Из GitHub","Офлайн"},
+                (dialog,which)->{
+                    if(!factoryScreen())return;
+                    if(which==0){
+                        if(selected==null||target==null||isUsbDisk(target)||
+                                (format!=FirmwareFormat.MCFW&&format!=FirmwareFormat.BIN)){
+                            noticeFirmware("Подключите ESP по USB и выберите полный .mcfw или подходящий .bin.");
+                        }else if(sameUsbTarget(target,selected))ask("reset");
+                    }else if(which==1){
+                        startActivityForResult(FirmwareFormat.factoryPicker(),SELECT_FIRMWARE);
+                    }else chooseFactoryModel(which==2);
+                }).setNegativeButton("Отмена",null).show();
+    }
+
+    private void chooseFactoryModel(boolean online){
+        if(!factoryScreen())return;
+        final int[] boards={1,2,3,6,8};
+        String[] models=new String[boards.length];
+        for(int i=0;i<boards.length;i++)models[i]=FirmwareLibrary.MODELS[boards[i]];
+        new AlertDialog.Builder(this).setTitle("Модель ESP")
+            .setItems(models,(dialog,b)->new AlertDialog.Builder(this).setTitle("Роль прошивки")
+                .setItems(new String[]{"Репитер","Компаньон"},(roleDialog,r)->
+                    chooseFactorySource(online,boards[b],r+1)).setNegativeButton("Отмена",null).show())
+            .setNegativeButton("Отмена",null).show();
+    }
+
+    private void chooseFactorySource(boolean online,int board,int role){
+        if(!factoryScreen())return;
+        new AlertDialog.Builder(this).setTitle(online?"Из GitHub":"Офлайн-библиотека")
+            .setItems(FirmwareReleases.Source.labels(),(dialog,index)->{
+                if(!factoryScreen())return;
+                FirmwareReleases.Source source=FirmwareReleases.Source.values()[index];
+                if(online){
+                    catalogSource=source;
+                    loadReleases(FirmwareReleases.Target.factory(board,role));
+                }else withDownloadsAccess(()->{
+                    if(!factoryScreen())return;
+                    libraryWork("Чтение полных образов ESP…",false,
+                        ()->FirmwareLibrary.savedFactory(firmwareDirectory(),board,role,source),
+                        saved->{if(factoryScreen())FirmwareLibraryDialogs.showSaved(this,saved,source);});
+                });
             }).setNegativeButton("Отмена",null).show();
     }
 
@@ -2073,7 +2117,7 @@ public class MainActivity extends Activity {
     }
     void loadReleases(FirmwareReleases.Target target){
         FirmwareReleases.Source source=catalogSource;
-        DeviceFirmware requestedDevice=target.uf2||target.webRepeater?null:currentFirmware();
+        DeviceFirmware requestedDevice=target.uf2||target.webRepeater||target.factory?null:currentFirmware();
         String selectedEndpoint=endpoint();
         int diskGeneration=usbDiskGeneration;
         stopScan();busy=true;controls();line("Загрузка выпусков для "+target.model+"…");
@@ -2087,14 +2131,16 @@ public class MainActivity extends Activity {
                     idle();
                     boolean changed=target.uf2?mode()==0&&usbDiskGeneration!=diskGeneration:
                         !Objects.equals(selectedEndpoint,endpoint());
-                    if(changed||(requestedDevice!=null&&!sameFirmware(requestedDevice))){
+                    if(changed||target.factory&&!factoryScreen()||(requestedDevice!=null&&!sameFirmware(requestedDevice))){
                         noticeFirmware("Устройство сменилось. Снова нажмите «Из GitHub».");
                         return;
                     }
                     if(!target.uf2&&sameFirmware(requestedDevice)){
                         catalogDevice=requestedDevice;catalogTarget=target;deviceCatalog=catalog;deviceCatalogSource=source;
                         renderDeviceCatalog();
-                    }else new ReleasePicker(this,target,catalog,source,this::downloadRelease).show();
+                    }else new ReleasePicker(this,target,catalog,source,asset->{
+                        if(!target.factory||factoryScreen())downloadRelease(asset);
+                    }).show();
                 });
             }catch(Exception e){line("Каталог GitHub: "+e.getMessage());runOnUiThread(()->{if(!isDestroyed()){failProgress();idle();}});}
         },"Firmware-releases").start();

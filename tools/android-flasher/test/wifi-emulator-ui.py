@@ -87,6 +87,12 @@ app_id="ru.ommesh.otg:id/"
 def control(name,scroll=True):
     return find(lambda n:n.get("resource-id")==app_id+name,scroll=scroll,description=name)
 
+assert control("update").get("enabled")=="false"
+tap(control("usb_recovery"))
+tap(find(lambda n:"Установить со стиранием данных" in n.get("text",""),description="USB erase installation action"))
+find(lambda n:n.get("text")=="Из GitHub",description="GitHub installation source")
+find(lambda n:n.get("text")=="Офлайн",description="offline installation source")
+adb("shell","input","keyevent","4")
 tap(control("mode_tcp"))
 tap(control("wifi_companion"))
 assert control("info").get("text") == "Проверить устройство"

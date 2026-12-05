@@ -39,13 +39,16 @@ enum FirmwareFormat {
         return mode==0?".mcfw, .mcfd, .bin и .uf2":".mcfw, .mcfd и .bin";
     }
 
-    static Intent picker(int mode) {
+    static Intent picker(int mode) { return picker(mode,false); }
+    static Intent factoryPicker() { return picker(0,true); }
+
+    private static Intent picker(int mode,boolean factory) {
         // DocumentsUI filters by MIME. Unknown firmware extensions normally use octet-stream.
         Set<String> mime=new LinkedHashSet<>();
         mime.add("application/octet-stream");
         for(FirmwareFormat format:values()){
             String ext=format.name().toLowerCase(Locale.ROOT);
-            if(!format.supportsMode(mode))continue;
+            if(!format.supportsMode(mode)||factory&&format!=MCFW&&format!=BIN)continue;
             String mapped=MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
             if(mapped!=null)mime.add(mapped);
             mime.add("application/x-"+ext);
