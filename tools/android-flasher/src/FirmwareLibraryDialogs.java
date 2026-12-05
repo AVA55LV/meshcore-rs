@@ -22,7 +22,8 @@ final class FirmwareLibraryDialogs {
             .setNegativeButton("Закрыть",null);
         if(app.factoryScreen())builder.setNeutralButton("Репитер / Компаньон…",
             (dialog,which)->app.chooseFactoryModel(false));
-        if(!app.isWifiWeb())builder.setNeutralButton("Скачать набор…",(dialog,button)->app.loadLibraryVersions(source));
+        builder.setNeutralButton(source.external()?"Из GitHub…":"Скачать набор…",
+                (dialog,button)->app.loadLibraryVersions(source));
         List<FirmwareLibrary.Entry> files=data.files;
         LinearLayout content=new LinearLayout(app);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -156,7 +157,8 @@ final class FirmwareLibraryDialogs {
         roleTitle.setText("Роль");
         roleTitle.setPadding(0,app.dp(10),0,app.dp(5));
         body.addView(roleTitle);
-        RadioGroup role=toggle(app,body,"Компаньон","Репитер");
+        boolean omcasm=source==FirmwareReleases.Source.OMCASM;
+        RadioGroup role=omcasm?toggle(app,body,"Все","Компаньон","Репитер"):toggle(app,body,"Компаньон","Репитер");
         if(device!=null&&device.role==FirmwareReleases.REPEATER)role.check(role.getChildAt(1).getId());
         Spinner model=option(app,body,"Модель",Arrays.asList(FirmwareLibrary.MODELS));
         int board=device==null?0:device.board;
@@ -166,6 +168,9 @@ final class FirmwareLibraryDialogs {
         }
         model.setSelection(Math.max(0,Math.min(board,FirmwareLibrary.MODELS.length-1)));
         RadioGroup channel=toggle(app,body,"Релизные","Тестовые");
+        boolean hasStable=false;
+        for(FirmwareLibrary.Version version:versions)if(!version.prerelease)hasStable=true;
+        if(omcasm&&!hasStable)channel.check(channel.getChildAt(1).getId());
         DeviceFirmware confirmed=app.catalogRecommendationContext();
         CheckBox recommendations=new CheckBox(app);
         recommendations.setText("Рекомендации");
@@ -182,7 +187,7 @@ final class FirmwareLibraryDialogs {
         AlertDialog.Builder builder=new AlertDialog.Builder(app).setTitle(source.label+" · Прошивки из GitHub")
             .setView(body).setNegativeButton("Закрыть",null)
             .setPositiveButton("Скачать",(dialog,which)->{
-                if(selected[0]!=null&&app.factoryScreen())app.downloadRelease(selected[0]);
+                if(selected[0]!=null&&app.externalFirmwareScreen())app.downloadRelease(selected[0]);
             });
 
         AlertDialog dialog=builder.show();
@@ -191,7 +196,9 @@ final class FirmwareLibraryDialogs {
         Runnable refresh=()->{
             shown.clear();
             int wantBoard=Math.max(0,model.getSelectedItemPosition());
-            int wantRole=role.getCheckedRadioButtonId()==role.getChildAt(1).getId()?1:2;
+            int currentRole=role.getCheckedRadioButtonId();
+            int wantRole=omcasm?(currentRole==role.getChildAt(0).getId()?0:
+                currentRole==role.getChildAt(1).getId()?2:1):(currentRole==role.getChildAt(1).getId()?1:2);
             boolean testing=channel.getCheckedRadioButtonId()==channel.getChildAt(1).getId();
             List<String> labels=new ArrayList<>();
             FirmwareReleases.Asset recommended=null;
@@ -207,7 +214,7 @@ final class FirmwareLibraryDialogs {
             }
             for(FirmwareLibrary.Version version:versions)if(version.prerelease==testing)
                 for(FirmwareReleases.Asset asset:version.select(wantBoard,wantRole))
-                    if(asset!=recommended&&(asset.format==FirmwareFormat.MCFW||asset.format==FirmwareFormat.UF2)){
+                    if(asset!=recommended&&(omcasm||asset.format==FirmwareFormat.MCFW||asset.format==FirmwareFormat.UF2)){
                         shown.add(asset);
                         labels.add(asset.tag+" · "+asset.name);
                     }
@@ -218,7 +225,8 @@ final class FirmwareLibraryDialogs {
             download.setEnabled(selected[0]!=null);
             summary.setText(shown.isEmpty()?(testing?"Нет тестовых файлов для выбранных фильтров.":
                 "Нет релизных файлов. Можно посмотреть вкладку «Тестовые»."):
-                "Файлов: "+shown.size()+(recommended==null?" · Полные образы":""));
+                "Файлов: "+shown.size()+(omcasm?" · BIN можно скачать, но не выбрать для записи автоматически":
+                    recommended==null?" · Полные образы":""));
         };
         files.setOnItemClickListener((parent,view,at,id)->{
             if(at>=0&&at<shown.size())selected[0]=shown.get(at);
@@ -323,10 +331,10 @@ final class FirmwareLibraryDialogs {
         refresh.run();
     }
 
-    private static RadioGroup toggle(MainActivity app,LinearLayout content,String first,String second){
+    private static RadioGroup toggle(MainActivity app,LinearLayout content,String... options){
         RadioGroup group=new RadioGroup(app);
         group.setOrientation(RadioGroup.HORIZONTAL);
-        for(String label:new String[]{first,second}){
+        for(String label:options){
             RadioButton button=new RadioButton(app);
             button.setId(View.generateViewId());
             button.setText(label);

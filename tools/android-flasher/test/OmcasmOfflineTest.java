@@ -16,7 +16,7 @@ public final class OmcasmOfflineTest {
     }
 
     private static JSONObject asset(String project,String tag,String file,int length)throws Exception{
-        return new JSONObject().put("name",file).put("size",length)
+        return new JSONObject().put("name",file).put("size",length).put("digest","sha256:"+String.join("",Collections.nCopies(64,"a")))
             .put("browser_download_url","https://github.com/"+project+"/releases/download/"+tag+"/"+file);
     }
 
@@ -50,7 +50,7 @@ public final class OmcasmOfflineTest {
     }
 
     public static void main(String[] args)throws Exception{
-        must(Arrays.equals(FirmwareReleases.Source.labels(),new String[]{"MeshCore-RS","OMCASM"}),
+        must(Arrays.equals(FirmwareReleases.Source.labels(),FirmwareReleases.Source.githubLabels()),
             "both source choosers must use the same short labels");
         must(!OM.api().equals(RS.api()),"display labels must not affect source URLs");
         must(FirmwareLibrary.parse("[]",OM).isEmpty(),"empty OMCASM releases");
@@ -64,8 +64,8 @@ public final class OmcasmOfflineTest {
             .put(asset(OM.repo,"v1.0","t114-companion.bin",48));
         JSONArray releases=new JSONArray().put(new JSONObject().put("tag_name","v1.0").put("assets",assets));
         List<FirmwareLibrary.Version> versions=FirmwareLibrary.parse(releases.toString(),OM);
-        must(versions.size()==1&&versions.get(0).assets.size()==3,"only known full OMCASM builds");
-        must(versions.get(0).select(1,2).get(0).format==FirmwareFormat.BIN,"ESP full BIN listed");
+        must(versions.size()==1&&versions.get(0).assets.size()==4,"known OMCASM firmware including archive-only nRF BIN");
+        must(versions.get(0).select(1,2).get(0).format==FirmwareFormat.BIN,"ESP app BIN listed");
         must(versions.get(0).select(7,2).get(0).format==FirmwareFormat.UF2,"nRF full UF2 listed");
         must(versions.get(0).select(9,1).isEmpty(),"unsupported role excluded");
         must(FirmwareLibrary.parse(releases.toString(),RS).get(0).assets.size()==1,"repos never mix");

@@ -20,7 +20,7 @@ final class FirmwareReleases {
         Source(String repo,String label){this.repo=repo;this.label=label;}
         String api(){return "https://api.github.com/repos/"+repo+"/releases?per_page=20";}
         boolean external(){return this==YAZI||this==OFFICIAL;}
-        static String[] labels(){return new String[]{MESHCORE_RS.label,OMCASM.label};}
+        static String[] labels(){return githubLabels();}
         static String[] githubLabels(){
             Source[] sources=values();
             String[] labels=new String[sources.length];
@@ -162,7 +162,7 @@ final class FirmwareReleases {
     static String omcasmName(int board,int role,FirmwareFormat format) {
         if(role!=REPEATER&&role!=COMPANION)return "";
         String slug;
-        if(format==FirmwareFormat.UF2) {
+        if(format==FirmwareFormat.UF2||format==FirmwareFormat.BIN&&omcasmEspChip(board)==0) {
             switch(board) {
                 case 4: slug="t-echo"; break;
                 case 5: slug="promicro"; break;
@@ -184,7 +184,11 @@ final class FirmwareReleases {
 
     static boolean assetNameMatches(Source source,String name,int board,int role,FirmwareFormat format){
         if(board<=0||board>=BOARDS.length||format==null||!FILENAME.matcher(name).matches())return false;
-        if(source==Source.OMCASM&&name.equals(omcasmName(board,role,format)))return true;
+        if(source==Source.OMCASM){
+            if(name.equals(omcasmName(board,role,format)))return true;
+            if(format==FirmwareFormat.BIN&&role==0)
+                return board==4&&name.equals("t-echo-installer.bin")||board==5&&name.equals("promicro-installer.bin");
+        }
         if(format==FirmwareFormat.UF2)return bundledUf2(name,board,role);
         return (format==FirmwareFormat.MCFW||format==FirmwareFormat.MCFD)&&fileRole(name,BOARDS[board])==role
             &&role!=0&&(format!=FirmwareFormat.MCFD||buildNumber(DELTA_BASE,name)>0);
@@ -197,7 +201,7 @@ final class FirmwareReleases {
         int role=board==0?0:fileRole(name,BOARDS[board]);
         if(source==Source.OMCASM&&!assetNameMatches(source,name,board,role,format)){
             // Keep recognizing the original short names for already published full images.
-            find: for(int id=1;id<BOARDS.length;id++)for(int variant:new int[]{REPEATER,COMPANION}){
+            find: for(int id=1;id<BOARDS.length;id++)for(int variant:new int[]{REPEATER,COMPANION,0}){
                 if(assetNameMatches(source,name,id,variant,format)){
                     board=id;role=variant;break find;
                 }
@@ -207,6 +211,7 @@ final class FirmwareReleases {
         long base=buildNumber(DELTA_BASE,name);
         Asset asset=new Asset(metadata,name,tag,format,board,role,base,prerelease,source);
         return asset.size>0&&asset.size<=MAX_IMAGE&&validAssetUrl(asset)&&
+            (source!=Source.OMCASM||asset.digest.matches("sha256:[0-9a-f]{64}"))&&
             (format==FirmwareFormat.UF2||format==FirmwareFormat.BIN||asset.build>0)?asset:null;
     }
 
@@ -337,7 +342,11 @@ final class FirmwareReleases {
 
     static void validateDownload(Source source,FirmwareFormat format,int board,int role,long build,byte[] data)throws Exception {
         if(source==Source.OMCASM&&format==FirmwareFormat.BIN){
-            Ota.need(omcasmEspChip(board)!=0&&
+            if(omcasmEspChip(board)==0){
+                Ota.need(data.length>0&&data.length<=MAX_IMAGE,"Недопустимый размер BIN.");
+                return; // SHA-256 verified before saving; raw nRF and installer BIN are export only.
+            }
+            Ota.need(
                 EspInstall.embeddedImageEnd(data,0,data.length,omcasmEspChip(board),false)==data.length,
                 "Нужен отдельный образ приложения ESP; полный образ флеш-памяти не поддерживается.");
             return;

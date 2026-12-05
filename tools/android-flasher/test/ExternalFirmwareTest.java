@@ -68,7 +68,7 @@ final class ExternalFirmwareTest {
         expect(ExternalFirmware.nrfFamily(null,new Uf2Drive.Info("Unknown nRF52840","X","1","")).isEmpty());
         expect(ExternalFirmware.nrfFamily(null,new Uf2Drive.Info("Heltec MeshPocket V2","X","1","")).equals("mesh-pocket-v2"));
         expect(ExternalFirmware.nrfFamily(DfuBoard.T114,null).equals("t114"));
-        expect(FirmwareReleases.Source.labels().length==2&&FirmwareReleases.Source.githubLabels().length==4);
+        expect(FirmwareReleases.Source.labels().length==4&&FirmwareReleases.Source.githubLabels().length==4);
         System.out.println("External source origin, format, model and role checks passed");
     }
 }

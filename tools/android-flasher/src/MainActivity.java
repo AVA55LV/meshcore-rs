@@ -733,8 +733,8 @@ public class MainActivity extends Activity {
         scan.setEnabled(!busy);selectFile.setEnabled(!busy&&(web?webModelReady:(m<2||connected)));
         clearFile.setEnabled(!busy);
         clearFile.setVisibility(file==null?View.GONE:View.VISIBLE);
-        releases.setEnabled(!busy&&(web?webModelReady:(dfu?board!=null:(m==0||connected||checkDrive))));
-        offline.setEnabled(!busy&&(!web||webModelReady));
+        releases.setEnabled(!busy);
+        offline.setEnabled(!busy);
         String mismatch=web?webImageIssue:dfu?dfuFirmwareIssue(board):
             usbUf2&&uf2Drive!=null?dfuFirmwareIssue(uf2Drive.info.board):"";
         boolean wireless = m == 1 || m == 2;
@@ -1254,7 +1254,9 @@ public class MainActivity extends Activity {
             .setItems(FirmwareReleases.Source.labels(),(dialog,index)->{
                 if(!factoryScreen())return;
                 FirmwareReleases.Source source=FirmwareReleases.Source.values()[index];
-                if(online){
+                if(source.external()||source==FirmwareReleases.Source.OMCASM){
+                    if(online)chooseReleaseFrom(source);else openLibrary(source);
+                }else if(online){
                     catalogSource=source;
                     loadReleases(FirmwareReleases.Target.factory(board,role));
                 }else withDownloadsAccess(()->{
@@ -2812,7 +2814,7 @@ public class MainActivity extends Activity {
 
     private void chooseNormalReleaseSource(){
         new AlertDialog.Builder(this).setTitle("Источник прошивок")
-            .setItems((mode()==0||mode()==3)?FirmwareReleases.Source.githubLabels():FirmwareReleases.Source.labels(),
+            .setItems(FirmwareReleases.Source.labels(),
                 (dialog,index)->chooseReleaseFrom(FirmwareReleases.Source.values()[index]))
             .setNegativeButton("Отмена",null).show();
     }
@@ -2822,6 +2824,13 @@ public class MainActivity extends Activity {
         if(source.external()){
             libraryWork("Загрузка списка выпусков "+source.label+"…",false,()->ExternalFirmware.load(source),
                 files->{if(externalFirmwareScreen())FirmwareLibraryDialogs.showExternal(this,files,source);});
+            return;
+        }
+        if(source==FirmwareReleases.Source.OMCASM||
+            (isWifiWeb()? !WifiOtaPage.supportsBoard(webBoard()): mode()!=0&&
+                (mode()==3?selectedDfuBoard()==null:currentFirmware()==null))){
+            libraryWork("Загрузка списка выпусков "+source.label+"…",false,()->FirmwareLibrary.versions(source),
+                versions->{if(externalFirmwareScreen())FirmwareLibraryDialogs.showUsbCatalog(this,versions,source,null);});
             return;
         }
         catalogSource=source;
@@ -2839,7 +2848,7 @@ public class MainActivity extends Activity {
         DfuBoard board=selectedDfuBoard();
         if(board!=null)loadReleases(FirmwareReleases.Target.uf2(board));
     }
-    boolean externalFirmwareScreen(){return !busy&&(mode()==0||mode()==3);}
+    boolean externalFirmwareScreen(){return !busy&&!isDestroyed();}
 
     CatalogDownload externalCatalogContext(){return new CatalogDownload(null);}
 
@@ -2866,7 +2875,7 @@ public class MainActivity extends Activity {
         if(!externalFirmwareScreen())return;
         CatalogDownload request=new CatalogDownload(null);
         Ota.Device esp=factoryScreen()?checkedDeviceForSelection():null;
-        ExternalFirmware.NrfTarget exact=nrf!=null&&shown.current()&&request.nrfFamily().equals(nrf.family)?nrf:null;
+        ExternalFirmware.NrfTarget exact=(mode()==0||mode()==3)&&nrf!=null&&shown.current()&&request.nrfFamily().equals(nrf.family)?nrf:null;
         withDownloadsAccess(()->{
             if(!request.current()||!externalFirmwareScreen())return;
             libraryWork("Скачивание из "+asset.source.label,true,"Файл сохранён",
@@ -2968,6 +2977,8 @@ public class MainActivity extends Activity {
 
     private ReadyForDevice checkDownloadedAttachment(FirmwareReleases.Asset asset,CatalogDownload context,File downloaded)throws Exception{
         FirmwareReleases.Target target=context.expected;
+        Ota.need(asset.source!=FirmwareReleases.Source.OMCASM||asset.format!=FirmwareFormat.BIN,
+            "BIN OMCASM сохранён для ручной установки; совместимость записи не подтверждена.");
         Ota.need(asset.format.supportsMode(context.transport),"Формат не подходит для текущего подключения.");
         if(target!=null){
             Ota.need(FirmwareReleases.BOARDS[asset.board].equals(target.board)&&
@@ -2998,7 +3009,7 @@ public class MainActivity extends Activity {
     }
 
     private void downloadReleaseReady(FirmwareReleases.Asset asset,CatalogDownload context){
-        if(busy||!context.current()||(context.web&&!FirmwareReleases.webRepeaterAsset(asset,context.board)))return;
+        if(busy||!context.current())return;
         busy=true;controls();line("Загрузка "+asset.name+"…");
         beginProgress("Подключение к GitHub");
         new Thread(()->{
@@ -3136,7 +3147,6 @@ public class MainActivity extends Activity {
         boolean disk=mode==0&&uf2Drive!=null&&usesUf2Drive();
         boolean web=isWifiWeb();
         int board=web?webBoard():libraryLoaderBoard();
-        if(web&&!WifiOtaPage.supportsBoard(board))return;
         Ota.Device device=mode!=3&&!disk&&!web&&Objects.equals(checkedEndpoint,endpoint())?checkedDevice:null;
         libraryWork("Чтение сохранённых прошивок…",false,
             ()->{
@@ -3149,6 +3159,7 @@ public class MainActivity extends Activity {
     }
 
     void loadLibraryVersions(FirmwareReleases.Source source){
+        if(source.external()){chooseReleaseFrom(source);return;}
         libraryWork("Загрузка списка выпусков "+source.label+"…",false,()->FirmwareLibrary.versions(source),
             versions->FirmwareLibraryDialogs.showVersions(this,versions,source));
     }
@@ -3171,7 +3182,7 @@ public class MainActivity extends Activity {
 
     void chooseSavedFirmware(FirmwareLibrary.Entry entry){
         if(!entry.enabled||busy)return;
-        if(isWifiWeb()&&(!WifiOtaPage.supportsBoard(webBoard())||entry.format!=FirmwareFormat.MCFW||
+        if(!entry.exportOnly&&isWifiWeb()&&(!WifiOtaPage.supportsBoard(webBoard())||entry.format!=FirmwareFormat.MCFW||
             entry.board!=webBoard()||entry.role!=FirmwareReleases.REPEATER)){
             noticeFirmware("Выберите полный .mcfw для указанной модели и роли «репитер».");return;
         }

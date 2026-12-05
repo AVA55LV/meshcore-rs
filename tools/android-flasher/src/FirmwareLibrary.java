@@ -64,8 +64,9 @@ final class FirmwareLibrary {
             String kind;
             if(format==FirmwareFormat.MCFD)kind="Дельта .mcfd · r"+base+" → "+version;
             else if(format==FirmwareFormat.MCFW)kind="Полная .mcfw · "+version;
-            else if(format==FirmwareFormat.BIN)kind="Полная .bin · "+version;
+            else if(format==FirmwareFormat.BIN)kind=(role==0&&!source.external()?"Установщик .bin · ":"Файл .bin · ")+version;
             else kind="Полная UF2 · "+version;
+            if(source.external()||source==FirmwareReleases.Source.OMCASM)return prefix+tag+" · "+file.getName();
             return prefix+kind+"\n"+MODELS[board]+" · "+FirmwareReleases.roleTitle(role);
         }
     }
@@ -180,12 +181,16 @@ final class FirmwareLibrary {
         for(Entry item:entries(directory,source)){
             String key=item.key();
             all.add(key);
-            if(web&&(!WifiOtaPage.supportsBoard(board)||item.format!=FirmwareFormat.MCFW||
-                item.board!=board||item.role!=FirmwareReleases.REPEATER))continue;
-            if(source==FirmwareReleases.Source.OMCASM&&(item.format==FirmwareFormat.BIN||
-                item.format==FirmwareFormat.UF2&&!canUseOmcasmUf2(item,mode,board))){
+            if(source.external()||source==FirmwareReleases.Source.OMCASM&&(item.format==FirmwareFormat.BIN||
+                item.format==FirmwareFormat.UF2&&!canUseOmcasmUf2(item,mode,board)||
+                web&&!WifiOtaPage.supportsBoard(board))){
                 item.exportOnly=true;
                 selected.putIfAbsent(key,item);
+                continue;
+            }
+            if(web&&(!WifiOtaPage.supportsBoard(board)||item.format!=FirmwareFormat.MCFW||
+                item.board!=board||item.role!=FirmwareReleases.REPEATER)){
+                if(source==FirmwareReleases.Source.OMCASM){item.exportOnly=true;selected.putIfAbsent(key,item);}
                 continue;
             }
             if(!item.format.supportsMode(mode)||(uf2Only&&item.format!=FirmwareFormat.UF2)||
@@ -250,9 +255,9 @@ final class FirmwareLibrary {
     static File verify(Entry entry,File directory)throws Exception{
         File file=entry.file.getCanonicalFile();
         Ota.need(file.getPath().startsWith(directory.getCanonicalPath()+File.separator)&&
-                file.isFile()&&file.length()==entry.size&&entry.size>0&&entry.size<=FirmwareReleases.MAX_IMAGE,
+                file.isFile()&&file.length()==entry.size&&entry.size>0&&entry.size<=sizeLimit(entry.source),
             "Сохранённый файл повреждён или удалён. Скачайте его заново.");
-        byte[] bytes=read(file,FirmwareReleases.MAX_IMAGE);
+        byte[] bytes=read(file,sizeLimit(entry.source));
         Ota.need(entry.digest.equals("sha256:"+FirmwareReleases.hex(Ota.digest(bytes))),
             "Сохранённый файл повреждён. Скачайте его заново.");
         if(entry.source==FirmwareReleases.Source.OMCASM)
@@ -260,8 +265,35 @@ final class FirmwareLibrary {
         return file;
     }
 
+    interface ArchiveWriter { void write(File file,byte[] data)throws IOException; }
+
+    static synchronized Entry storeExternal(File directory,ExternalFirmware.FileEntry asset,byte[] data)throws Exception {
+        return storeExternal(directory,asset,data,FirmwareLibrary::write);
+    }
+
+    static Entry storeExternal(File directory,ExternalFirmware.FileEntry asset,byte[] data,ArchiveWriter writer)throws Exception {
+        File folder=new File(sourceFolder(directory,asset.source),"release-"+asset.tag);
+        Ota.need(folder.isDirectory()||folder.mkdirs(),"Не удалось создать папку выпуска.");
+        File file=new File(folder,asset.name);
+        JSONObject dataRecord=record(asset.tag,asset.test,0,asset.role,0,0,null,data).put("source",asset.source.name());
+        Ota.need(asset.sha.equals(dataRecord.getString("digest")),"Контрольная сумма загрузки не совпадает.");
+        writer.write(file,data);
+        File metadata=new File(folder,asset.name+".json");
+        writer.write(metadata,dataRecord.toString().getBytes(StandardCharsets.UTF_8));
+        Entry entry=readEntry(metadata,asset.source);
+        Ota.need(entry!=null,"Не удалось проверить сохранённую запись.");
+        return entry;
+    }
+
+    private static int sizeLimit(FirmwareReleases.Source source){
+        return source.external()?ExternalFirmware.MAX_EXTERNAL:FirmwareReleases.MAX_IMAGE;
+    }
+
     static File sourceFolder(File directory,FirmwareReleases.Source source){
-        return new File(directory,source==FirmwareReleases.Source.OMCASM?"library-omcasm":"library");
+        String folder=source==FirmwareReleases.Source.OMCASM?"library-omcasm":
+            source==FirmwareReleases.Source.OFFICIAL?"meshcore-official":
+            source==FirmwareReleases.Source.YAZI?"yaziaranea-smartui":"library";
+        return new File(directory,folder);
     }
 
     static List<Entry> entries(File directory,FirmwareReleases.Source source){
@@ -274,7 +306,7 @@ final class FirmwareLibrary {
                 if(entry!=null)found.add(entry);
             }
         }
-        if(source==FirmwareReleases.Source.OMCASM)return found;
+        if(source!=FirmwareReleases.Source.MESHCORE_RS)return found;
         for(File folder:children(directory)){
             if(!folder.isDirectory()||!folder.getName().matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))continue;
             for(File file:children(folder)){
@@ -311,10 +343,12 @@ final class FirmwareLibrary {
             if(!file.isFile())return null;
             JSONObject data=new JSONObject(new String(read(metadata,8192),StandardCharsets.UTF_8));
             Entry entry=new Entry(file,data);
-            if(entry.size<=0||entry.size>FirmwareReleases.MAX_IMAGE||file.length()!=entry.size||
+            if(entry.size<=0||entry.size>sizeLimit(source)||file.length()!=entry.size||
                 !entry.digest.matches("sha256:[0-9a-f]{64}")||entry.source!=source||
                 entry.format==FirmwareFormat.MCFD&&entry.base!=FirmwareReleases.buildNumber(FirmwareReleases.DELTA_BASE,file.getName())||
-                !FirmwareReleases.assetNameMatches(source,file.getName(),entry.board,entry.role,entry.format))return null;
+                !(source.external()?ExternalFirmware.validName(source,file.getName())&&
+                    FirmwareReleases.RELEASE_TAG.matcher(entry.tag).matches():
+                    FirmwareReleases.assetNameMatches(source,file.getName(),entry.board,entry.role,entry.format)))return null;
             return entry;
         }catch(IOException|JSONException|IllegalArgumentException ignored){return null;}
     }

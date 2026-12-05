@@ -177,3 +177,17 @@ find(lambda n: "documentsui" in n.get("package", "").lower() or
 print("Android offline source picker has an enabled folder button that opens DocumentsUI.")
 
 print("ESP backup menu exposed all six direct actions in order; no device write attempted.")
+
+# Scope of the catalog is independent of the selected connection and hardware.
+adb("shell","input","keyevent","4")
+def sources(button, heading):
+    tap(control(button))
+    find(lambda n:n.get("text")==heading,description=heading)
+    labels={n.get("text","") for n in nodes()}
+    assert {"MeshCore-RS","OMCASM","MeshCore · YaziAranea","MeshCore · meshcore-dev (официальный)"} <= labels,labels
+    adb("shell","input","keyevent","4")
+for mode in ("mode_usb","mode_tcp","mode_ble"):
+    tap(control(mode))
+    sources("releases","Источник прошивок")
+    sources("offline","Офлайн-библиотека")
+print("USB, Wi-Fi and Bluetooth expose the same four online and offline sources without a node.")

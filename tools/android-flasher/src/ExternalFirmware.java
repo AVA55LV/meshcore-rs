@@ -1,12 +1,5 @@
 package ru.ommesh.otg;
 
-import android.content.ContentValues;
-import android.net.Uri;
-import android.os.Build;
-import android.os.Environment;
-import android.provider.MediaStore;
-import android.system.Os;
-import android.system.OsConstants;
 import org.json.*;
 import java.util.*;
 import java.util.regex.*;
@@ -14,9 +7,14 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 
 final class ExternalFirmware {
-    private static final int MAX_EXTERNAL=16*1024*1024;
+    static final int MAX_EXTERNAL=16*1024*1024;
     private static final Pattern UPSTREAM=Pattern.compile("^(.+?)_(companion_radio_(?:ble|usb|wifi)|repeater|room_server)-v[0-9][A-Za-z0-9._-]*[.](?:uf2|bin|zip)$",Pattern.CASE_INSENSITIVE);
     private static final Pattern SMART_UI=Pattern.compile("^(.+?)_UI_[0-9]+[.][0-9]+(?:[.][0-9]+)?(?:-(?:merged|update))?[.](?:uf2|bin)$",Pattern.CASE_INSENSITIVE);
+
+    static boolean validName(FirmwareReleases.Source source,String name){
+        return source.external()&&FirmwareReleases.FILENAME.matcher(name).matches()&&
+            (source==FirmwareReleases.Source.YAZI?SMART_UI:UPSTREAM).matcher(name).matches();
+    }
 
     static final class FileEntry {
         final FirmwareReleases.Source source;
@@ -118,7 +116,13 @@ final class ExternalFirmware {
         byte[] bytes=FirmwareReleases.fetch(a.url,MAX_EXTERNAL,a.size,progress);
         Ota.need(bytes.length==a.size&&a.sha.equals("sha256:"+FirmwareReleases.hex(Ota.digest(bytes))),
             "Размер или SHA-256 скачанного файла не совпадает с GitHub.");
-        String saved=savePublic(app,a,bytes);
+        File library=new File(app.getFilesDir(),"firmware");
+        FirmwareLibrary.Entry entry=FirmwareLibrary.storeExternal(library,a,bytes);
+        String saved="офлайн-библиотека · "+a.name;
+        try{
+            PublicFirmwareDownloads.copy(app,entry,library);
+            saved=PublicFirmwareDownloads.releasePath(entry)+a.name;
+        }catch(Exception noPublicCopy){/* Verified internal offline copy is still available. */}
         boolean exactNrf=hasExactNrfTarget(a,nrf);
         if(!exactNrf&&!hasExactUsbTarget(a,checked))return new SavedFile(saved,null,
             "Модель, роль или формат для текущего USB-порта не подтверждены.");
@@ -135,41 +139,4 @@ final class ExternalFirmware {
         }
     }
 
-    private static String savePublic(MainActivity app,FileEntry a,byte[] bytes)throws Exception{
-        String path="ota-app/Firmware/"+(a.source==FirmwareReleases.Source.YAZI?"yaziaranea-smartui":"meshcore-official")
-            +"/release-"+a.tag+"/";
-        if(Build.VERSION.SDK_INT>=29){
-            ContentValues row=new ContentValues();
-            row.put(MediaStore.Downloads.DISPLAY_NAME,a.name);
-            row.put(MediaStore.Downloads.MIME_TYPE,"application/octet-stream");
-            row.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/"+path);
-            row.put(MediaStore.Downloads.IS_PENDING,1);
-            Uri collection=MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-            android.content.ContentResolver resolver=app.getContentResolver();
-            Uri uri=resolver.insert(collection,row);
-            Ota.need(uri!=null,"Не удалось создать файл в «Загрузках».");
-            try{
-                try(OutputStream out=resolver.openOutputStream(uri,"w")){
-                    Ota.need(out!=null,"Не удалось записать файл.");out.write(bytes);
-                }
-                ContentValues ready=new ContentValues();
-                ready.put(MediaStore.Downloads.IS_PENDING,0);
-                Ota.need(resolver.update(uri,ready,null,null)==1,"Не удалось сохранить файл.");
-                try(android.database.Cursor cursor=resolver.query(uri,new String[]{MediaStore.Downloads.DISPLAY_NAME},null,null,null)){
-                    return Environment.DIRECTORY_DOWNLOADS+"/"+path+(cursor!=null&&cursor.moveToFirst()?cursor.getString(0):a.name);
-                }catch(RuntimeException ignored){return Environment.DIRECTORY_DOWNLOADS+"/"+path+a.name;}
-            }catch(Exception e){resolver.delete(uri,null,null);throw e;}
-        }
-        File root=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getCanonicalFile();
-        File folder=new File(root,path);
-        Ota.need(folder.getCanonicalFile().equals(folder.getAbsoluteFile())&&
-            folder.getCanonicalPath().startsWith(root.getPath()+File.separator)&&
-            (folder.isDirectory()||folder.mkdirs()||folder.isDirectory()),"Недоступна папка «Загрузки».");
-        File dest=new File(folder,a.name);
-        FileDescriptor fd=Os.open(dest.getPath(),OsConstants.O_CREAT|OsConstants.O_EXCL|OsConstants.O_WRONLY,0666);
-        try(FileOutputStream out=new FileOutputStream(fd)){out.write(bytes);out.getFD().sync();}
-        catch(IOException e){dest.delete();throw e;}
-        finally{if(fd.valid())Os.close(fd);}
-        return dest.getPath();
-    }
 }
