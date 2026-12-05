@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import subprocess
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -43,21 +44,23 @@ def main(folder):
     assert {x.name for x in folder.iterdir()} == NAMES
     digests = {name: "sha256:" + hashlib.file_digest((folder / name).open("rb"), "sha256").hexdigest()
                for name in NAMES}
-    # Only the matching draft can enter the write flow. A published release won't match.
-    hits = []
-    for page in range(1, 21):
-        releases = api("GET", API + f"/releases?per_page=100&page={page}")
-        hits.extend(r for r in releases if r["tag_name"] == TAG)
-        if len(releases) < 100:
-            break
-    assert len(hits) == 1
+    # Use the same authenticated GitHub CLI discovery as the original draft job.
+    pages = json.loads(subprocess.check_output([
+        "gh", "api", "--paginate", "--slurp", f"repos/{REPO}/releases?per_page=100"
+    ], text=True))
+    releases = [row for page in pages for row in page]
+    hits = [row for row in releases if row.get("html_url") == DRAFT_URL]
+    if len(hits) != 1:
+        raise RuntimeError("The exact existing OTA 1.4.1 draft was not found. No release changed.")
+    if hits[0]["draft"] is not True:
+        raise RuntimeError("The identified release is no longer a draft. No release changed.")
     rid = int(hits[0]["id"])
     release_api = API + f"/releases/{rid}"
     upload_api = "https://uploads.github.com/repos/" + REPO + f"/releases/{rid}/assets"
 
     def read():
         obj = api("GET", release_api)
-        assert obj["id"] == rid and obj["tag_name"] == TAG and obj["draft"] is True
+        assert obj["id"] == rid and obj["tag_name"] in (TAG, DRAFT_URL.rsplit("/", 1)[-1]) and obj["draft"] is True
         assert obj["html_url"] == DRAFT_URL
         assert obj["target_commitish"] in (*ORIGINAL_TARGETS, sha)
         return obj

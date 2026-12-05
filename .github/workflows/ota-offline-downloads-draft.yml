@@ -10,6 +10,19 @@ defaults:
   run:
     working-directory: tools/desktop-flasher
 jobs:
+  inspect_existing_draft:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app-downloads-141'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check the release identity without writing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: .
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == "ota-app-v1.4.1" or .html_url == "https://github.com/AVA55LV/meshcore-rs/releases/tag/untagged-45659c92332ff0a233b8" or (.name // "") == "ota-app 1.4.1") | {id,tag_name,draft,html_url,target_commitish,assets:(.assets|length)}'
   candidates:
     if: github.repository == 'AVA55LV/meshcore-rs'
     timeout-minutes: 30

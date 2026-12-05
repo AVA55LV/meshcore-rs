@@ -658,6 +658,7 @@ class Flasher:
                 nodes = None
                 if show_result or (not selection and frozenset(labels.values()) != previously):
                     try:
+                        import asyncio
                         from ota_app import usb_nodes
                         nodes = asyncio.run(usb_nodes(ports))
                         if nodes:
