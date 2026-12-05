@@ -145,6 +145,7 @@ public class MainActivity extends Activity {
     private ArrayAdapter<String> bleChoices;
     private List<String> bleLabels=Collections.emptyList();
     private String selectedBleAddress;
+    private int bleDiscoveryEpoch;
     private BleDiscovery.Kind selectedBleKind=BleDiscovery.Kind.UNKNOWN;
 
     static final class BleTarget {
@@ -184,7 +185,7 @@ public class MainActivity extends Activity {
         clearRepeaterCode();
         stopScan();
         handler.removeCallbacks(autoCheck);
-        found.clear();
+        found.clear();bleDiscoveryEpoch++;
         selectedBleAddress=null;selectedBleKind=BleDiscovery.Kind.UNKNOWN;
         dfuAddress=null;dfuModel.setSelection(0);
         autoCheckedEndpoint=null;
@@ -1513,7 +1514,7 @@ public class MainActivity extends Activity {
                 return;
             }
             scanner=adapter.getBluetoothLeScanner();if(scanner==null){line("Сканирование Bluetooth недоступно.");saveJournal();return;}
-            found.clear();
+            found.clear();bleDiscoveryEpoch++;
             showBle();
             callback=new ScanCallback(){
                 public void onScanResult(int type,ScanResult r){
@@ -2010,7 +2011,7 @@ public class MainActivity extends Activity {
                 final boolean refreshNeeded=linkClosed;
                 runOnUiThread(()->{
                     if(isDestroyed())return;
-                    if(refreshNeeded)found.clear();
+                    if(refreshNeeded){found.clear();bleDiscoveryEpoch++;}
                     idle();
                 });
             }
@@ -2021,7 +2022,7 @@ public class MainActivity extends Activity {
         BleTarget target=selectedBleTarget();
         DfuBoard board=selectedDfuBoard();
         if(busy||!isUf2()||target==null||target.kind!=BleDiscovery.Kind.DFU
-                ||board==null||!dfuFirmwareIssue(board).isEmpty())return;
+                ||board==null||!dfuFirmwareIssue(board).isEmpty()||!checkAttachedExternalNrf())return;
         stopScan();
         String message=board.title+"\n"+target.label(null)+"\n\n"+displayName
             +"\n\nПроверьте модель и роль прошивки. Держите плату рядом с телефоном.";
@@ -2033,7 +2034,7 @@ public class MainActivity extends Activity {
             .setMessage(writeWarning(message)).setPositiveButton("Прошить",(d,w)->{
                 BleTarget current=selectedBleTarget();
                 if(!busy&&mode()==3&&current!=null&&current.kind==BleDiscovery.Kind.DFU
-                        &&current.device.equals(target.device)&&selectedDfuBoard()==board&&Objects.equals(file,selected))
+                        &&current.device.equals(target.device)&&selectedDfuBoard()==board&&Objects.equals(file,selected)&&checkAttachedExternalNrf())
                     sendDfu(current.device);
                 else line("Загрузчик или файл сменились. Подтвердите установку заново.");
             })
@@ -2089,7 +2090,7 @@ public class MainActivity extends Activity {
     }
 
     void confirmUsbUf2(Uf2Drive drive){
-        if(mode()!=0||file==null||!isUf2())return;
+        if(mode()!=0||file==null||!isUf2()||!checkAttachedExternalNrf())return;
         try{
             drive.info.checkFirmwareName(displayName);
         }catch(IOException e){
@@ -2102,7 +2103,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Прошить UF2 по USB?")
             .setMessage(writeWarning(message)).setNegativeButton("Отмена",null)
             .setPositiveButton("Прошить",(d,w)->{
-                if(!busy&&mode()==0&&uf2Drive==drive&&Objects.equals(file,selected))sendUsbUf2(drive);
+                if(!busy&&mode()==0&&uf2Drive==drive&&Objects.equals(file,selected)&&checkAttachedExternalNrf())sendUsbUf2(drive);
                 else line("Диск или файл сменились. Подтвердите установку заново.");
             }).show();
     }
@@ -2752,7 +2753,7 @@ public class MainActivity extends Activity {
 
     private void chooseNormalReleaseSource(){
         new AlertDialog.Builder(this).setTitle("Источник прошивок")
-            .setItems(mode()==0&&!usesUf2Drive()?FirmwareReleases.Source.githubLabels():FirmwareReleases.Source.labels(),
+            .setItems((mode()==0||mode()==3)?FirmwareReleases.Source.githubLabels():FirmwareReleases.Source.labels(),
                 (dialog,index)->chooseReleaseFrom(FirmwareReleases.Source.values()[index]))
             .setNegativeButton("Отмена",null).show();
     }
@@ -2761,7 +2762,7 @@ public class MainActivity extends Activity {
         if(busy)return;
         if(source.external()){
             libraryWork("Загрузка списка выпусков "+source.label+"…",false,()->ExternalFirmware.load(source),
-                files->{if(factoryScreen())FirmwareLibraryDialogs.showExternal(this,files,source);});
+                files->{if(externalFirmwareScreen())FirmwareLibraryDialogs.showExternal(this,files,source);});
             return;
         }
         catalogSource=source;
@@ -2779,21 +2780,40 @@ public class MainActivity extends Activity {
         DfuBoard board=selectedDfuBoard();
         if(board!=null)loadReleases(FirmwareReleases.Target.uf2(board));
     }
-    void downloadExternal(ExternalFirmware.FileEntry asset){
-        if(!factoryScreen())return;
+    boolean externalFirmwareScreen(){return !busy&&(mode()==0||mode()==3);}
+
+    CatalogDownload externalCatalogContext(){return new CatalogDownload(null);}
+
+    private CatalogDownload attachedExternalNrf;
+    private Uri attachedExternalNrfFile;
+
+    private boolean checkAttachedExternalNrf(){
+        if(!Objects.equals(file,attachedExternalNrfFile)||attachedExternalNrf==null)return true;
+        if(attachedExternalNrf.current())return true;
+        line("Загрузчик сменился. Скачайте файл заново для выбранной платы.");
+        return false;
+    }
+
+    void downloadExternal(ExternalFirmware.FileEntry asset,ExternalFirmware.NrfTarget nrf,CatalogDownload shown){
+        if(!externalFirmwareScreen())return;
         CatalogDownload request=new CatalogDownload(null);
+        Ota.Device esp=factoryScreen()&&request.active!=null?request.active.device:null;
+        ExternalFirmware.NrfTarget exact=nrf!=null&&shown.current()&&request.nrfFamily().equals(nrf.family)?nrf:null;
         withDownloadsAccess(()->{
-            if(!request.current()||!factoryScreen())return;
+            if(!request.current()||!externalFirmwareScreen())return;
             libraryWork("Скачивание из "+asset.source.label,true,"Файл сохранён",
-                ()->ExternalFirmware.saveForUsb(this,asset,request.active==null?null:request.active.device,reportProgress()),
+                ()->ExternalFirmware.saveForUsb(this,asset,esp,exact,reportProgress()),
                 saved->{
                     line("Файл сохранён: "+saved.path);
                     if(saved.ready==null){line("Файл не выбран. "+saved.issue);return;}
-                    if(!request.current()||!factoryScreen()){line("Порт или режим изменились. Файл не выбран.");return;}
+                    if(!request.current()||!externalFirmwareScreen()){line("Порт или режим изменились. Файл не выбран.");return;}
                     file=Uri.fromFile(saved.ready);
+                    boolean isNrf=ExternalFirmware.hasExactNrfTarget(asset,exact);
+                    attachedExternalNrf=isNrf?request:null;
+                    attachedExternalNrfFile=isNrf?file:null;
                     attachedCatalog=new CatalogSelection(request.active,file);
                     showFile();controls();
-                    line("Совместимый файл выбран для USB. Запись не выполнялась.");
+                    line("Совместимый файл выбран для "+(isNrf?"загрузчика nRF52":"USB")+". Запись не выполнялась.");
                 });
         });
     }
@@ -2832,7 +2852,7 @@ public class MainActivity extends Activity {
     }
     void downloadRelease(FirmwareReleases.Asset asset){downloadRelease(asset,null);}
 
-    private final class CatalogDownload {
+    final class CatalogDownload {
         final FirmwareReleases.Target expected;
         final DeviceFirmware active=currentFirmware();
         final int transport=mode(),generation=usbDiskGeneration;
@@ -2841,13 +2861,31 @@ public class MainActivity extends Activity {
         final DfuBoard loader=transport==3?selectedDfuBoard():uf2Drive==null?null:uf2Drive.info.board;
         final String endpoint=MainActivity.this.endpoint();
         final String usbPort=usbSelectionKey(selectedUsbDevice());
+        final Uf2Drive disk=transport==0&&usesUf2Drive()?uf2Drive:null;
+        final int bleEpoch=bleDiscoveryEpoch;
+        final BleTarget bleLoader=transport==3?selectedBleTarget():null;
+
+        String nrfFamily(){
+            if(bleLoader!=null&&bleLoader.kind==BleDiscovery.Kind.DFU&&bleLoader.board!=null)
+                return ExternalFirmware.nrfFamily(bleLoader.board,null);
+            if(disk==null)return "";
+            try{disk.info.checkFirmwareName("");}catch(IOException incompatible){return "";}
+            return ExternalFirmware.nrfFamily(disk.info.board,disk.info);
+        }
 
         CatalogDownload(FirmwareReleases.Target expected){this.expected=expected;}
+
+        private boolean sameBleLoader(){
+            BleTarget now=selectedBleTarget();
+            return bleLoader==null?now==null:now!=null&&now.device.equals(bleLoader.device)&&
+                now.board==bleLoader.board&&now.kind==bleLoader.kind;
+        }
 
         boolean current(){
             return transport==mode()&&web==isWifiWeb()&&(!web||webBoard()==board)&&
                 (transport!=0||generation==usbDiskGeneration&&Objects.equals(usbPort,usbSelectionKey(selectedUsbDevice())))&&
-                (transport!=3||loader==selectedDfuBoard())&&Objects.equals(endpoint,MainActivity.this.endpoint())&&
+                (disk==null||usesUf2Drive()&&uf2Drive!=null&&disk.tree.equals(uf2Drive.tree)&&disk.info.sameAs(uf2Drive.info))&&
+                (transport!=3||loader==selectedDfuBoard()&&bleEpoch==bleDiscoveryEpoch&&sameBleLoader())&&Objects.equals(endpoint,MainActivity.this.endpoint())&&
                 (active==null||sameFirmware(active));
         }
     }
