@@ -53,8 +53,8 @@ Copy-Item "$base/ommesh.ico" "$work/ommesh.ico"
 203 RCDATA "legacy.zip"
 1 ICON "ommesh.ico"
 1 VERSIONINFO
-FILEVERSION 1,4,1,0
-PRODUCTVERSION 1,4,1,0
+FILEVERSION 1,5,0,0
+PRODUCTVERSION 1,5,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0
 FILEOS 0x40004L
@@ -66,10 +66,10 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "ota-app MeshCore"
-            VALUE "FileVersion", "1.4.1.0"
-            VALUE "OriginalFilename", "ota-app-1.4.1-Windows-x86-x64.exe"
+            VALUE "FileVersion", "1.5.0.0"
+            VALUE "OriginalFilename", "ota-app-1.5.0-Windows-x86-x64.exe"
             VALUE "ProductName", "ota-app"
-            VALUE "ProductVersion", "1.4.1"
+            VALUE "ProductVersion", "1.5.0"
         END
     END
     BLOCK "VarFileInfo"
@@ -87,13 +87,13 @@ rc /nologo /fo Engine.res Engine.rc
 if errorlevel 1 exit /b 1
 cl /nologo /O1 /Oi- /GS- /Zl /utf-8 /c "$srcNative"
 if errorlevel 1 exit /b 1
-link /nologo /MACHINE:X86 /ENTRY:BootstrapEntry@0 /SUBSYSTEM:WINDOWS,6.01 /NODEFAULTLIB /OUT:ota-app-1.4.1-Windows-x86-x64.exe Bootstrap.obj Engine.res kernel32.lib user32.lib advapi32.lib
+link /nologo /MACHINE:X86 /ENTRY:BootstrapEntry@0 /SUBSYSTEM:WINDOWS,6.01 /NODEFAULTLIB /OUT:ota-app-1.5.0-Windows-x86-x64.exe Bootstrap.obj Engine.res kernel32.lib user32.lib advapi32.lib
 exit /b %errorlevel%
 "@ | Set-Content -Encoding ascii "$work/build-native.cmd"
 Push-Location $workAbs
 try { cmd.exe /d /c build-native.cmd; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
 finally { Pop-Location }
-$exe=Join-Path $workAbs 'ota-app-1.4.1-Windows-x86-x64.exe'
+$exe=Join-Path $workAbs 'ota-app-1.5.0-Windows-x86-x64.exe'
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "$src/Test-Unified.ps1" $exe
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -Encoding ascii "$work/verified.sha256"

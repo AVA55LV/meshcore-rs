@@ -10,7 +10,7 @@ internal static partial class MeshCoreLauncher
 {
     static readonly string[] Required = {
         "ommesh.ico", "ommesh.png", "engine/python.exe", "engine/python311.dll",
-        "engine/python311.zip", "engine/ota_app.py", "engine/nrf_flash.py",
+        "engine/python311.zip", "engine/ota_app.py", "engine/nrf_flash.py", "engine/usb_text_console.py", "engine/usb_flash.py",
         "engine/usb_flash.py", "engine/firmware_catalog.py", "engine/firmware_library.py",
         "engine/desktop_connections.py", "engine/wifi_discovery.py", "engine/serial/__init__.py"
     };

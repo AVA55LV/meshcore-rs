@@ -10,7 +10,7 @@ modern_source = modernzip
 modernzip = out / 'modern-with-wifi.zip'
 desktop = fast.parent
 changes = {f'engine/{name}': (desktop/name).read_bytes()
-           for name in ('ota_app.py','wifi_ota_page.py','firmware_library.py','firmware_catalog.py','wifi_discovery.py')}
+           for name in ('ota_app.py','wifi_ota_page.py','firmware_library.py','firmware_catalog.py','wifi_discovery.py','usb_text_console.py','usb_flash.py')}
 with ZipFile(modern_source) as original, ZipFile(modernzip, 'w', compression=ZIP_DEFLATED) as updated:
     for member in original.infolist():
         if member.filename not in changes:
@@ -21,7 +21,7 @@ def require_replace(src,a,b,n=1):
     assert src.count(a)==n,(a,src.count(a))
     return src.replace(a,b)
 s=(fast/'PortableLauncher.cs').read_text(encoding="utf-8-sig")
-assert all(s.count(version)==1 for version in ('AssemblyVersion("1.4.1.0")', 'AssemblyFileVersion("1.4.1.0")', 'AssemblyInformationalVersion("1.4.1")'))
+assert all(s.count(version)==1 for version in ('AssemblyVersion("1.5.0.0")', 'AssemblyFileVersion("1.5.0.0")', 'AssemblyInformationalVersion("1.5.0")'))
 s=require_replace(s,'        bool verify = Array.IndexOf(args, "--verify-package") >= 0;', '''        bool verify = Array.IndexOf(args, "--verify-package") >= 0;
         bool legacyCheck = Array.IndexOf(args, "--legacy-check") >= 0;''')
 s=require_replace(s,'''            WriteLog(log, "launcher " + Environment.Version + " " + Environment.OSVersion.Version);
@@ -49,7 +49,7 @@ s=require_replace(s,'var detail = error.InnerException ?? error;', 'var detail =
 s=(fast/'CachedEngine.cs').read_text(encoding='utf-8-sig')
 s=require_replace(s,'    static readonly string[] Required = {','    static readonly string[] CommonRequired = {')
 s=require_replace(s,'''        "ommesh.ico", "ommesh.png", "engine/python.exe", "engine/python311.dll",
-        "engine/python311.zip", "engine/ota_app.py", "engine/nrf_flash.py",''','''        "ommesh.ico", "ommesh.png", "engine/python.exe", "engine/ota_app.py", "engine/nrf_flash.py",''')
+        "engine/python311.zip", "engine/ota_app.py", "engine/nrf_flash.py", "engine/usb_text_console.py", "engine/usb_flash.py",''','''        "ommesh.ico", "ommesh.png", "engine/python.exe", "engine/ota_app.py", "engine/nrf_flash.py", "engine/usb_text_console.py", "engine/usb_flash.py",''')
 s=s.replace('BundleIdentity.Sha256','BundleSha')
 s=require_replace(s,'return Path.Combine(CacheParent(), "v1-" + BundleSha.Substring(0, 24));','return Path.Combine(CacheParent(), (Legacy ? "unified-legacy-v1-" : "unified-modern-v1-") + BundleSha.Substring(0, 24));')
 s=require_replace(s,'        foreach (var member in Required) {','''        var required = new System.Collections.Generic.List<string>(CommonRequired);
@@ -63,7 +63,7 @@ s=require_replace(s,'            File.WriteAllText(Path.Combine(staging, ".ready
             File.WriteAllText(Path.Combine(staging, ".ready"), BundleSha);''')
 (out/'CachedEngine.cs').write_text(s,encoding="utf-8")
 m=(fast/'MeshCore.ps1').read_text(encoding='utf-8-sig')
-l=(legacy/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app 1.4.1 · MeshCore Legacy (Windows 7 / 8.x)','ota-app 1.4.1 · MeshCore (режим совместимости)').replace('Legacy: USB и Wi-Fi, без Bluetooth LE','Режим совместимости: USB и Wi-Fi, без Bluetooth LE')
+l=(legacy/'MeshCore.ps1').read_text(encoding='utf-8-sig').replace('ota-app 1.5.0 · MeshCore Legacy (Windows 7 / 8.x)','ota-app 1.5.0 · MeshCore (режим совместимости)').replace('Legacy: USB и Wi-Fi, без Bluetooth LE','Режим совместимости: USB и Wi-Fi, без Bluetooth LE')
 (out/'MeshCore.ps1').write_text(m,encoding='utf-8-sig')
 (out/'MeshCore.Legacy.ps1').write_text(l,encoding='utf-8-sig')
 (out/'BundleIdentity.cs').write_text('''internal static class BundleIdentity {

@@ -41,12 +41,12 @@ final class FirmwareReleases {
         final String board, model;
         final int role, capacity;
         final long installed;
-        final boolean uf2, deltaOnly, hasBaseImage, webRepeater;
+        final boolean uf2, deltaOnly, hasBaseImage, webRepeater, factory;
 
         private Target(String board,String model,int role,int capacity,long installed,boolean uf2,
-                       boolean deltaOnly,boolean hasBaseImage,boolean webRepeater) {
+                       boolean deltaOnly,boolean hasBaseImage,boolean webRepeater,boolean factory) {
             this.board=board;this.model=model;this.role=role;this.capacity=capacity;
-            this.installed=installed;this.uf2=uf2;this.deltaOnly=deltaOnly;this.hasBaseImage=hasBaseImage;this.webRepeater=webRepeater;
+            this.installed=installed;this.uf2=uf2;this.deltaOnly=deltaOnly;this.hasBaseImage=hasBaseImage;this.webRepeater=webRepeater;this.factory=factory;
         }
 
         static Target ota(Ota.Device device)throws IOException {
@@ -61,16 +61,22 @@ final class FirmwareReleases {
                 }
             }
             return new Target(board,device.model.isEmpty()?board:device.model,device.role,
-                device.capacity,build,false,deltaOnly,hasBaseImage,false);
+                device.capacity,build,false,deltaOnly,hasBaseImage,false,false);
         }
 
         static Target uf2(DfuBoard board) {
-            return new Target(board.releaseName,board.title,0,0,0,true,false,false,false);
+            return new Target(board.releaseName,board.title,0,0,0,true,false,false,false,false);
         }
 
         static Target webRepeater(int board) {
             if(!WifiOtaPage.supportsBoard(board))throw new IllegalArgumentException("Выберите модель репитера.");
-            return new Target(BOARDS[board],FirmwareLibrary.MODELS[board],REPEATER,0,0,false,false,false,true);
+            return new Target(BOARDS[board],FirmwareLibrary.MODELS[board],REPEATER,0,0,false,false,false,true,false);
+        }
+
+        static Target factory(int board,int role){
+            if(!WifiOtaPage.supportsBoard(board)||(role!=REPEATER&&role!=COMPANION))
+                throw new IllegalArgumentException("Выберите модель ESP и роль.");
+            return new Target(BOARDS[board],FirmwareLibrary.MODELS[board],role,0,0,false,false,false,false,true);
         }
 
         String updateIssue(Asset asset) {
@@ -79,7 +85,7 @@ final class FirmwareReleases {
 
         String updateIssue(FirmwareFormat format,int size,long build) {
             if(uf2)return "";
-            if(webRepeater)return format==FirmwareFormat.MCFW?"":"Нужен полный образ .mcfw";
+            if(webRepeater||factory)return format==FirmwareFormat.MCFW?"":"Нужен полный образ .mcfw";
             if(installed==0||build==0)return "Номер сборки неизвестен";
             if(build==installed)return "Эта сборка уже на плате";
             if(build<installed)return "Старее установленной сборки";
@@ -232,6 +238,10 @@ final class FirmwareReleases {
                 if(asset==null||!BOARDS[asset.board].equals(target.board))continue;
                 if(target.webRepeater){
                     if(webRepeaterAsset(asset,asset.board))result.add(asset);
+                    continue;
+                }
+                if(target.factory){
+                    if(asset.role==target.role&&asset.format==FirmwareFormat.MCFW&&validAssetUrl(asset))result.add(asset);
                     continue;
                 }
                 // Even a full bootloader image or a delta for a different base can prove

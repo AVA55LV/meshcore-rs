@@ -46,7 +46,7 @@ public static class OtaAppFontResources {
 }
 $form = New-Object Windows.Forms.Form
 $form.Icon = [Drawing.Icon]::new((Join-Path $appDirectory 'ommesh.ico'))
-$form.Text = 'ota-app 1.4.1 · MeshCore'
+$form.Text = 'ota-app 1.5.0 · MeshCore'
 $form.AutoScaleDimensions = [Drawing.SizeF]::new(96, 96)
 $form.AutoScaleMode = 'Dpi'
 $form.ClientSize = [Drawing.Size]::new(820, 690)
@@ -1459,7 +1459,7 @@ function Save-OperationJournal([string]$operation, [string]$result, [string]$tra
         $name = 'ota-app-' + $now.ToString('yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,6) + '.txt'
         $destination = Join-Path $directory $name
         $transportName = if (Test-WifiWeb) { 'Wi-Fi · Репитер (веб)' } elseif ($method.SelectedIndex -eq 2) { 'Wi-Fi · Компаньон (TCP)' } else { $method.Text }
-        $heading = @('ota-app 1.4.1', $now.ToString('yyyy-MM-dd HH:mm:ss'), "$operation · $transportName", $result, '')
+        $heading = @('ota-app 1.5.0', $now.ToString('yyyy-MM-dd HH:mm:ss'), "$operation · $transportName", $result, '')
         [IO.File]::WriteAllText($destination, ($heading -join $newline) + $newline + $transcript.TrimEnd() + $newline, [Text.UTF8Encoding]::new($false))
         if (!$Quiet) { $log.AppendText("Журнал сохранён в Загрузки · $name$newline") }
     } catch {
@@ -1924,6 +1924,11 @@ function Start-Ota([string]$mode) {
         Show-Notice ('Проверьте адрес подключения. ' + $addressLabel.Text)
         return
     }
+    if ($mode -eq 'Update' -and $transport -eq 0 -and $state.Device -and
+        $state.DeviceKey -eq (Get-ContextKey) -and $state.Device.text_only) {
+        Show-ManualUsb
+        return
+    }
     if ($mode -in @('USBFlash','NewNode')) {
         if ($transport -ne 0 -or $extension -notin @('.mcfw','.bin')) { Show-Notice 'Для загрузчика ESP выберите полный образ .mcfw или .bin.'; return }
         $message = "Установить $fileName на устройство $target через загрузчик ESP?" + $newline + $newline + 'Сверьте модель и роль. Оставьте USB подключённым до конца записи.'
@@ -2070,7 +2075,7 @@ function Finish-Engine([int]$exitCode) {
                 $script:usbProbeKey = ''
                 return
             }
-            $found = @($data.nodes | Where-Object { $_ -and $_.port -in $ports.Values -and $_.device.role -in @(1,2) })
+            $found = @($data.nodes | Where-Object { $_ -and $_.port -in $ports.Values -and ($_.device.role -in @(1,2) -or $_.device.text_only) })
             if ($selectionBefore) { $address.SelectedIndex = [array]::IndexOf($ports.Values,$selectionBefore) }
             if ($found.Count -eq 1 -and !$selectionBefore) {
                 $port = [string]$found[0].port
@@ -2106,7 +2111,7 @@ function Finish-Engine([int]$exitCode) {
             $state.Device = ConvertFrom-Json $state.Text
             $state.DeviceKey = Get-ContextKey
             $log.AppendText(($state.Device.summary -replace '\r?\n',$newline) + $newline)
-            $status.Text = 'Сведения об устройстве прочитаны.'
+            $status.Text = if ($state.Device.text_only) { 'Модель прочитана через USB-консоль.' } else { 'Сведения об устройстве прочитаны.' }
         }
         { $_ -in @('Catalog','WifiWebCatalog') } {
             $data = ConvertFrom-Json $state.Text
@@ -2388,6 +2393,81 @@ function Get-UsbConsoleLine([string]$text, [string]$ending) {
     return $text + $suffix
 }
 
+$script:UsbConsoleCommands = (
+# CONSOLE_CATALOG_BEGIN
+@'
+both	read	ver	ver	Версия и номер сборки.
+both	read	mcrs	mcrs	Идентификатор сборки MeshCore RS.
+both	read	board	board	Модель платы по данным прошивки.
+both	read	get name	get name	Имя ноды.
+both	read	get radio	get radio	Частота, полоса, SF и CR.
+both	read	get freq	get freq	Частота LoRa.
+both	read	get tx	get tx	Настроенная мощность передачи.
+both	read	get af	get af	Параметр airtime factor.
+both	read	get dutycycle	get dutycycle	Настройка ограничения эфирного времени.
+both	read	get rxdelay	get rxdelay	Настройка задержки приёма.
+both	read	get cad	get cad	Настройка проверки занятости канала.
+both	read	get radio.rxgain	get radio.rxgain	Настройка усиления приёмника.
+both	read	fw	fw	Состояние и возможности обновления.
+both	read	get fw.root	get fw.root	Отпечатки доверенных ключей обновления.
+both	read	get fw.owner	get fw.owner	Отпечатки ключей владельца.
+both	read	get fw.auto	get fw.auto	Режим автоматического обновления.
+both	read	get fw.channel	get fw.channel	Выбранный канал обновлений.
+both	read	get fw.source	get fw.source	Выбранный источник обновлений.
+both	read	get wifi.status	get wifi.status	Состояние Wi-Fi на плате с Wi-Fi.
+rep	read	neighbors	neighbors	Список известных соседей репитера.
+rep	read	clock	clock	Текущее время репитера.
+rep	read	stats-radio	stats-radio	Радиостатистика в USB-консоли репитера.
+rep	read	stats-packets	stats-packets	Статистика пакетов в USB-консоли.
+rep	read	stats-core	stats-core	Счётчики ядра сети в USB-консоли.
+rep	read	power	power	Показания питания, если доступны.
+rep	read	sensor list	sensor list	Список датчиков.
+rep	read	powersaving stats	powersaving stats	Последняя статистика энергосбережения.
+comp	read	get time.status	get time.status	Состояние синхронизации времени.
+comp	read	get time.sync	get time.sync	Настройка синхронизации времени.
+comp	read	get tz.offset	get tz.offset	Смещение локального времени.
+comp	read	get wifi.ip	get wifi.ip	IP-адрес на плате с Wi-Fi.
+comp	read	get screen	get screen	Режим экрана, если он есть.
+comp	read	get led	get led	Состояние светодиода, если он есть.
+comp	read	get rtpath	get rtpath	Настройка прямых путей.
+both	action	time sync	time sync	Запрашивает синхронизацию часов.
+both	action	fw check	fw check	Запрашивает проверку обновлений по сети.
+both	action	fw update	fw update	Запрашивает получение доступного обновления.
+both	action	fw install	fw install	Устанавливает подготовленное обновление, если поддерживается.
+both	action	fw rollback	fw rollback	Откатывает прошивку, если плата и сборка это поддерживают.
+both	action	set name	set name <имя>	Изменяет имя ноды.
+both	action	set radio	set radio <МГц>,<кГц>,<SF>,<CR>	Меняет настройки LoRa; нода может потерять связь с сетью.
+both	action	reboot	reboot	Перезагружает плату.
+rep	action	fw wifi	fw wifi	Открывает страницу обновления и выдаёт одноразовый код на платах с веб-OTA.
+rep	action	fw ble	fw ble	Открывает окно Bluetooth OTA на поддерживаемой плате.
+rep	action	advert	advert	Отправляет объявление в сеть.
+rep	action	advert.zerohop	advert.zerohop	Отправляет объявление только соседям в пределах одного перехода.
+rep	action	discover.neighbors	discover.neighbors	Отправляет сетевой запрос обнаружения соседей.
+rep	action	clear stats	clear stats	Сбрасывает счётчики статистики.
+comp	action	set time.sync	set time.sync <режим>	Меняет режим синхронизации часов.
+'@
+# CONSOLE_CATALOG_END
+) -split '\r?\n' | ForEach-Object {
+    $parts = $_ -split "`t",5
+    if ($parts.Length -eq 5) {
+        $label = switch ($parts[0]) { 'both' {'Обе роли'} 'rep' {'Репитер'} default {'Компаньон'} }
+        if ($parts[1] -eq 'action') { $label += ' · Действие' }
+        [pscustomobject]@{ Role=$parts[0]; Kind=$parts[1]; Base=$parts[2]; Syntax=$parts[3];
+            Description=$parts[4]; Label="$($parts[3])  [$label]" }
+    }
+}
+
+function Get-UsbConsoleHints([string]$InputText,[string]$Role) {
+    $prefix = ($InputText.Trim().ToLowerInvariant() -replace '\s+', ' ')
+    if (!$prefix -or $prefix.Length -gt 80) { return }
+    if ($InputText -match '\s$') { $prefix += ' ' }
+    $result = @($script:UsbConsoleCommands | Where-Object {
+        ($Role -eq 'both' -or $_.Role -in @('both',$Role)) -and $_.Base.StartsWith($prefix,[StringComparison]::Ordinal)
+    } | Select-Object -First 8)
+    if ($result.Count -eq 1 -and $result[0].Base -ceq $prefix) { return }
+    $result
+}
+
 function Show-UsbConsole([switch]$TestLayout) {
     if (!$TestLayout -and ($method.SelectedIndex -ne 0 -or (Uses-Uf2Drive))) { return }
     if (!$TestLayout -and $state.Process) {
@@ -2428,7 +2508,7 @@ function Show-UsbConsole([switch]$TestLayout) {
         $eol = Add-Control ComboBox '' 377 55 76 28 $dialog
         $eol.DropDownStyle = 'DropDownList'
         $eol.Items.AddRange([object[]]@('LF','CR','CRLF'))
-        $eol.SelectedIndex = 0
+        $eol.SelectedIndex = 2
         $dtr = Add-Control CheckBox 'DTR' 465 55 64 28 $dialog
         $connect = Add-Control Button 'Подключить' 544 54 178 31 $dialog 'Primary'
         $connect.Anchor = 'Top,Right'
@@ -2455,6 +2535,67 @@ function Show-UsbConsole([switch]$TestLayout) {
         $close.DialogResult = 'Cancel'
         $dialog.CancelButton = $close
         $dialog.AcceptButton = $send
+        $role = Add-Control ComboBox '' 276 409 148 31 $dialog
+        $role.Anchor = 'Bottom,Left'
+        $role.DropDownStyle = 'DropDownList'
+        $role.Items.AddRange([object[]]@('Все роли','Репитер','Компаньон'))
+        $role.SelectedIndex = 0
+        $helpButton = Add-Control Button 'Команды…' 436 409 130 33 $dialog 'Quiet'
+        $helpButton.Anchor = 'Bottom,Left'
+        $suggestions = Add-Control ListBox '' 18 204 546 126 $dialog
+        $suggestions.Anchor = 'Bottom,Left,Right'
+        $suggestions.IntegralHeight = $false
+        $suggestions.Visible = $false
+        $suggestions.BringToFront()
+        $roleKey = { @('both','rep','comp')[$role.SelectedIndex] }
+        $matching = @{ Rows = @(); Filling = $false }
+        $refreshHints = {
+            $matching.Rows = @()
+            $suggestions.Items.Clear()
+            if ($command.Enabled -and !$matching.Filling) {
+                $matching.Rows = @(Get-UsbConsoleHints $command.Text (& $roleKey))
+                foreach ($row in $matching.Rows) { [void]$suggestions.Items.Add($row.Label) }
+            }
+            $suggestions.Visible = $matching.Rows.Count -gt 0
+            if ($suggestions.Visible) { $suggestions.SelectedIndex = 0 }
+        }
+        $chooseHint = {
+            $index = $suggestions.SelectedIndex
+            if ($index -lt 0 -or $index -ge $matching.Rows.Count) { return }
+            $row = $matching.Rows[$index]
+            $matching.Filling = $true
+            try {
+                $command.Text = $row.Base
+                if ($row.Syntax -ne $row.Base) { $command.Text += ' ' }
+                $command.Select($command.TextLength,0)
+                $command.Focus()
+            } finally { $matching.Filling = $false; $suggestions.Visible = $false }
+        }
+        $command.Add_TextChanged($refreshHints)
+        $role.Add_SelectedIndexChanged($refreshHints)
+        $suggestions.Add_MouseClick($chooseHint)
+        $helpButton.Add_Click({
+            $guide = New-LibraryDialog 'Команды MeshCore RS' 680 520
+            try {
+                $guide.FormBorderStyle = 'Sizable'
+                $guide.MinimumSize = [Drawing.Size]::new(560,400)
+                $notice = Add-Control Label 'Роль указана у каждой команды. Набор зависит от версии и платы.' 18 52 640 25 $guide
+                $notice.Anchor = 'Top,Left,Right'
+                $guideText = Add-Control TextBox '' 18 82 640 380 $guide
+                $guideText.Multiline = $guideText.ReadOnly = $true
+                $guideText.ScrollBars = 'Vertical'
+                $guideText.Anchor = 'Top,Bottom,Left,Right'
+                $wanted = & $roleKey
+                $guideText.Text = (($script:UsbConsoleCommands | Where-Object {
+                    $wanted -eq 'both' -or $_.Role -in @('both',$wanted)
+                } | ForEach-Object { $_.Label + [Environment]::NewLine + $_.Description }) -join ([Environment]::NewLine * 2))
+                $guideClose = Add-Control Button 'Закрыть' 530 472 128 33 $guide 'Quiet'
+                $guideClose.Anchor = 'Bottom,Right'
+                $guideClose.DialogResult = 'Cancel'
+                $guide.CancelButton = $guideClose
+                $null = $guide.ShowDialog($dialog)
+            } finally { $guide.Dispose() }
+        })
 
         $testPorts = if ($TestLayout) { @('COM7','COM9') } else { @([IO.Ports.SerialPort]::GetPortNames() | Sort-Object) }
         $selectedPort = Get-Target
@@ -2493,6 +2634,7 @@ function Show-UsbConsole([switch]$TestLayout) {
                 try { $port.Dispose() } catch {}
             }
             $command.Clear()
+            $suggestions.Hide()
             $command.Enabled = $send.Enabled = $false
             $choosePort.Enabled = $speed.Enabled = $eol.Enabled = $dtr.Enabled = $true
             $connect.Text = 'Подключить'
@@ -2545,6 +2687,7 @@ function Show-UsbConsole([switch]$TestLayout) {
         })
         $send.Add_Click({
             if (!$session.Port) { return }
+            if ($suggestions.Visible -and $command.Focused) { & $chooseHint; return }
             $text = $command.Text.Trim()
             if (!$text) { return }
             try {
@@ -2569,6 +2712,24 @@ function Show-UsbConsole([switch]$TestLayout) {
         })
         $command.Add_KeyDown({
             param($sender,$eventArgs)
+            if ($suggestions.Visible) {
+                if ($eventArgs.KeyCode -in @('Enter','Tab')) {
+                    $eventArgs.SuppressKeyPress = $true
+                    & $chooseHint
+                    return
+                }
+                if ($eventArgs.KeyCode -eq 'Escape') {
+                    $eventArgs.SuppressKeyPress = $true
+                    $suggestions.Hide()
+                    return
+                }
+                if ($eventArgs.KeyCode -in @('Up','Down')) {
+                    $eventArgs.SuppressKeyPress = $true
+                    $move = if ($eventArgs.KeyCode -eq 'Up') { -1 } else { 1 }
+                    $suggestions.SelectedIndex = [Math]::Max(0,[Math]::Min($suggestions.Items.Count-1,$suggestions.SelectedIndex+$move))
+                    return
+                }
+            }
             if ($eventArgs.KeyCode -notin @('Up','Down') -or !$session.History.Count) { return }
             $eventArgs.SuppressKeyPress = $true
             $next = $session.Index + $(if ($eventArgs.KeyCode -eq 'Up') { -1 } else { 1 })
@@ -2592,6 +2753,11 @@ function Show-UsbConsole([switch]$TestLayout) {
             if ((Get-UsbConsoleLine ' ver ' 'LF') -cne "ver`n" -or (Get-UsbConsoleLine 'board' 'CRLF') -cne "board`r`n") {
                 throw 'Incorrect serial console command framing.'
             }
+            if (@(Get-UsbConsoleHints 'get time.' 'rep').Count -ne 0 -or
+                @(Get-UsbConsoleHints 'get time.' 'comp').Count -ne 2 -or
+                @(Get-UsbConsoleHints 'fw wi' 'rep')[0].Base -ne 'fw wifi') {
+                throw 'USB commands catalog role/prefix mismatch.'
+            }
             return
         }
         $null = $dialog.ShowDialog($form)
@@ -2601,6 +2767,59 @@ function Show-UsbConsole([switch]$TestLayout) {
         $dialog.Dispose()
         if ($portWasRunning) { $portTimer.Start() }
         Set-Controls
+    }
+}
+
+function Show-ManualUsb {
+    if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
+    $target = Get-Target
+    $path = $firmware.Text
+    if ($target -notmatch '^COM[0-9]+$' -or ![IO.File]::Exists($path) -or [IO.Path]::GetExtension($path) -ne '.mcfw') {
+        Show-Notice 'Выберите USB-порт и полный .mcfw из GitHub, офлайн-библиотеки или с диска. Дельта не подходит.'
+        return
+    }
+    $models = @('Heltec V4','Heltec V3','Seeed XIAO ESP32-C6','Heltec Wireless Paper','LilyGO T3-S3')
+    $ids = @(1,2,3,6,8)
+    $slugs = @('heltec-v4','heltec-v3','xiao-c6','heltec-paper','t3s3')
+    $roles = @('Репитер','Компаньон')
+    $dialog = New-LibraryDialog 'Модель не определилась / выбрать вручную' 610 225
+    try {
+        $null = Add-Control Label 'Сверьте маркировку платы и выберите текущую роль.' 18 55 570 22 $dialog
+        $plate = Add-Control ComboBox '' 18 90 300 32 $dialog
+        $plate.DropDownStyle = 'DropDownList'
+        $plate.Items.AddRange([object[]]$models)
+        $kind = Add-Control ComboBox '' 330 90 260 32 $dialog
+        $kind.DropDownStyle = 'DropDownList'
+        $kind.Items.AddRange([object[]]$roles)
+        $next = Add-Control Button 'Продолжить' 448 160 142 35 $dialog
+        $next.Enabled = $false
+        $next.DialogResult = 'OK'
+        $guard = { $next.Enabled = $plate.SelectedIndex -ge 0 -and $kind.SelectedIndex -ge 0 }
+        $plate.Add_SelectedIndexChanged($guard)
+        $kind.Add_SelectedIndexChanged($guard)
+        $cancel = Add-Control Button 'Отмена' 312 160 125 35 $dialog 'Quiet'
+        $cancel.DialogResult = 'Cancel'
+        $dialog.CancelButton = $cancel
+        if ($dialog.ShowDialog($form) -ne 'OK' -or $plate.SelectedIndex -lt 0 -or $kind.SelectedIndex -lt 0) { return }
+        $modelIndex = $plate.SelectedIndex
+        $roleId = $kind.SelectedIndex + 1
+        $label = "$($models[$modelIndex]) · $($roles[$roleId-1])"
+    } finally { $dialog.Dispose() }
+    $header = New-Object byte[] 7
+    try {
+        $stream = [IO.File]::OpenRead($path)
+        try { $count = $stream.Read($header,0,7) } finally { $stream.Dispose() }
+    } catch { Show-Notice 'Не удалось прочитать .mcfw.'; return }
+    if ($count -ne 7 -or [Text.Encoding]::ASCII.GetString($header,0,4) -cne 'MCFW' -or
+        $header[4] -ne 1 -or $header[5] -ne $ids[$modelIndex] -or $header[6] -ne $roleId) {
+        Show-Notice 'Модель или роль в .mcfw не совпадают с ручным выбором.'
+        return
+    }
+    $message = "Записать $([IO.Path]::GetFileName($path)) на $target?" + $newline + $label + $newline + $newline +
+        'Загрузчик проверит чип, разметку и активный слот. Запись только в свободный слот, без стирания данных. Сверьте маркировку и не меняйте текущую роль.'
+    if ((Confirm-Flash $message -Warning) -and !$state.Process -and $method.SelectedIndex -eq 0 -and
+        (Get-Target) -eq $target -and $firmware.Text -eq $path) {
+        Start-Engine 'USBFlash' 'usb_flash.py' @('--port',$target,'--manual-board',$slugs[$modelIndex],'--manual-role',"$roleId",$path)
     }
 }
 
@@ -2616,20 +2835,23 @@ function Show-UsbRecovery {
         $dialog.AutoScaleMode = 'Dpi'
         $dialog.BackColor = $palette.Surface
         $dialog.FormBorderStyle = 'FixedDialog'
-        $dialog.ClientSize = [Drawing.Size]::new(500,171)
+        $dialog.ClientSize = [Drawing.Size]::new(500,216)
         $dialog.MinimizeBox = $false
         $dialog.MaximizeBox = $false
         $restore = Add-Control Button 'Восстановить без полной очистки' 16 15 468 40 $dialog
         $restore.DialogResult = 'Yes'
         $erase = Add-Control Button 'Установить со стиранием данных…' 16 65 468 40 $dialog
         $erase.DialogResult = 'No'
-        $close = Add-Control Button 'Отмена' 360 120 124 35 $dialog 'Quiet'
+        $manual = Add-Control Button 'Модель не определилась / выбрать вручную…' 16 115 468 40 $dialog
+        $manual.DialogResult = 'Retry'
+        $close = Add-Control Button 'Отмена' 360 170 124 35 $dialog 'Quiet'
         $close.DialogResult = 'Cancel'
         $dialog.ActiveControl = $close
         $dialog.CancelButton = $close
         switch ($dialog.ShowDialog($form)) {
             'Yes' { Start-Ota 'USBFlash' }
             'No' { Show-FactoryFiles }
+            'Retry' { Show-ManualUsb }
         }
     } finally { $dialog.Dispose() }
 }

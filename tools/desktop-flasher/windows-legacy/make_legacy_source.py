@@ -9,7 +9,7 @@ base, single, target = map(Path, sys.argv[1:])
 target.mkdir(parents=True, exist_ok=True)
 engine=target/'engine'
 engine.mkdir(exist_ok=True)
-names='usb_flash.py ota_app.py meshcore_ota.py firmware_catalog.py firmware_library.py nrf_flash.py ble_scan.py desktop_connections.py wifi_ota_page.py wifi_discovery.py'.split()
+names='usb_flash.py ota_app.py meshcore_ota.py firmware_catalog.py firmware_library.py nrf_flash.py ble_scan.py desktop_connections.py wifi_ota_page.py wifi_discovery.py usb_text_console.py'.split()
 for name in names:
     text=(base/name).read_text(encoding="utf-8-sig")
     body=ast.parse(text).body
@@ -33,7 +33,7 @@ async def to_thread(function, /, *args, **kwargs):
 ''')
 p=engine/'ota_app.py'
 replace(p,'import firmware_catalog\n','import firmware_catalog\nfrom legacy_compat import to_thread\n')
-replace(p,'asyncio.to_thread(','to_thread(',5)
+replace(p,'asyncio.to_thread(','to_thread(',6)
 # Python 3.8 does not expose Path.is_relative_to. Keep all other path
 # checks (including resolved-path equality, roots, and repository isolation).
 p=engine/'firmware_library.py'
@@ -63,7 +63,7 @@ p.write_text(s,encoding="utf-8")
 for name in ('PortableLauncher.cs','CachedEngine.cs','MeshCore.ps1'):
     shutil.copyfile(single/name,target/name)
 p=target/'MeshCore.ps1'
-replace(p,"$form.Text = 'ota-app 1.4.1 · MeshCore'","$form.Text = 'ota-app 1.4.1 · MeshCore Legacy (Windows 7 / 8.x)'")
+replace(p,"$form.Text = 'ota-app 1.5.0 · MeshCore'","$form.Text = 'ota-app 1.5.0 · MeshCore Legacy (Windows 7 / 8.x)'")
 replace(p,'''        $tile.Tag.Fill = if ($active)''','''        if ($tile.Tag.Mode -eq 1) {
             $tile.Enabled = $false
             $tile.AccessibleDescription = 'Bluetooth LE недоступен в Legacy. Используйте USB или Wi-Fi.'

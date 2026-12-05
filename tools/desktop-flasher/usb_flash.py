@@ -311,7 +311,62 @@ def install_heltec_v3_app(args, *, progress=None):
     print("Запись приложения проверена. Плата перезапускается.")
 
 
+def manual_slot(records):
+    """Only retarget a known boot record, never guess a slot on a blank/trial board."""
+    active, sector, sequence = next_slot(records)
+    require(sequence > 1, "Не найдена подтверждённая запись активного раздела.")
+    prev = (1 - sector) * SECTOR_SIZE
+    current, state = struct.unpack_from("<I20xI", records, prev)
+    require(current > 0 and current + 1 == sequence and state in (2, 0xffffffff),
+            "Активный слот не подтверждён или плата ещё проверяет новое обновление.")
+    return active, sector, sequence
+
+
+def require_manual_target(filename, header, board, role):
+    require(pathlib.Path(filename).suffix.lower() == ".mcfw" and board in CHIPS and role in FACTORY_ROLES,
+            "Ручной режим принимает только полный .mcfw для выбранной ESP-платы и роли.")
+    require(factory_target(header) == (board, FACTORY_ROLES[role]),
+            "Модель или роль в .mcfw не совпадают с ручным выбором.")
+
+
+def install_manual(args, *, progress=None):
+    """A local ROM restore; it neither runs OTA nor erases data or bootloader."""
+    board, role = args.manual_board, args.manual_role
+    release = args.image.read_bytes()
+    require_manual_target(args.image, release, board, role)
+    chip, chip_id = CHIPS[board]
+    image = mcfw_payload(release, board)
+    require(image[32:36] == ESP_APP_DESCRIPTOR and len(image) > 36 and image[23] == 1
+            and validate_esp_image(image, chip, chip_id) == len(image),
+            "Нужен отдельный ESP-образ приложения с SHA-256.")
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = pathlib.Path(tmp)
+        app = directory / "application.bin"
+        app.write_bytes(image)
+        with connect_stub(args.port, chip) as stub:
+            capacity = flash_size_bytes(esptool.detect_flash_size(stub))
+            parts = layout(stub.read_flash(PARTITION_TABLE, SECTOR_SIZE), board)
+            require(capacity is not None and all(x[2] + x[3] <= capacity for x in parts.values()),
+                    "Размер флеш-памяти не соответствует разметке.")
+            meta = parts["otadata"][2]
+            active, sector, sequence = manual_slot(stub.read_flash(meta, 2 * SECTOR_SIZE))
+            old = parts[f"ota_{active}"]
+            target = parts[f"ota_{1-active}"]
+            prefix = stub.read_flash(old[2], 36)
+            require(len(prefix) == 36 and prefix[0] == 0xe9 and prefix[12:14] == chip_id.to_bytes(2, "little")
+                    and prefix[32:36] == ESP_APP_DESCRIPTOR, "Активное приложение не подтверждено.")
+            require(len(image) <= target[3], "Образ не помещается в свободный слот.")
+            if args.check:
+                print(f"Проверено: {board}, свободный слот ota_{1-active}. Данные не записаны.")
+                return
+            write_verified(stub, chip, target[2], app, progress=progress)
+            select_boot_slot(stub, chip, meta, sector, sequence, directory)
+    print("Свободный слот записан и проверен. Запуск приложения ещё не подтверждён; проверьте ответ в USB-консоли.")
+
+
 def install(args, *, progress=None):
+    if getattr(args, "manual_board", None):
+        return install_manual(args, progress=progress)
     if getattr(args, "factory", False):
         return install_factory(args, progress=progress)
     if is_merged_esp_file(args.image):
@@ -369,10 +424,15 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--new-node", action="store_true")
     mode.add_argument("--factory", action="store_true", help="erase the entire ESP flash and install a full .mcfw release")
+    mode.add_argument("--manual-board", choices=sorted(CHIPS))
+    parser.add_argument("--manual-role", type=int, choices=sorted(FACTORY_ROLES))
     parser.add_argument("--check", action="store_true")
     parser.add_argument("image", type=pathlib.Path)
     try:
-        install(parser.parse_args(), progress=cli_progress())
+        args = parser.parse_args()
+        if bool(args.manual_board) != bool(args.manual_role):
+            parser.error("--manual-board and --manual-role must be supplied together")
+        install(args, progress=cli_progress())
     except Exception as exc:
         sys.exit(str(exc))
 

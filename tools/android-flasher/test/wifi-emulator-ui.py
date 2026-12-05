@@ -87,6 +87,12 @@ app_id="ru.ommesh.otg:id/"
 def control(name,scroll=True):
     return find(lambda n:n.get("resource-id")==app_id+name,scroll=scroll,description=name)
 
+assert control("update").get("enabled")=="false"
+tap(control("usb_recovery"))
+tap(find(lambda n:"Установить со стиранием данных" in n.get("text",""),description="USB erase installation action"))
+find(lambda n:n.get("text")=="Из GitHub",description="GitHub installation source")
+find(lambda n:n.get("text")=="Офлайн",description="offline installation source")
+adb("shell","input","keyevent","4")
 tap(control("mode_tcp"))
 tap(control("wifi_companion"))
 assert control("info").get("text") == "Проверить устройство"
@@ -105,10 +111,11 @@ adb("shell", "input", "keyevent", "4")
 model=control("wifi_repeater_model")
 assert "Выберите модель репитера" in adb("exec-out","cat","/sdcard/ota-wifi-test-ui.xml")
 code=control("wifi_repeater_code")
-assert code.get("password")=="true",code.attrib
+assert code.get("password")=="false",code.attrib
 tap(code)
-adb("shell","input","text","654321")
+adb("shell","input","text","054321")
 adb("shell","input","keyevent","4")
+assert control("wifi_repeater_code").get("text")=="054321"
 
 # Hosted Ubuntu runners allow passwordless sudo to bind port 80. If the
 # runner reserves low ports for the current UID, sudo is unnecessary.
@@ -134,6 +141,7 @@ width,height=map(int,re.findall(r"(\d+)x(\d+)",adb("shell","wm","size"))[-1])
 adb("shell","input","swipe",str(width//2),str(height//3),str(width//2),str(height*3//4),"450")
 tap(control("wifi_repeater_model",scroll=True))
 tap(find(lambda n:n.get("text")=="Heltec V3"))
+assert control("wifi_repeater_code").get("text") in ("", "Шесть цифр из команды fw wifi")
 tap(control("releases",scroll=True))
 find(lambda n:n.get("text")=="Источник прошивок")
 find(lambda n:n.get("text")=="OMCASM")
@@ -141,7 +149,7 @@ adb("shell","input","keyevent","4")  # Do not fetch a live catalog in the smoke 
 button=control("update",scroll=True)
 assert button.get("text")=="Прошить репитер по Wi-Fi",button.attrib
 assert button.get("enabled")=="false",button.attrib
-print("Android native repeater view: masked code, explicit model, one GET, GitHub chooser and no upload.")
+print("Android native repeater view: visible code, explicit model, one GET, GitHub chooser and no upload.")
 
 tap(find(lambda n: n.get("resource-id") == "ru.ommesh.otg:id/offline", scroll=True))
 tap(find(lambda n: n.get("text") == "MeshCore-RS"))

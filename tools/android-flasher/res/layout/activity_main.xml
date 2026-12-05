@@ -98,7 +98,7 @@
                         android:layout_width="match_parent" android:layout_height="wrap_content"
                         android:minHeight="48dp" android:background="@drawable/field"
                         android:paddingStart="12dp" android:paddingEnd="12dp"
-                        android:singleLine="true" android:inputType="numberPassword" android:maxLength="6"
+                        android:singleLine="true" android:inputType="number" android:maxLength="6"
                         android:importantForAutofill="no" android:saveEnabled="false"
                         android:imeOptions="actionDone|flagNoPersonalizedLearning"
                         android:textColor="@color/ink" android:textColorHint="@color/muted"
@@ -175,6 +175,9 @@
 
                 <Button android:id="@+id/update" style="@style/PrimaryAction"
                     android:layout_marginTop="12dp" android:text="Обновить прошивку" />
+                <Button android:id="@+id/usb_text_console" style="@style/Action"
+                    android:layout_marginTop="4dp" android:text="USB-консоль…"
+                    android:visibility="gone" />
                 <Button android:id="@+id/usb_recovery" style="@style/Action"
                     android:layout_marginTop="4dp" android:text="Установка с нуля / восстановление…"
                     android:visibility="gone" />

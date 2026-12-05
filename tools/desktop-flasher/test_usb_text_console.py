@@ -57,3 +57,35 @@ class ConsoleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class CatalogAndBoardProbeTest(unittest.TestCase):
+    def test_role_help_filter_and_prefix(self):
+        from usb_text_console import console_help, console_hints
+        self.assertIn("stats-radio   [Репитер]", console_help())
+        self.assertIn("get time.status   [Компаньон]", console_help())
+        self.assertIn("ver   [Обе роли]", console_help())
+        self.assertEqual(console_hints("get  TIME.", "rep"), [])
+        self.assertEqual(len(console_hints("get  TIME.", "comp")), 2)
+        self.assertEqual(console_hints("fw wi","rep")[0][2], "fw wifi")
+        self.assertEqual(console_hints("fw wi","comp"), [])
+        self.assertEqual(console_hints("ver"), [])
+
+    def test_model_reply_not_guessed(self):
+        from usb_text_console import parse_board_reply, query_board
+        self.assertIsNone(parse_board_reply(b"boot log: Heltec V4.3 OLED\n  -> ESP32-S3\r\n"))
+        self.assertIsNone(parse_board_reply(b"  -> Heltec V4 but modified\r\n"))
+        self.assertIsNone(query_board("COM1",None,None,factory=lambda **_: self.fail("unidentified port")))
+        sent = []
+        class Link:
+            def __init__(self, **kw): self.data = b"board\r\n  -> Heltec V4.3 OLED\r\n"
+            def open(self): sent.append((self.port,self.dtr,self.rts))
+            def reset_input_buffer(self): pass
+            def write(self, data): sent.append(data)
+            def read(self, n):
+                out,self.data=self.data[:n],self.data[n:]
+                return out
+            @property
+            def in_waiting(self): return len(self.data)
+            def close(self): sent.append("closed")
+        self.assertEqual(query_board("COM7",0x303a,0x1001,factory=Link),"Heltec V4.3 OLED")
+        self.assertEqual(sent,[("COM7",True,False),b"board\r","closed"])

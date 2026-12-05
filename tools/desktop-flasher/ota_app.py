@@ -390,6 +390,31 @@ USB_PROBE_IDS = {(0x303a, 0x1001), (0x10c4, 0xea60), (0x1a86, 0x7523),
 USB_PROBE_VENDORS = {0x239a, 0x1915}  # Adafruit/Nordic USB CDC, never UF2 volumes.
 
 
+async def usb_board_details(port, vid=None,pid=None):
+    from usb_text_console import query_board
+    if vid is None:
+        from serial.tools import list_ports
+        found = next((p for p in list_ports.comports() if p.device == port), None)
+        if found is None:
+            return None
+        vid, pid = found.vid, found.pid
+    model = await asyncio.to_thread(query_board, port, vid, pid)
+    if not model:
+        return None
+    return dict(model=model, version="", role=0, board=0, text_only=True,
+                summary=f"{model} · обнаружена через USB-консоль. Роль и USB OTA не подтверждены.")
+
+
+async def probe_usb_details(args):
+    try:
+        return await asyncio.wait_for(probe(args), 2.8)
+    except (DeviceNoReply, asyncio.TimeoutError):
+        model = await usb_board_details(args.port)
+        if model:
+            return model
+        raise
+
+
 async def usb_nodes(ports):
     sem = asyncio.Semaphore(8)
 
@@ -412,7 +437,13 @@ async def usb_nodes(ports):
         async with sem:
             try:
                 return await asyncio.wait_for(handshake(), 2.8)
-            except (OSError, ValueError, RuntimeError, asyncio.TimeoutError):
+            except (DeviceNoReply, asyncio.TimeoutError):
+                try:
+                    device = await usb_board_details(port.device, vid, pid)
+                    return dict(port=port.device, device=device, vid=vid, pid=pid) if device else None
+                except (OSError, ValueError, RuntimeError):
+                    return None
+            except (OSError, ValueError, RuntimeError):
                 return None
 
     distinct = {port.device: port for port in ports}
@@ -639,7 +670,8 @@ async def main(argv=None, *, progress=None):
     if args.catalog or args.device_json:
         try:
             with contextlib.redirect_stdout(sys.stderr):
-                device = await asyncio.wait_for(probe(args), 4.0) if args.port else await probe(args)
+                device = (await probe_usb_details(args) if args.device_json and args.port else
+                          await asyncio.wait_for(probe(args), 4.0) if args.port else await probe(args))
                 result = await asyncio.to_thread(firmware_catalog.catalog, device, args.catalog_source) if args.catalog else device
         except (DeviceNoReply, asyncio.TimeoutError) as exc:
             if args.port:

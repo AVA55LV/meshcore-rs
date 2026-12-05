@@ -207,6 +207,16 @@ final class FirmwareLibrary {
         return new Saved(files,all.size());
     }
 
+    static Saved savedFactory(File directory,int board,int role,FirmwareReleases.Source source)throws Exception{
+        FirmwareReleases.Target.factory(board,role); // Validate explicit ESP selection.
+        Saved saved=saved(directory,0,false,board,null,source,false);
+        List<Entry> complete=new ArrayList<>();
+        for(Entry entry:saved.files)
+            if(entry.board==board&&entry.role==role&&entry.format==FirmwareFormat.MCFW&&!entry.exportOnly)
+                complete.add(entry);
+        return new Saved(complete,saved.total);
+    }
+
     static boolean canUseOmcasmUf2(Entry entry,int mode,int loaderBoard){
         return (mode==0||mode==3)&&entry.board==loaderBoard
             &&DfuBoard.fromFirmwareName(entry.file.getName())!=null;

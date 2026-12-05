@@ -540,7 +540,7 @@ class Flasher:
         if self.port_search is not None:
             self.notice("Подождите, пока закончится поиск USB-портов.")
             return
-        from usb_text_console import BAUDS, ENDINGS, TextSerial
+        from usb_text_console import BAUDS, ENDINGS, TextSerial, console_help, console_hints
 
         modal = self.console_window = tk.Toplevel(self.root)
         modal.title("USB-консоль")
@@ -568,7 +568,7 @@ class Flasher:
         speed.set("115200")
         speed.pack(side="left", padx=4)
         endings = ttk.Combobox(actions, state="readonly", values=list(ENDINGS), width=6)
-        endings.set("LF")
+        endings.set("CRLF")
         endings.pack(side="left", padx=4)
         dtr = tk.BooleanVar(value=bool(re.search("JTAG|TinyUSB|Nordic|nRF52|Adafruit", selected, re.I)))
         dtr_button = ttk.Checkbutton(actions, text="DTR", variable=dtr)
@@ -579,8 +579,75 @@ class Flasher:
         log.pack(fill="both", expand=True)
         edit = ttk.Frame(body)
         edit.pack(fill="x", pady=6)
-        command = ttk.Entry(edit, state="disabled")
+        command_value = tk.StringVar()
+        command = ttk.Entry(edit, state="disabled", textvariable=command_value)
         command.pack(side="left", fill="x", expand=True)
+        suggestion_box = tk.Listbox(body, exportselection=False, height=6)
+        hints = []
+        filling_hint = False
+        roles = ("Все роли", "Репитер", "Компаньон")
+        role = tk.StringVar(value=roles[0])
+
+        def role_key():
+            return ("both", "rep", "comp")[roles.index(role.get())]
+
+        def refresh_hints(*_):
+            hints[:] = [] if filling_hint or command.instate(["disabled"]) else console_hints(command.get(), role_key())
+            suggestion_box.delete(0, "end")
+            if not hints:
+                suggestion_box.place_forget()
+                return
+            for where, kind, _, syntax, _ in hints:
+                name = {"both": "Обе роли", "rep": "Репитер", "comp": "Компаньон"}[where]
+                suffix = " · Действие" if kind == "action" else ""
+                suggestion_box.insert("end", f"{syntax}  [{name}{suffix}]")
+            suggestion_box.selection_set(0)
+            suggestion_box.place(in_=edit, relx=0, rely=0, relwidth=0.86, anchor="sw")
+            suggestion_box.lift()
+
+        def apply_hint(index):
+            nonlocal filling_hint
+            if not 0 <= index < len(hints):
+                return "break"
+            _, _, base, syntax, _ = hints[index]
+            filling_hint = True
+            try:
+                command_value.set(base + (" " if syntax != base else ""))
+                command.icursor("end")
+                command.focus_set()
+            finally:
+                filling_hint = False
+            return "break"
+
+        def choose_hint(_=None):
+            selected_hint = suggestion_box.curselection()
+            return apply_hint(selected_hint[0]) if hints and selected_hint else None
+
+        def click_hint(event):
+            if hints:
+                return apply_hint(suggestion_box.nearest(event.y))
+
+        def hide_hints():
+            hints.clear()
+            suggestion_box.place_forget()
+
+        def show_commands():
+            guide = tk.Toplevel(modal)
+            guide.title("Команды MeshCore RS")
+            guide.transient(modal)
+            guide.geometry("630x465")
+            panel = ttk.Frame(guide, padding=12)
+            panel.pack(fill="both", expand=True)
+            ttk.Label(panel, text="Роль указана у каждой команды. Набор зависит от версии и платы.", wraplength=590).pack(anchor="w", pady=(0, 7))
+            ttk.Button(panel, text="Закрыть", command=guide.destroy).pack(side="bottom", anchor="e", pady=(7, 0))
+            scrollbar = ttk.Scrollbar(panel)
+            scrollbar.pack(side="right", fill="y")
+            contents = tk.Text(panel, wrap="word", yscrollcommand=scrollbar.set)
+            contents.pack(side="left", fill="both", expand=True)
+            scrollbar.configure(command=contents.yview)
+            contents.insert("1.0", console_help(role_key()))
+            contents.configure(state="disabled")
+
         session = None
         timer = None
         closing = False
@@ -605,6 +672,8 @@ class Flasher:
                               state="normal" if session is not None or port_var.get() in ports else "disabled")
             for widget in (command, send):
                 widget.configure(state="normal" if online else "disabled")
+            if not online:
+                hide_hints()
 
         def poll():
             nonlocal session, timer
@@ -653,8 +722,11 @@ class Flasher:
             session.start()
             timer = modal.after(50, poll)
 
-        def send_line(_=None):
+        def send_line(event=None):
             nonlocal cursor
+            if event is not None and hints:
+                choose_hint()
+                return "break"
             if session is None or command.instate(["disabled"]):
                 return "break"
             text = command.get().strip()
@@ -673,6 +745,13 @@ class Flasher:
 
         def recall(step):
             nonlocal cursor
+            if hints:
+                current = suggestion_box.curselection()
+                at = max(0, min(len(hints) - 1, (current[0] if current else 0) + step))
+                suggestion_box.selection_clear(0, "end")
+                suggestion_box.selection_set(at)
+                suggestion_box.see(at)
+                return "break"
             if history:
                 cursor = max(0, min(len(history), cursor + step))
                 command.delete(0, "end")
@@ -725,12 +804,25 @@ class Flasher:
         ttk.Button(footer, text="Очистить", command=clear).pack(side="left")
         ttk.Button(footer, text="Скопировать", command=copy).pack(side="left", padx=4)
         ttk.Button(footer, text="Закрыть", command=close).pack(side="right")
+        ttk.Combobox(footer, textvariable=role, state="readonly", values=roles, width=14).pack(side="left", padx=4)
+        ttk.Button(footer, text="Команды…", command=show_commands).pack(side="left")
+        command_value.trace_add("write", refresh_hints)
+        role.trace_add("write", refresh_hints)
+        suggestion_box.bind("<Button-1>", click_hint)
+        command.bind("<Tab>", choose_hint)
         selector.bind("<<ComboboxSelected>>", select_port)
         command.bind("<Return>", send_line)
         command.bind("<Up>", lambda _: recall(-1))
         command.bind("<Down>", lambda _: recall(1))
         modal.protocol("WM_DELETE_WINDOW", close)
-        modal.bind("<Escape>", lambda _: close())
+        def escape(_):
+            if hints:
+                hide_hints()
+            else:
+                close()
+            return "break"
+
+        modal.bind("<Escape>", escape)
         controls()
 
     def open_recovery(self):
@@ -739,11 +831,65 @@ class Flasher:
         menu = tk.Menu(self.root, tearoff=False)
         menu.add_command(label="Восстановить без полного стирания", command=lambda: self.start("usb"))
         menu.add_command(label="Установить со стиранием данных…", command=self.open_factory_files)
+        menu.add_command(label="Модель не определилась / выбрать вручную…", command=self.open_manual_usb)
         try:
             button = self.buttons["recovery"]
             menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
         finally:
             menu.grab_release()
+
+    def open_manual_usb(self):
+        if self.busy or self.method.get() != USB or self.disk:
+            return
+        target, path = self.target(), self.file.get()
+        if not target or pathlib.Path(path).suffix.lower() != ".mcfw":
+            self.notice("Выберите USB-порт и полный .mcfw из GitHub, офлайн-библиотеки или с диска. Дельта не подходит.")
+            return
+        import usb_flash
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Модель не определилась / выбрать вручную")
+        dialog.transient(self.root)
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Сверьте маркировку платы и выберите текущую роль.").grid(row=0, columnspan=2, sticky="w")
+        models = {title: slug for slug, title in usb_flash.BOARD_TITLES.items()}
+        roles = {title: code for code, title in usb_flash.FACTORY_ROLES.items()}
+        plate = ttk.Combobox(body, state="readonly", values=list(models), width=27)
+        kind = ttk.Combobox(body, state="readonly", values=list(roles), width=14)
+        plate.grid(row=1, column=0, padx=(0, 6), pady=10, sticky="ew")
+        kind.grid(row=1, column=1, pady=10, sticky="ew")
+
+        def submit():
+            slug, role = models.get(plate.get()), roles.get(kind.get())
+            if not slug or not role:
+                return
+            try:
+                with pathlib.Path(path).open("rb") as stream:
+                    usb_flash.require_manual_target(path, stream.read(7), slug, role)
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Ручной выбор платы", str(exc), parent=dialog)
+                return
+            msg = (f"Записать {pathlib.Path(path).name} на {target}?\n{plate.get()} · {kind.get()}"
+                   "\n\nЗагрузчик проверит чип, разметку и активный слот. Запись только в свободный слот, без стирания данных."
+                   " Сверьте маркировку и не меняйте текущую роль. Все действия на свой страх и риск.")
+            if not messagebox.askyesno("Подтвердите прошивку", msg, default="no", parent=dialog):
+                return
+            dialog.destroy()
+            if self.busy or self.method.get() != USB or self.disk or self.target() != target or self.file.get() != path:
+                self.notice("Устройство или файл изменились. Подтвердите прошивку заново.")
+                return
+            self.launch("usb-manual", USB, target, path, (slug, role))
+
+        go = ttk.Button(body, text="Продолжить", command=submit)
+        go.grid(row=2, column=1, sticky="e")
+        go.state(["disabled"])
+        def changed(_):
+            go.state(["!disabled"] if plate.get() in models and kind.get() in roles else ["disabled"])
+        plate.bind("<<ComboboxSelected>>", changed)
+        kind.bind("<<ComboboxSelected>>", changed)
+        ttk.Button(body, text="Отмена", command=dialog.destroy).grid(row=2, column=0, sticky="e", padx=6)
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        dialog.grab_set()
 
     def open_factory_files(self, catalog_only=False, library_only=False):
         if self.busy or self.method.get() != USB or self.disk:
@@ -1443,6 +1589,10 @@ class Flasher:
         if transport == TCP and not re.fullmatch(r"(?:\[[^]]+\]|[^:\s]+):[0-9]{1,5}", target):
             self.notice("Укажите адрес и порт, например 192.168.1.50:5000.")
             return
+        dev = self.selected_device()
+        if op == "update" and transport == USB and not self.disk and dev and dev.get("text_only"):
+            self.open_manual_usb()
+            return
         if op in ("update", "usb", "new"):
             warning = ""
             if op == "update" and transport in (BLE, TCP):
@@ -1609,12 +1759,14 @@ class Flasher:
                     import asyncio
                     import nrf_flash
                     asyncio.run(nrf_flash.install_dfu(target, path, board, progress=progress))
-                elif op in ("usb", "new"):
+                elif op in ("usb", "new", "usb-manual"):
                     import usb_flash
                     image = pathlib.Path(path)
                     factory = op == "new" and image.suffix.lower() == ".mcfw"
                     args = Namespace(port=target, image=image, check=False, factory=factory,
                                      new_node=op == "new" and not factory)
+                    if op == "usb-manual":
+                        args.manual_board, args.manual_role = board
                     usb_flash.install(args, progress=progress)
                 else:
                     import asyncio
@@ -1624,7 +1776,8 @@ class Flasher:
                     if op in ("info", "catalog"):
                         args = dict(port=None, ble=None, tcp=None, pin=None)
                         args[flag] = target
-                        device = asyncio.run(ota_app.probe(Namespace(**args)))
+                        probe = ota_app.probe_usb_details if transport == USB and op == "info" else ota_app.probe
+                        device = asyncio.run(probe(Namespace(**args)))
                         self.events.put(("device", (transport, target, device)))
                         print(device["summary"])
                         if op == "catalog":

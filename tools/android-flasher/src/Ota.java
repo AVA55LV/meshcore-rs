@@ -53,8 +53,10 @@ final class Ota {
     static final class Device {
         int runningSize, capacity, board=-1,role=-1,build,roots; byte[] hash;
         String model="",version="";
+        boolean textOnly;
 
         String summary() {
+            if(textOnly)return model+" · обнаружена через USB-консоль. Роль и USB OTA не подтверждены.";
             String identity=model.isEmpty()?"Устройство MeshCore":model;
             if(!version.isEmpty())identity+=" · "+version;
             String details=board>=0?"Сборка №"+(build&0xffffffffL)+" · ":"";

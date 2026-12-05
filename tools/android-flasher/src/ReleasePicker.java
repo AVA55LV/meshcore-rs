@@ -33,13 +33,17 @@ final class ReleasePicker {
         this.latestInstalled=catalog.latestInstalled;
         inflater=activity.getLayoutInflater();
         content=(ScrollView)inflater.inflate(resource("release_catalog","layout"),null);
-        dialog=new AlertDialog.Builder(activity).setTitle(source.label).setView(content)
-            .setNegativeButton("Закрыть",null).create();
+        AlertDialog.Builder builder=new AlertDialog.Builder(activity).setTitle(source.label).setView(content)
+            .setNegativeButton("Закрыть",null);
+        if(activity.factoryScreen()&&!target.uf2&&!target.webRepeater)
+            builder.setNeutralButton("Репитер / Компаньон…",(window,which)->activity.chooseFactoryModel(true));
+        dialog=builder.create();
 
         TextView model=view(content,"catalog_model");
         TextView context=view(content,"catalog_context");
         model.setText(target.uf2?target.model:target.model+" · "+FirmwareReleases.roleTitle(target.role));
         context.setText(target.webRepeater?"Полные .mcfw. Веб-страница не сообщает установленную сборку.":
+            target.factory?"Полные .mcfw для установки по USB. Выбор файла не запускает запись.":
             target.uf2?"Выберите роль прошивки":target.installed>0?
             "Установлена сборка №"+target.installed:"Номер установленной сборки неизвестен");
 
@@ -78,7 +82,7 @@ final class ReleasePicker {
     private void render(int role) {
         selectedRole=role;
         List<FirmwareReleases.Asset> filtered=FirmwareReleases.forChannel(assets,role,testChannel);
-        if(target.webRepeater){
+        if(target.webRepeater||target.factory){
             view(content,"catalog_recommended").setVisibility(View.GONE);
             view(content,"catalog_more").setVisibility(View.GONE);
             TextView message=view(content,"catalog_message");

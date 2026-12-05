@@ -112,7 +112,7 @@ def fetch(url, *, progress=None, size=None):
     return body
 
 
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.5.0"
 APP_RELEASES = "https://github.com/AVA55LV/meshcore-rs/releases"
 APP_API = "https://api.github.com/repos/AVA55LV/meshcore-rs/releases?per_page=100"
 _APP_VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")

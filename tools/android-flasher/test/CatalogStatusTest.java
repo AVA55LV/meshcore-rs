@@ -67,6 +67,11 @@ public final class CatalogStatusTest {
                 webCatalog.assets.get(0).role==FirmwareReleases.REPEATER&&
                 webCatalog.assets.get(0).format==FirmwareFormat.MCFW&&!webCatalog.latestInstalled,
                 "web catalog offers only signed container format for selected repeater model");
+        FirmwareReleases.Target factory=FirmwareReleases.Target.factory(2,companion);
+        FirmwareReleases.Catalog clean=catalog(factory,v4,v3,companionV3,deltaV3);
+        require(clean.assets.size()==1&&clean.assets.get(0).board==2&&
+                clean.assets.get(0).role==companion&&clean.assets.get(0).format==FirmwareFormat.MCFW&&
+                !clean.latestInstalled,"clean install offers only matching full images, with no running device");
         JSONArray sameUrls=new JSONArray().put(v4).put(v3);
         require(FirmwareReleases.parse(sameUrls.toString(),web,FirmwareReleases.Source.OMCASM).assets.isEmpty(),
                 "web catalog cannot substitute the other repo");
