@@ -854,7 +854,6 @@ function Poll-PortLabels {
                 foreach ($entry in $rows) {
                     if ($entry.port -in $ports.Values -and $entry.port -match '^COM[0-9]+$') {
                         $safeName = ([string]$entry.name -replace '[\p{C}]',' ').Trim()
-                        if ($entry.vid -eq 12346 -and $entry.pid -eq 4097) { $safeName = 'USB JTAG/serial debug unit' }
                         $safeName = ($safeName -replace ('\s*\(' + [regex]::Escape($entry.port) + '\)$'), '').Trim()
                         if ($safeName -and $safeName -ne $entry.port) {
                             $portLabels.Names[$entry.port] = "$safeName ($($entry.port))"
@@ -886,8 +885,44 @@ function Poll-PortLabels {
     if ($key -ne ($ports.Values -join ',') -or !(Test-Path -LiteralPath $exe -PathType Leaf)) { return }
     try {
         $start = [Diagnostics.ProcessStartInfo]::new()
-        $start.FileName = $exe
-        $start.Arguments = '-I -X utf8 -c ' + (Quote-Argument 'import json;from serial.tools import list_ports;print(json.dumps([{"port":p.device,"name":p.description,"vid":p.vid,"pid":p.pid} for p in list_ports.comports()]))')
+        # Web Serial uses the bus-reported USB product where available,
+        # falling back to the PnP friendly name. Run the same queries off-UI.
+        $query = @'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false
+$rows = @()
+$hasProperty = [bool](Get-Command Get-PnpDeviceProperty -ErrorAction SilentlyContinue)
+try {
+    if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
+        $devices = Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%(COM%)'" -ErrorAction Stop
+    } else {
+        $devices = Get-WmiObject Win32_PnPEntity -Filter "Name LIKE '%(COM%)'" -ErrorAction Stop
+    }
+    foreach ($item in $devices) {
+        if ($item.Name -notmatch '\((COM[0-9]+)\)$') { continue }
+        $port = $Matches[1]
+        $name = $item.Name
+        $id = $item.PNPDeviceID
+        if ($hasProperty -and $id -like 'USB\*') {
+            try {
+                $label = (Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_BusReportedDeviceDesc -ErrorAction Stop).Data
+                if (!$label -and $id -match '&MI_') {
+                    $parent = (Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_Parent -ErrorAction Stop).Data
+                    if ($parent) { $label = (Get-PnpDeviceProperty -InstanceId $parent -KeyName DEVPKEY_Device_BusReportedDeviceDesc -ErrorAction Stop).Data }
+                }
+                if ($label -is [string] -and $label.Trim()) { $name = $label }
+            } catch {}
+        }
+        if ($id -match '^USB\\VID_303A&PID_1001(?:&|\\|$)' -and $name -eq $item.Name) {
+            $name = 'USB JTAG/serial debug unit'
+        }
+        $rows += @{port=$port; name=$name}
+    }
+} catch {}
+ConvertTo-Json -InputObject @($rows) -Compress
+'@
+        $start.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $start.Arguments = '-NoLogo -NoProfile -NonInteractive -EncodedCommand ' +
+            [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($query))
         $start.WorkingDirectory = $appDirectory
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
@@ -2064,18 +2099,6 @@ function Finish-Engine([int]$exitCode) {
                return
            }
            $found = @($data.nodes | Where-Object { $_ -and $_.port -in $ports.Values -and $_.device.role -in @(1,2) })
-            $portLabels.Names = @{}
-            Stop-PortLabels
-            $portLabels.Pending = ''
-            foreach ($node in $found) {
-                $idx = [array]::IndexOf($ports.Values,[string]$node.port)
-                if ($idx -lt 0 -or $idx -ge $address.Items.Count) { continue }
-                $modelName = ([string]$node.device.model -replace '[\p{C}]',' ').Trim()
-                if ($modelName) {
-                    $bus = if ($node.vid -eq 12346 -and $node.pid -eq 4097) { 'USB JTAG/serial debug unit' } else { 'USB' }
-                    $address.Items[$idx] = "$modelName · $bus ($($node.port))"
-                }
-            }
            if ($selectionBefore) { $address.SelectedIndex = [array]::IndexOf($ports.Values,$selectionBefore) }
            if ($found.Count -eq 1 -and !$selectionBefore) {
                $port = [string]$found[0].port

@@ -2067,15 +2067,6 @@ function Finish-Engine([int]$exitCode) {
                 return
             }
             $found = @($data.nodes | Where-Object { $_ -and $_.port -in $ports.Values -and $_.device.role -in @(1,2) })
-            foreach ($node in $found) {
-                $idx = [array]::IndexOf($ports.Values,[string]$node.port)
-                if ($idx -lt 0 -or $idx -ge $address.Items.Count) { continue }
-                $modelName = ([string]$node.device.model -replace '[\p{C}]',' ').Trim()
-                if ($modelName) {
-                    $bus = if ($node.vid -eq 12346 -and $node.pid -eq 4097) { 'USB JTAG/serial debug unit' } else { 'USB' }
-                    $address.Items[$idx] = "$modelName · $bus ($($node.port))"
-                }
-            }
             if ($selectionBefore) { $address.SelectedIndex = [array]::IndexOf($ports.Values,$selectionBefore) }
             if ($found.Count -eq 1 -and !$selectionBefore) {
                 $port = [string]$found[0].port
