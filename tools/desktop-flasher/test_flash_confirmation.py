@@ -1,4 +1,6 @@
 """Non-hardware regression checks for the desktop firmware-write entry point."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -7,6 +9,17 @@ import app
 
 
 class FirmwareConfirmationTest(unittest.TestCase):
+    def full_bin(self, name):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / name
+        payload = bytearray(0x10000 + 36)
+        payload[0] = payload[0x10000] = 0xe9
+        payload[0x8000:0x8002] = b"\xaa\x50"
+        payload[0x10020:0x10024] = bytes.fromhex("3254cdab")
+        path.write_bytes(payload)
+        return str(path)
+
     def make_ui(self, method, file, *, disk=False):
         return SimpleNamespace(
             busy=False, method=SimpleNamespace(get=lambda: method),
@@ -18,14 +31,15 @@ class FirmwareConfirmationTest(unittest.TestCase):
         )
 
     def test_write_paths_require_explicit_confirmation(self):
+        full = self.full_bin("image-merged.bin")
         for method, operation, firmware, disk in (
             (app.BLE, "update", "image.mcfd", False),
             (app.TCP, "update", "image.mcfw", False),
             (app.USB, "update", "image.mcfw", False),
             (app.DFU, "update", "image.uf2", False),
             (app.USB, "update", "image.uf2", True),
-            (app.USB, "usb", "image-merged.bin", False),
-            (app.USB, "new", "image-merged.bin", False),
+            (app.USB, "usb", full, False),
+            (app.USB, "new", full, False),
         ):
             with self.subTest(method=method, operation=operation, disk=disk):
                 gui = self.make_ui(method, firmware, disk=disk)
@@ -47,7 +61,7 @@ class FirmwareConfirmationTest(unittest.TestCase):
         gui.launch.assert_called_once()
 
     def test_erase_checkbox_routes_only_full_usb_and_defaults_to_no(self):
-        gui = self.make_ui(app.USB, "board-merged.bin")
+        gui = self.make_ui(app.USB, self.full_bin("renamed-image.bin"))
         with patch("app.messagebox.askyesno", return_value=True):
             app.Flasher.start(gui, "update")
         self.assertEqual(gui.launch.call_args.args[0], "usb")

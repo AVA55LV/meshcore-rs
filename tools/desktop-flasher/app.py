@@ -18,7 +18,6 @@ import firmware_library
 import operation_log
 import wifi_ota_page
 from desktop_fonts import register_noto
-from meshcore_ota import is_direct_esp_file, is_merged_esp_file
 
 
 async def scan_bluetooth(*args, **kwargs):
@@ -46,7 +45,7 @@ HINTS = {
 }
 HELP = {
     USB: "Подключите плату кабелем с передачей данных. Выберите порт и нажмите «Проверить устройство».\n\n"
-         "Для обновления выберите .mcfw, .mcfd или .bin для вашей платы. Кнопка «Из GitHub» открывает каталог MeshCore-RS или OMCASM.\n\n"
+         "Для обновления выберите .mcfw, .mcfd или .bin для вашей платы. BIN записывается только через загрузчик ESP по USB. Кнопка «Из GitHub» открывает каталог MeshCore-RS или OMCASM.\n\n"
          "Для .uf2 переведите плату в режим USB-загрузчика и через «Диск UF2…» выберите корень её диска. "
          "Выберите файл и нажмите «Прошить UF2 по USB».\n\n"
          "На поддерживаемых ESP можно прошить .mcfw или .bin через загрузчик. Галочка «Очистить память перед прошивкой» "
@@ -63,7 +62,7 @@ HELP = {
     BLE: "Включите Bluetooth и откройте на плате окно подключения. Для репитера MeshCore-RS используйте команду "
          "fw ble. Нажмите «Найти Bluetooth-устройства» и выберите плату. Подтвердите сопряжение в системе.\n\n"
          "Нажмите «Проверить устройство». Выберите файл для своей модели и роли или нажмите «Из GitHub». "
-         "Файл .bin подходит, когда плата принимает полный неподписанный образ. Для .uf2 переведите плату в BLE OTA и выберите загрузчик nRF52 в том же списке.",
+         "По Bluetooth доступно подписанное обновление. Для .uf2 переведите плату в BLE OTA и выберите загрузчик nRF52 в том же списке.",
     TCP: "Компаньон (TCP): в одной локальной сети введите адрес устройства и порт (по умолчанию 5000). "
          "Нажмите «Проверить устройство» и выберите совместимый подписанный .mcfw или .mcfd.\n\n"
          "Репитер (веб): выполните fw wifi, вставьте локальную ссылку без кода и вручную укажите модель. "
@@ -222,10 +221,33 @@ def usb_port_label(port):
 def file_formats(transport, disk=False):
     if transport == DFU or disk:
         return (".uf2",)
-    if transport == TCP:
-        return (".mcfw", ".mcfd")
-    formats = (".mcfw", ".mcfd", ".bin")
-    return formats + (".uf2",) if transport == USB else formats
+    formats = (".mcfw", ".mcfd")
+    return formats + (".bin", ".uf2") if transport == USB else formats
+
+
+def usb_bin_kind(path):
+    """Cheap UI routing only. The USB backend validates the complete image and board."""
+    image = pathlib.Path(path)
+    name = image.name.casefold()
+    if image.suffix.casefold() != ".bin":
+        return ""
+    try:
+        with image.open("rb") as stream:
+            header = stream.read(36)
+            if not header or header[0] != 0xe9:
+                return ""
+            stream.seek(0x8000)
+            if stream.read(2) == b"\xaa\x50":
+                stream.seek(0x10000)
+                app = stream.read(36)
+                if len(app) == 36 and app[0] == 0xe9 and app[32:] == b"2T\xcd\xab":
+                    return "full"
+            if not name.endswith("-merged.bin") and header[32:] == b"2T\xcd\xab" and (
+                    name == "heltec_v4.3_ui_0.22-update.bin" or name.startswith("heltec_v3_")):
+                return "application"
+    except OSError:
+        pass
+    return ""
 
 
 def exact_catalog_board(data, device):
@@ -240,7 +262,9 @@ def exact_catalog_board(data, device):
     if not model or device.get("text_only") or not device.get("board"):
         return 0
     def key(name):
-        return tuple(re.findall(r"[a-z0-9]+", name.casefold()))
+        key = tuple(re.findall(r"[a-z0-9]+", name.casefold()))
+        # SmartUI drops OLED from its asset label for this exact revision.
+        return ("heltec", "v4", "3") if key == ("heltec", "v4", "3", "oled") else key
     matches = [board for board, title in boards.items() if key(model) == key(title)]
     return matches[0] if len(matches) == 1 else 0
 
@@ -1461,7 +1485,7 @@ class Flasher:
         web = self.is_wifi_web()
         if suffix not in ((".mcfw",) if web else file_formats(transport, self.disk is not None)):
             return
-        if asset.get("issue"):
+        if asset.get("issue") or (suffix == ".bin" and (transport != USB or self.disk)):
             return
         device = self.selected_device() or {}
         external = asset.get("source") in firmware_library.EXTERNAL_SOURCES
@@ -1474,15 +1498,15 @@ class Flasher:
         if external:
             # Repo-local board IDs cannot establish compatibility across catalogs.
             # Only a checked target with an exact model and a real role may qualify.
-            if (not context[1] or role not in (1, 2) or not exact_catalog_board(
+            if (not context[1] or role not in (1, 2, 3) or not exact_catalog_board(
                     dict(external=True, boards={1: asset.get("model", "")}, roles=(role,)), device)):
                 return
-            if suffix == ".bin":
-                if transport != USB or self.disk or not is_direct_esp_file(path):
-                    return
-            elif suffix != ".uf2":
+            if suffix not in (".bin", ".uf2"):
                 return
         else:
+            if suffix == ".bin" and (not context[1] or not board or not role or device.get("text_only")
+                                     or device.get("board") != board or device.get("role") != role):
+                return
             if detected and board and firmware_library.BOARD_IDS.get(detected) != board:
                 return
             if (web and (board != self.web_board_id() or role != 1)
@@ -1617,18 +1641,22 @@ class Flasher:
                    if transport == USB and (self.disk or is_uf2) else "Обновить и сохранить настройки"
                    if transport == USB else "Обновить прошивку")
         issue, warning = self.firmware_fit()
+        ext = pathlib.Path(self.file.get()).suffix.lower()
+        show_erase = transport == USB and not (self.disk or is_uf2)
+        bin_kind = usb_bin_kind(self.file.get()) if ext == ".bin" and show_erase else ""
+        if ext == ".bin":
+            issue = ("BIN прошивается только через физический загрузчик ESP по USB." if not show_erase else
+                     "" if bin_kind else "BIN выбран, но его формат записи не подтверждён.")
         self.file_hint.configure(text=issue or warning, foreground="#B3261E" if issue else MUTED)
         if issue or warning:
             self.file_hint.grid()
         else:
             self.file_hint.grid_remove()
-        ext = pathlib.Path(self.file.get()).suffix.lower()
-        show_erase = transport == USB and not (self.disk or is_uf2)
         key = (transport, self.target(), self.file.get()) if show_erase else None
         if key != self.erase_key:
             self.erase_key = key
             self.erase_flash.set(False)
-        can_erase = show_erase and (ext == ".mcfw" or is_merged_esp_file(self.file.get()))
+        can_erase = show_erase and (ext == ".mcfw" or bin_kind == "full")
         if not can_erase:
             self.erase_flash.set(False)
         if show_erase:
@@ -1638,11 +1666,11 @@ class Flasher:
         self.erase_toggle.configure(state="normal" if can_erase and not self.busy else "disabled")
         if self.erase_flash.get():
             caption = "Прошить с очисткой"
-        elif transport == USB and is_direct_esp_file(self.file.get()):
+        elif bin_kind:
             caption = "Прошить через USB"
         selected = ext in ((".mcfw",) if web else file_formats(transport, self.disk is not None))
         ready = selected and (bool(wifi_ota_page.validated(self.address.get()) and self.web_board_id() and wifi_ota_page.code_valid(self.web_code.get()))
-                              if web else not issue and (transport == USB or not is_direct_esp_file(self.file.get())))
+                              if web else not issue and (ext != ".bin" or bool(bin_kind)))
         self.buttons["update"].configure(text="Прошить репитер по Wi-Fi" if web else caption,
                                          state="normal" if not self.busy and ready else "disabled")
         if transport == USB and not (self.disk or is_uf2):
@@ -1789,23 +1817,26 @@ class Flasher:
             path = path or self.choose()
             if not path:
                 return
+            extension = pathlib.Path(path).suffix.lower()
+            bin_kind = ""
+            if extension == ".bin":
+                if transport != USB or self.disk:
+                    self.notice("BIN прошивается только через физический загрузчик ESP по USB.")
+                    return
+                bin_kind = usb_bin_kind(path)
+                if not bin_kind:
+                    self.notice("Для этого BIN не подтверждены модель и формат записи. Память не изменена.")
+                    return
             if op == "update" and transport == USB and not self.disk and self.erase_flash.get():
                 self.erase_flash.set(False)
                 self.controls()
                 op = "new"
-            elif op == "update" and is_direct_esp_file(path):
-                if transport != USB or self.disk:
-                    self.notice("Этот образ ESP устанавливается через USB.")
-                    return
+            elif op == "update" and bin_kind:
                 op = "usb"
             if op == "new" and not (transport == USB and not self.disk and
-                                    (pathlib.Path(path).suffix.lower() == ".mcfw" or is_merged_esp_file(path))):
-                self.notice("Для очистки нужен полный образ ESP .mcfw или *-merged.bin.")
+                                    (extension == ".mcfw" or bin_kind == "full")):
+                self.notice("Для очистки нужен полный образ ESP .mcfw или полный BIN.")
                 return
-            if op == "new" and is_direct_esp_file(path) and not is_merged_esp_file(path):
-                self.notice("Для полной очистки Heltec V3 выберите *-merged.bin для своей модели.")
-                return
-            extension = pathlib.Path(path).suffix.lower()
             if op == "export" and extension != ".uf2":
                 self.notice("Для сохранения DFU ZIP выберите файл .uf2.")
                 return
@@ -1884,7 +1915,7 @@ class Flasher:
                     return
                 message += f"\n\n{usb_flash.BOARD_TITLES[esp_board]} · {role}. Сверьте маркировку платы."
                 message += "\n\nВся флеш-память будет очищена. Ключ, настройки и данные будут удалены."
-            elif is_merged_esp_file(path):
+            elif bin_kind == "full":
                 message += "\n\nСверьте модель на самой плате. Образ содержит загрузчик и таблицу разделов."
                 if op == "new":
                     message += "\n\nВся флеш-память будет очищена перед записью. Настройки и данные будут удалены."

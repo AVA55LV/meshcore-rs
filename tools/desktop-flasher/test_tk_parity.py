@@ -8,6 +8,19 @@ from unittest.mock import patch
 import app
 
 
+def make_esp_bin(path, *, full=False):
+    data = bytearray(36)
+    data[0] = 0xe9
+    data[32:] = bytes.fromhex("3254cdab")
+    if full:
+        image = bytearray(0x10000) + data
+        image[0] = 0xe9
+        image[0x8000:0x8002] = b"\xaa\x50"
+        data = image
+    path.write_bytes(data)
+    return str(path)
+
+
 class TkParityTest(unittest.TestCase):
     def setUp(self):
         try:
@@ -145,12 +158,16 @@ class TkParityTest(unittest.TestCase):
         self.assertEqual(self.ui.file.get(), "manual.mcfw")
 
     def test_external_download_bound_to_verified_board_role_and_live_port(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
         from types import SimpleNamespace
         self.ui.pick_mode(app.USB)
         self.ui.labels = {"Fixture": "/dev/mock"}
         self.ui.address.set("Fixture")
         asset = dict(source="meshcore-dev/MeshCore", role=2, model="Heltec V3")
-        file = "heltec_v3_fixture.bin"
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        file = make_esp_bin(Path(folder.name) / "heltec_v3_fixture.bin")
 
         def attach(context=None, present=True, **changes):
             self.ui.attach_download(file, dict(asset, **changes),
@@ -178,6 +195,56 @@ class TkParityTest(unittest.TestCase):
         attach(original)
         self.assertIsNone(self.ui.selected_device())
         self.assertEqual(self.ui.file.get(), "")
+
+    def test_bin_selection_and_erase_use_the_physical_usb_loader(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        self.ui.pick_mode(app.USB)
+        self.ui.address.set("/dev/mock")
+        asset = dict(source="YaziAranea/MeshCore", role=2, model="Heltec V4.3")
+        with TemporaryDirectory() as folder, patch.object(self.ui, "launch") as launch, \
+                patch("app.messagebox.askyesno", return_value=True), patch.object(self.ui, "notice") as notice:
+            root = Path(folder)
+            smartui = make_esp_bin(root / "Heltec_V4.3_UI_0.22-update.bin")
+            renamed = make_esp_bin(root / "renamed.bin", full=True)
+            unknown = make_esp_bin(root / "another.bin")
+            fake = make_esp_bin(root / "heltec_v3-invalid-merged.bin")
+
+            self.ui.checked = app.USB, "/dev/mock", dict(board=1, role=2, model="Heltec V4", summary="Heltec V4")
+            self.ui.attach_download(smartui, asset, self.ui.download_context())
+            self.assertEqual(self.ui.file.get(), "")
+            self.ui.checked = app.USB, "/dev/mock", dict(board=1, role=2, model="Heltec V4.3 OLED", summary="Heltec V4.3 OLED")
+            self.ui.attach_download(smartui, asset, self.ui.download_context())
+            self.assertEqual(self.ui.file.get(), smartui)
+            self.assertIn("disabled", self.ui.erase_toggle.state())
+            self.ui.start("update")
+            launch.assert_called_once_with("usb", app.USB, "/dev/mock", smartui, None)
+            launch.reset_mock()
+
+            self.ui.attach_download(renamed, asset, self.ui.download_context())
+            self.assertEqual(self.ui.file.get(), renamed)
+            self.assertNotIn("disabled", self.ui.erase_toggle.state())
+            self.ui.erase_flash.set(True)
+            self.ui.start("update")
+            launch.assert_called_once_with("new", app.USB, "/dev/mock", renamed, None)
+            launch.reset_mock()
+
+            self.ui.attach_download(unknown, asset, self.ui.download_context())
+            self.assertEqual(self.ui.file.get(), unknown)
+            self.assertIn("не подтверждён", self.ui.file_hint.cget("text"))
+            for file in (unknown, fake):
+                self.ui.file.set(file)
+                self.assertIn("disabled", self.ui.erase_toggle.state())
+                self.assertIn("disabled", self.ui.buttons["update"].state())
+                self.ui.start("usb")
+                launch.assert_not_called()
+            self.assertEqual(notice.call_count, 2)
+
+            self.ui.pick_mode(app.BLE)
+            self.assertNotIn(".bin", app.file_formats(app.BLE))
+            self.ui.file.set(smartui)
+            self.ui.start("update")
+            launch.assert_not_called()
 
     def test_catalog_recommendation_is_opt_out_and_external_ids_are_local(self):
         dev = dict(board=2, role=2, model="Heltec V3", summary="Heltec V3")
