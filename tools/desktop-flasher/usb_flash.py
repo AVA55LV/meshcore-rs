@@ -32,6 +32,13 @@ PARTITION_TABLE = 0x8000
 SECTOR_SIZE = 4096
 APP_ADDRESS = 0x10000
 ESP_APP_DESCRIPTOR = bytes.fromhex("3254cdab")
+# Published SmartUI 0.22 companion build and its matching merged reference.
+# Keep this whitelist exact: app-only bytes carry no reliable board identifier.
+SMARTUI_V43_APP = "Heltec_V4.3_UI_0.22-update.bin"
+SMARTUI_V43_APP_SHA = "3a14d10f5e458554c2eb2811da1ccb1a47f4202c47234ee0bed4c61bca3f13eb"
+SMARTUI_V43_TABLE_SHA = "9af3af2b74e944337ba85f2b0027ee80df160579a1ab746ba0f95853f618cd60"
+SMARTUI_V43_BOOT_SHA = "1e38ea0f6a98a3db017ad4e1acf3a2daf0a3611d0dfcf37852693693a2b50b85"
+SMARTUI_V43_INIT_SHA = "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
 HELTEC_V3_FLASH_SIZE = 8 * 1024 * 1024
 HELTEC_V3_MESHCORE_LAYOUT = {
     "nvs": (1, 2, 0x9000, 0x5000),
@@ -134,6 +141,20 @@ def validate_esp_image(data, chip, chip_id):
             and (not image.append_digest or image.calc_digest == image.stored_digest),
             "Ошибка контрольной суммы образа ESP.")
     return image.data_length + (32 if image.append_digest else 0)
+
+
+def has_full_bin_layout(path):
+    if path.suffix.casefold() != ".bin":
+        return False
+    with path.open("rb") as source:
+        if source.read(1) != b"\xe9":
+            return False
+        source.seek(PARTITION_TABLE)
+        if source.read(2) != b"\xaa\x50":
+            return False
+        source.seek(APP_ADDRESS)
+        header = source.read(36)
+    return len(header) == 36 and header[0] == 0xe9 and header[32:36] == ESP_APP_DESCRIPTOR
 
 
 def inspect_merged_image(data):
@@ -364,15 +385,58 @@ def install_manual(args, *, progress=None):
     print("Свободный слот записан и проверен. Запуск приложения ещё не подтверждён; проверьте ответ в USB-консоли.")
 
 
+def install_smartui_v43(args, *, progress=None):
+    """Use the publisher's documented local ESP-ROM path, never runtime OTA."""
+    require(not args.new_node, "Этот BIN содержит только приложение. Для очистки нужен *-merged.bin.")
+    data = args.image.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == SMARTUI_V43_APP_SHA,
+            "SHA-256 не совпадает с опубликованным SmartUI 0.22 для Heltec V4.3 OLED.")
+    chip, chip_id = CHIPS["heltec-v4"]
+    require(data[32:36] == ESP_APP_DESCRIPTOR and validate_esp_image(data, chip, chip_id) == len(data),
+            "Нужен проверенный отдельный образ приложения ESP.")
+    print("Проверка загрузчика и разметки SmartUI для Heltec V4.3 OLED…", flush=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        app = pathlib.Path(tmp) / "application.bin"
+        app.write_bytes(data)
+        with connect_stub(args.port, chip) as stub:
+            require(flash_size_bytes(esptool.detect_flash_size(stub)) == 16 * 1024 * 1024,
+                    "Для этого выпуска SmartUI нужны 16 МиБ флеш-памяти.")
+            table = stub.read_flash(PARTITION_TABLE, SECTOR_SIZE)
+            require(hashlib.sha256(table).hexdigest() == SMARTUI_V43_TABLE_SHA,
+                    "Разметка не совпадает со SmartUI. Для чистой установки выберите полный "
+                    "BIN для точной модели и включите «Очистить память перед прошивкой». Память не изменена.")
+            parts = partition_entries(table)
+            require(parts["app0"][2] == APP_ADDRESS
+                    and (len(data) + SECTOR_SIZE - 1) // SECTOR_SIZE * SECTOR_SIZE <= parts["app0"][3],
+                    "Образ не помещается в раздел app0.")
+            require(hashlib.sha256(stub.read_flash(0, PARTITION_TABLE)).hexdigest() == SMARTUI_V43_BOOT_SHA,
+                    "Загрузчик не совпадает с опубликованным SmartUI. Память не изменена.")
+            records = stub.read_flash(parts["otadata"][2], 2 * SECTOR_SIZE)
+            if hashlib.sha256(records).hexdigest() != SMARTUI_V43_INIT_SHA:
+                active = manual_slot(records)[0]
+                require(active == 0, "Активен другой раздел. Запись приложения в app0 остановлена.")
+            current = stub.read_flash(APP_ADDRESS, 36)
+            require(len(current) == 36 and current[0] == 0xe9 and current[12:14] == b"\x09\x00"
+                    and current[32:36] == ESP_APP_DESCRIPTOR, "Текущее приложение ESP не подтверждено.")
+            if args.check:
+                print("Проверено: SmartUI V4.3 OLED, app0. Данные не записаны.")
+                return
+            write_verified(stub, chip, APP_ADDRESS, app, progress=progress)
+    print("Приложение записано и проверено. Запуск проверьте после перезагрузки.")
+
+
 def install(args, *, progress=None):
     if getattr(args, "manual_board", None):
         return install_manual(args, progress=progress)
     if getattr(args, "factory", False):
         return install_factory(args, progress=progress)
-    if is_merged_esp_file(args.image):
+    if is_merged_esp_file(args.image) or has_full_bin_layout(args.image):
         return install_full_image(args, args.image.read_bytes(), erase=args.new_node, progress=progress)
+    if args.image.name.casefold() == SMARTUI_V43_APP.casefold():
+        return install_smartui_v43(args, progress=progress)
     if is_direct_esp_file(args.image):
         return install_heltec_v3_app(args, progress=progress)
+    require(args.image.suffix.lower() != ".bin", "Для этого BIN не подтверждены модель и формат записи.")
     board, running_size, running_hash = asyncio.run(identify(args.port))
     require(board in CHIPS, f"Неподдерживаемая модель: {board}.")
     chip = CHIPS[board][0]

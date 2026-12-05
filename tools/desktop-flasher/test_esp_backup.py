@@ -33,9 +33,65 @@ class EspBackupTests(unittest.TestCase):
         with zipfile.ZipFile(self.file) as archive:
             self.assertEqual(archive.read("flash.bin"), self.image)
         self.assertEqual(self.stub.read_flash.call_count, 4)
+        self.stub.change_baud.assert_called_once_with(921600)
         self.stub.flash_begin.assert_not_called()
         self.stub.erase_flash.assert_not_called()
         self.rom._port.close.assert_called_once()
+
+    def test_retries_a_dropped_fast_read_with_a_fresh_archive(self):
+        baud = 115200
+        attempts = []
+        reads = []
+        def switch(speed):
+            nonlocal baud
+            baud = speed
+            attempts.append(speed)
+            if speed == 460800:
+                raise IOError("fixture rejected rate")
+        def open_rom(*args, **kwargs):
+            nonlocal baud
+            baud = 115200
+            return self.rom
+        def read(off, length):
+            reads.append((baud, off))
+            if baud == 921600:
+                if off == 0:
+                    return b"X" * length
+                raise IOError("fixture serial drop")
+            return self.image[off:off+length]
+        self.detect.side_effect = open_rom
+        self.stub.change_baud.side_effect = switch
+        self.stub.read_flash.side_effect = read
+        progress = Mock()
+        result = eb.backup("source", self.file, self.label, progress=progress)
+        self.assertEqual(attempts, [921600, 460800])
+        self.assertIn((115200, 0), reads)
+        self.assertEqual(result["sha256"], hashlib.sha256(self.image).hexdigest())
+        with zipfile.ZipFile(self.file) as archive:
+            self.assertEqual(archive.read("flash.bin"), self.image)
+        self.assertEqual(self.detect.call_count, 3)
+        self.assertEqual(self.rom._port.close.call_count, 3)
+        self.assertEqual(list(self.file.parent.iterdir()), [self.file])
+        self.stub.erase_flash.assert_not_called()
+        self.stub.flash_begin.assert_not_called()
+
+    def test_selective_fingerprint_reads_image_not_partition_tail(self):
+        parts, base, length = self.selective_fixture()
+        start, app_capacity = parts["ota_0"]
+        meta = eb.backup("source", self.file, self.label, scope="key-only", role="repeater")
+        self.assertEqual(meta["app_sha256"], hashlib.sha256(self.image[start:start+length]).hexdigest())
+        reads = [call.args for call in self.stub.read_flash.call_args_list]
+        active = [(off,n) for off,n in reads if start<=off<start+app_capacity]
+        self.assertEqual(sum(n for _,n in active), length+36+8)
+        self.assertTrue(all(off+n<=start+length for off,n in active))
+
+    def test_selective_bad_bound_is_not_retried_or_published(self):
+        parts, _, _ = self.selective_fixture()
+        struct.pack_into("<I",self.image,parts["ota_0"][0]+28,0xfffffffc)
+        with self.assertRaisesRegex(ValueError,"длина сегмента"):
+            eb.backup("source",self.file,self.label,scope="key-only",role="repeater")
+        self.detect.assert_called_once()
+        self.assertFalse(self.file.exists())
 
     def test_protected_devices_do_not_enter_stub(self):
         for attr in ("secure_download_mode", "get_secure_boot_enabled", "get_flash_encryption_enabled"):
@@ -175,8 +231,20 @@ class EspBackupTests(unittest.TestCase):
         parts, length = self.settings_fixture()
         raw = bytearray(self.image)
         start = parts["ota_0"][0]
-        raw[start + 23] = 1
-        raw[start + 32:start + 36] = bytes.fromhex("3254cdab")
+        # Real ESP32-S3 header, two segments, alignment checksum and digest.
+        head = bytearray(24)
+        head[0], head[1], head[12], head[23] = 0xe9, 2, 9, 1
+        one = bytes.fromhex("3254cdab") + bytes(60)
+        two = bytes(16)
+        body = head + struct.pack("<II", 0x3c000020, len(one)) + one
+        body += struct.pack("<II", 0x3fc90000, len(two)) + two
+        checksum = 0xef
+        for value in one + two:
+            checksum ^= value
+        body += bytes(15-(len(body) % 16)) + bytes([checksum])
+        body += hashlib.sha256(body).digest()
+        length = len(body)
+        raw[start:start+length] = body
         base, size = parts["meshcore" if role == "repeater" else "companion"]
         raw[base:base + size] = b"\xff" * size
         raw[base:base+eb.SECTOR] = self.journal(b"synthetic identity without actual key".ljust(96, b"K"), 6)

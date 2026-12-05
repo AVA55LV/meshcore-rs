@@ -17,6 +17,46 @@ CHUNK = 64 * 1024
 MAX_CAPACITY = 256 * 1024 * 1024
 FORMAT = "meshcore-esp-backup-1"
 MEMBER = "flash.bin"
+# All device discovery/security checks still happen at the ROM default.
+BACKUP_BAUDS = (921600, 460800, 115200)
+
+
+class FastReadLinkError(OSError):
+    """Retry a read-only backup from scratch, never a restore or a disk error."""
+
+
+def transport_errors():
+    from esptool.util import FatalError
+    from serial import SerialException
+    return FatalError, SerialException, OSError
+
+
+class BackupReader:
+    def __init__(self, stub):
+        self.stub = stub
+
+    def read_flash(self, address, length):
+        try:
+            data = self.stub.read_flash(address, length)
+        except transport_errors() as exc:
+            raise FastReadLinkError("Ошибка связи при быстром чтении ESP.") from exc
+        if len(data) != length:
+            raise FastReadLinkError("Неполный ответ при быстром чтении ESP.")
+        return data
+
+
+def run_backup_attempt(operation, progress):
+    for index, baud in enumerate(BACKUP_BAUDS):
+        try:
+            return operation(baud)
+        except FastReadLinkError:
+            if index == len(BACKUP_BAUDS) - 1:
+                raise
+            print(f"Связь на {baud} бод нестабильна. Повтор с начала на {BACKUP_BAUDS[index + 1]} бод.",
+                  flush=True)
+            if progress:
+                progress(0, 100)
+    raise AssertionError("Empty backup speed list")
 
 
 def capacity_ok(size):
@@ -38,7 +78,7 @@ def assert_reader_allowed(rom):
 
 
 @contextmanager
-def session(port, expected_chip=None, expected_size=None):
+def session(port, expected_chip=None, expected_size=None, *, read_baud=115200):
     import esptool
     from esptool.util import flash_size_bytes
     rom = esptool.detect_chip(port, connect_attempts=3)
@@ -55,9 +95,18 @@ def session(port, expected_chip=None, expected_size=None):
         if expected_size is not None and size != expected_size:
             raise ValueError("Объём флеш-памяти не совпадает. Запись не начата.")
         stub.flash_set_parameters(size)  # Size parameters in RAM.
-        # If a restore fails after validation, leave the target ready for manual recovery.
+        if expected_chip is None and read_baud != 115200:
+            try:
+                stub.change_baud(read_baud)
+            except transport_errors() as exc:
+                raise FastReadLinkError("Не удалось переключить скорость USB-загрузчика.") from exc
+            print(f"Чтение флеш-памяти ESP: {read_baud} бод.", flush=True)
+            reader = BackupReader(stub)
+        else:
+            reader = stub
+        # Never change speed or retry a restore; it may already have written data.
         reset = expected_chip is None
-        yield stub, rom.CHIP_NAME, size
+        yield reader, rom.CHIP_NAME, size
         reset = True
     finally:
         if reset:
@@ -116,14 +165,20 @@ def backup(port, destination, board, *, scope="full", role=None, progress=None):
     if os.path.lexists(destination):
         raise FileExistsError("Файл уже существует. Выберите новое имя.")
     if scope in SELECTIVE_SCOPES:
-        return save_selective(port, destination, board, scope, role, progress)
+        return run_backup_attempt(
+            lambda baud: save_selective(port, destination, board, scope, role, progress, read_baud=baud),
+            progress)
     if scope != "full":
         raise ValueError("Неизвестный режим копирования.")
+    return run_backup_attempt(lambda baud: backup_full(port, destination, board, progress, baud), progress)
+
+
+def backup_full(port, destination, board, progress, read_baud):
     fd, filename = tempfile.mkstemp(prefix=".meshcore-ota-", suffix=".partial", dir=destination.parent)
     partial = Path(filename)
     try:
         with os.fdopen(fd, "w+b") as output:
-            with session(port) as (stub, chip, size), zipfile.ZipFile(output, "w", allowZip64=False) as archive:
+            with session(port, read_baud=read_baud) as (stub, chip, size), zipfile.ZipFile(output, "w", allowZip64=False) as archive:
                 digest = hashlib.sha256()
                 with archive.open(MEMBER, "w") as member:
                     for offset in range(0, size, CHUNK):
@@ -286,15 +341,33 @@ def selective_layout(stub, chip, capacity, role, progress):
         raise ValueError("Разметка активного слота не совпадает с MeshCore RS.")
     slot = manual_slot(read_exact_flash(stub, ota_addr, ota_len))[0]
     _, _, app_addr, app_len = parts[f"ota_{slot}"]
-    image = bytearray()
-    for off in range(0, app_len, CHUNK):
-        image += read_exact_flash(stub, app_addr + off, min(CHUNK, app_len - off))
-        if progress:
-            progress(len(image), app_len)
-    if image[32:36] != ESP_APP_DESCRIPTOR or image[23] != 1:
+    header = read_exact_flash(stub, app_addr, 36)
+    if (header[0] != 0xe9 or not 1 <= header[1] <= 16
+            or int.from_bytes(header[12:14], "little") != identifier
+            or header[32:36] != ESP_APP_DESCRIPTOR or header[23] != 1):
         raise ValueError("Активная прошивка ESP не подтверждена.")
-    image_len = validate_esp_image(image, chip, identifier)
+    # Walk only segment headers to bound the actual image. Read it again as
+    # one exact byte range and retain existing image checksum and SHA checks.
+    cursor = 24
+    for index in range(header[1]):
+        if cursor + 8 > app_len:
+            raise ValueError("Сегмент выходит за границы активного раздела.")
+        segment = header[24:32] if index == 0 else read_exact_flash(stub, app_addr + cursor, 8)
+        length = struct.unpack_from("<I", segment, 4)[0]
+        if (index == 0 and length < 4) or length % 4 or length > app_len - cursor - 8:
+            raise ValueError("Некорректная длина сегмента активной прошивки.")
+        cursor += 8 + length
+    # esp image checksum is the last byte of the next 16-byte block,
+    # followed by its appended SHA-256 digest.
+    image_len = (cursor | 15) + 1 + 32
     if not 36 < image_len <= app_len:
+        raise ValueError("Активная прошивка ESP повреждена.")
+    image = bytearray()
+    for off in range(0, image_len, CHUNK):
+        image += read_exact_flash(stub, app_addr + off, min(CHUNK, image_len - off))
+        if progress:
+            progress(len(image), image_len)
+    if (bytes(image[:36]) != header or validate_esp_image(image, chip, identifier) != image_len):
         raise ValueError("Активная прошивка ESP повреждена.")
     base, size = parts["meshcore" if role == "repeater" else "companion"][2:]
     if 4 * SECTOR > size:
@@ -331,10 +404,10 @@ def require_role_identity(stub, base):
     return current[1]
 
 
-def save_selective(port, destination, board, scope, role, progress):
+def save_selective(port, destination, board, scope, role, progress, *, read_baud=115200):
     if role not in SELECTIVE_FIELDS:
         raise ValueError("Для отдельной копии выберите роль ноды.")
-    with session(port) as (stub, chip, capacity):
+    with session(port, read_baud=read_baud) as (stub, chip, capacity):
         base, pairs, table_hash, app_hash = selective_layout(stub, chip, capacity, role, progress)
         identity = require_role_identity(stub, base)
         records = {0: identity} if scope == "key-only" else {}

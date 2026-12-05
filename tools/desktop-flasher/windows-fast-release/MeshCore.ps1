@@ -518,7 +518,32 @@ function Get-ContextKey {
     return "$($method.SelectedIndex)|$(Get-Target)"
 }
 
+function Test-FullEspBin([string]$path) {
+    if (!$path -or [IO.Path]::GetExtension($path) -ine '.bin') { return $false }
+    if ([IO.Path]::GetFileName($path) -like '*-merged.bin') { return $true }
+    try {
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($path))
+        try {
+            if ($reader.BaseStream.Length -lt 65572 -or $reader.ReadByte() -ne 0xe9) { return $false }
+            $reader.BaseStream.Position = 0x8000
+            if ($reader.ReadUInt16() -ne 0x50aa) { return $false }
+            $reader.BaseStream.Position = 0x10000
+            $head = $reader.ReadBytes(36)
+            return ($head.Length -eq 36 -and $head[0] -eq 0xe9 -and [BitConverter]::ToUInt32($head,32) -eq 0xabcd5432L)
+        } finally { $reader.Dispose() }
+    } catch { return $false }
+}
+
 function Get-FirmwareFit {
+    if ($method.SelectedIndex -eq 0 -and $firmware.Text -and (Get-FirmwareExtension) -eq '.bin') {
+        $bin = [IO.Path]::GetFileName($firmware.Text)
+        if ($bin -ieq 'Heltec_V4.3_UI_0.22-update.bin') {
+            return @{Blocked=$false; Text='SmartUI V4.3 OLED: загрузчик проверит разметку. Полная очистка недоступна.'}
+        }
+        if (!(Test-FullEspBin $firmware.Text) -and $bin -notlike 'Heltec_v3_*.bin') {
+            return @{Blocked=$true; Text='BIN выбран, но схема записи этого файла не поддерживается.'}
+        }
+    }
     if ((Test-WifiWeb) -or $method.SelectedIndex -notin @(1,2) -or !$firmware.Text -or !$state.Device -or $state.DeviceKey -ne (Get-ContextKey)) { return }
     try {
         $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($firmware.Text))
@@ -597,7 +622,7 @@ function Get-Board {
 
 function Can-EraseEspFlash {
     return ($method.SelectedIndex -eq 0 -and !(Uses-Uf2Drive) -and
-            (((Get-FirmwareExtension) -eq '.mcfw') -or ([IO.Path]::GetFileName($firmware.Text) -like '*-merged.bin')))
+            (((Get-FirmwareExtension) -eq '.mcfw') -or (Test-FullEspBin $firmware.Text)))
 }
 
 function Set-Controls {
@@ -1800,8 +1825,9 @@ function Test-DownloadedAsset($asset,[string]$path,$device,[bool]$external) {
         $modelName = Get-ExactExternalModel $device.model
         if (!$modelName -or $modelName -cne (Get-ExactExternalModel $asset.model)) { return $false }
         if ($extension -eq '.uf2') { return (Get-DetectedCatalogBoard $device) -in @(4,5,7,9,10) }
-        return $extension -eq '.bin' -and ($asset.name -like '*-merged.bin' -or
-            ($asset.name -like 'Heltec_v3_*.bin' -and (Get-DetectedCatalogBoard $device) -eq 2))
+        # Selection is independent from the flash gate. Non-installable
+        # files still appear in the field with the specific reason.
+        return $extension -eq '.bin' -and !(Uses-Uf2Drive)
     }
     if ($asset.source -cnotin @('cm4ker/meshcore-rs','cm4ker/omcasm')) { return $false }
     $board = Get-DetectedCatalogBoard $device
@@ -1825,7 +1851,9 @@ function Complete-FirmwareDownload($data,[bool]$external) {
         $device = if ($state.DeviceKey -eq (Get-ContextKey)) { $state.Device } else { $null }
         if (Test-DownloadedAsset $request.Asset $data.path $device $external) {
             Set-Firmware $data.path
-            $status.Text = 'Файл из GitHub сохранён и выбран.'
+            $status.Text = if ($external -and $request.Asset.name -like '*-update.bin') {
+                'BIN сохранён и выбран. Совместимость проверяется перед записью через ESP.'
+            } else { 'Файл из GitHub сохранён и выбран.' }
             return
         }
     }
@@ -2073,7 +2101,7 @@ function Start-Ota([string]$mode) {
     if ($state.Process -or $mode -eq 'NewNode') { return }
     if ($mode -eq 'Update' -and $eraseFlash.Checked) {
         $eraseFlash.Checked = $false
-        if (!(Can-EraseEspFlash)) { Show-Notice 'Для очистки нужен полный образ ESP .mcfw или *-merged.bin.'; return }
+        if (!(Can-EraseEspFlash)) { Show-Notice 'Для очистки нужен полный образ ESP .mcfw или BIN с загрузчиком и таблицей разделов.'; return }
         $mode = 'NewNode'
     }
     if ($mode -eq 'WifiDiscover') {
@@ -2204,8 +2232,13 @@ function Start-Ota([string]$mode) {
             return
         }
         $fileName = [IO.Path]::GetFileName($firmware.Text)
-        $merged = $fileName -like '*-merged.bin'
-        $direct = $merged -or $fileName -like 'Heltec_v3_*.bin'
+        $merged = Test-FullEspBin $firmware.Text
+        $smartUi = $fileName -ieq 'Heltec_V4.3_UI_0.22-update.bin'
+        $direct = $merged -or $fileName -like 'Heltec_v3_*.bin' -or $smartUi
+        if ($transport -eq 0 -and $extension -eq '.bin' -and !$direct) {
+            Show-Notice 'Для этого BIN схема записи не поддерживается. Запись не начата.'
+            return
+        }
         if ($direct -and $mode -eq 'Update') {
             if ($transport -ne 0 -or $drive) { Show-Notice 'Этот образ ESP устанавливается через USB.'; return }
             $mode = 'USBFlash'
@@ -2259,6 +2292,8 @@ function Start-Ota([string]$mode) {
         $arguments = @('--port',$target,$firmware.Text)
         if ($merged) {
             $message += $newline + $newline + 'Образ содержит загрузчик и таблицу разделов и перезапишет данные в занимаемой области флеш-памяти.'
+        } elseif ($smartUi) {
+            $message += $newline + $newline + 'Только для Heltec V4.3 OLED с совместимой разметкой SmartUI. Записывается приложение в app0 без полной очистки. Сначала сохраните резервную копию.'
         }
         if ($mode -eq 'NewNode' -and $extension -eq '.mcfw') {
             $header = New-Object byte[] 7
