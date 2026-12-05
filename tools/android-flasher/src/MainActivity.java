@@ -415,10 +415,10 @@ public class MainActivity extends Activity {
 
     private void checkAppVersion(){
         if(busy)return;
-        libraryWork("Проверка версии ota-app…",false,
+        libraryWork("Проверка версии MeshCore OTA…",false,
             ()->AppVersion.check(getPackageManager().getPackageInfo(getPackageName(),0).versionName),
             result->{
-                AlertDialog.Builder info=new AlertDialog.Builder(this).setTitle("Версия ota-app")
+                AlertDialog.Builder info=new AlertDialog.Builder(this).setTitle("Версия MeshCore OTA")
                     .setMessage(result.message()).setPositiveButton("Закрыть",null);
                 if(result.relation>0)info.setNeutralButton("Открыть GitHub",(dialog,which)->{
                     try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(result.url())));}
