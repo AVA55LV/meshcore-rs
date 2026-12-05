@@ -125,8 +125,14 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: tools/desktop-flasher
         run: |
-          brew install python-tk@3.11
-          "$(brew --prefix python@3.11)/bin/python3.11" -m venv "$RUNNER_TEMP/desktop-env"
+          py=/Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11
+          if ! "$py" -c 'import tkinter'; then
+            curl -fsSL --retry 3 https://www.python.org/ftp/python/3.11.9/python-3.11.9-macos11.pkg -o "$RUNNER_TEMP/python.pkg"
+            pkgutil --check-signature "$RUNNER_TEMP/python.pkg" | tee "$RUNNER_TEMP/python-signature.txt"
+            grep -F 'Python Software Foundation' "$RUNNER_TEMP/python-signature.txt"
+            sudo installer -pkg "$RUNNER_TEMP/python.pkg" -target /
+          fi
+          "$py" -m venv "$RUNNER_TEMP/desktop-env"
           source "$RUNNER_TEMP/desktop-env/bin/activate"
           pip install -r requirements.txt
           python -m unittest discover
