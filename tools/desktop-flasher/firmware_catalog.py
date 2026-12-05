@@ -112,6 +112,47 @@ def fetch(url, *, progress=None, size=None):
     return body
 
 
+APP_VERSION = "1.4.1"
+APP_RELEASES = "https://github.com/AVA55LV/meshcore-rs/releases"
+APP_API = "https://api.github.com/repos/AVA55LV/meshcore-rs/releases?per_page=100"
+_APP_VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
+
+
+def select_app_version(releases, installed=APP_VERSION):
+    def version(raw):
+        match = _APP_VERSION.fullmatch(raw) if isinstance(raw, str) else None
+        return tuple(map(int, match.groups())) if match else None
+
+    actual = version(installed)
+    if actual is None or not isinstance(releases, list):
+        raise ValueError("Не удалось определить версию приложения.")
+    choices = []
+    for row in releases:
+        if not isinstance(row, dict) or row.get("draft") is not False or row.get("prerelease") is not False:
+            continue
+        tag = row.get("tag_name")
+        if isinstance(tag, str) and tag.startswith("ota-app-v"):
+            v = version(tag[len("ota-app-v"):])
+            if v is not None:
+                choices.append((v, tag))
+    if not choices:
+        raise ValueError("Опубликованных версий ota-app в ответе GitHub не найдено.")
+    newest, tag = max(choices)
+    return dict(installed=installed, published=tag[len("ota-app-v"):],
+                relation="newer" if newest > actual else "installed_newer" if newest < actual else "current",
+                url=f"{APP_RELEASES}/tag/{tag}")
+
+
+def check_app_version():
+    return select_app_version(json.loads(fetch(APP_API)))
+
+
+def app_version_message(data):
+    start = f"Установлено: {data['installed']} · Опубликовано: {data['published']}.\n"
+    return start + {"newer":"Доступна новая версия.", "current":"Установлена последняя опубликованная версия.",
+                    "installed_newer":"Установленная сборка новее опубликованной."}[data["relation"]]
+
+
 def build_number(pattern, text):
     match = pattern.search(text)
     number = int(match[1]) if match else 0

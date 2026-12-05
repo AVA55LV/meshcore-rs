@@ -11,8 +11,8 @@ from urllib.request import Request, urlopen
 REPO = "AVA55LV/meshcore-rs"
 TAG = "ota-app-v1.4.1"
 DRAFT_URL = "https://github.com/" + REPO + "/releases/tag/untagged-45659c92332ff0a233b8"
-ORIGINAL_TARGET = "ee86b0a28b2d66621b990842db5fc14be2ea5c38"
-NOTE = "- В Wi-Fi-режиме «Репитер» все шесть цифр одноразового кода видны при вводе; код не сохраняется в журнале." + "\n- При установке ESP со стиранием можно выбрать полный образ из GitHub, офлайн-библиотеки или с диска; выбор файла не запускает запись. Кнопка обновления неактивна без подходящего файла."
+ORIGINAL_TARGETS = ("ee86b0a28b2d66621b990842db5fc14be2ea5c38", "d263a08cf6321ac4ff859a7431905628bc2c8307")
+NOTE = "- В Wi-Fi-режиме «Репитер» все шесть цифр одноразового кода видны при вводе; код не сохраняется в журнале." + "\n- При установке ESP со стиранием можно выбрать полный образ из GitHub, офлайн-библиотеки или с диска; выбор файла не запускает запись. Кнопка обновления неактивна без подходящего файла." + "\n- В USB-каталоге и офлайн-библиотеке можно выбрать роль. В справке есть проверка опубликованной версии OTA-приложения."
 NAMES = {
     "ota-app-1.4.1-Android.apk",
     "ota-app-1.4.1-Windows-x86-x64.exe",
@@ -59,7 +59,7 @@ def main(folder):
         obj = api("GET", release_api)
         assert obj["id"] == rid and obj["tag_name"] == TAG and obj["draft"] is True
         assert obj["html_url"] == DRAFT_URL
-        assert obj["target_commitish"] in (ORIGINAL_TARGET, sha)
+        assert obj["target_commitish"] in (*ORIGINAL_TARGETS, sha)
         return obj
 
     def index():
@@ -104,8 +104,9 @@ def main(folder):
         assert all(identical(current[n], digests[n]) for n in NAMES)
         before = read()
         body = before["body"] or ""
-        if NOTE not in body:
-            body = body.rstrip() + "\n\n" + NOTE + "\n"
+        notes = [n for n in NOTE.splitlines() if n not in body.splitlines()]
+        if notes:
+            body = body.rstrip() + "\n\n" + "\n".join(notes) + "\n"
         api("PATCH", release_api, {"target_commitish": sha, "body": body})
         assert read()["target_commitish"] == sha
     except Exception:

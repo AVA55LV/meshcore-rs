@@ -202,7 +202,7 @@ class LogStream(io.TextIOBase):
 class Flasher:
     def __init__(self, root):
         self.root = root
-        root.title("ota-app 1.4.1 · MeshCore")
+        root.title(f"ota-app {firmware_catalog.APP_VERSION} · MeshCore")
         self.events = queue.Queue()
         self.busy = False
         self.labels = {}
@@ -497,12 +497,30 @@ class Flasher:
         message = HELP[transport]
         if transport == BLE:
             message += "\n\n" + HELP[DFU]
-        messagebox.showinfo(transport, message + "\n\n"
-                            "В каталоге GitHub релизные и тестовые прошивки показаны отдельно. Для дельты .mcfd "
-                            "сверьте исходную и целевую сборки. Скачайте подходящий набор заранее, если будете без интернета. "
-                            "Для Wi-Fi / TCP устройство должно доверять ключу выпуска.\n\n"
-                            "Все действия по прошивке выполняются на свой страх и риск. Сделайте резервную копию "
-                            "и обеспечьте стабильное питание. Ход работы виден в журнале.", parent=self.root)
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Справка")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=self.appearance.px(14))
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, wraplength=self.appearance.px(520), justify="left",
+                  text=message + "\n\nКаталог показывает релизные и тестовые прошивки отдельно. Сверьте исходную и целевую сборки дельты. "
+                                "Скачайте подходящий набор для офлайна заранее. Для Wi-Fi / TCP нужен доверенный ключ. "
+                                "Ход работы виден в журнале.\n\nВсе действия по прошивке выполняются на свой страх и риск. "
+                                "Сделайте резервную копию и обеспечьте стабильное питание.").pack(anchor="w")
+        footer = ttk.Frame(frame)
+        footer.pack(fill="x", pady=(8, 0))
+
+        def check():
+            if not self.busy:
+                dialog.destroy()
+                self.launch("app-version", self.method.get(), "", "")
+
+        button = ttk.Button(footer, text="Проверить версию приложения", command=check)
+        button.pack(side="left")
+        if self.busy:
+            button.state(["disabled"])
+        ttk.Button(footer, text="Закрыть", command=dialog.destroy).pack(side="right")
 
     def open_recovery(self):
         if self.busy or self.method.get() != USB or self.disk:
@@ -516,11 +534,11 @@ class Flasher:
         finally:
             menu.grab_release()
 
-    def open_factory_files(self, catalog_only=False):
+    def open_factory_files(self, catalog_only=False, library_only=False):
         if self.busy or self.method.get() != USB or self.disk:
             return
         dialog = tk.Toplevel(self.root)
-        dialog.title("Роль и модель прошивки" if catalog_only else "Установить со стиранием данных")
+        dialog.title("Роль и модель прошивки" if catalog_only or library_only else "Установить со стиранием данных")
         dialog.transient(self.root)
         dialog.grab_set()
         frame = ttk.Frame(dialog, padding=self.appearance.px(14))
@@ -562,13 +580,13 @@ class Flasher:
                                                  usb=True, source=repo), "")
         for label, kind in (("Использовать выбранный файл", "current"), ("Выбрать файл с диска", "local"),
                             ("Из GitHub", "online"), ("Офлайн", "offline")):
-            if catalog_only and kind != "online":
+            if (catalog_only and kind != "online") or (library_only and kind != "offline"):
                 continue
             button = ttk.Button(frame, text=label, command=lambda kind=kind: select(kind))
             button.pack(fill="x", pady=3)
             if kind == "current" and not has_image:
                 button.state(["disabled"])
-        ttk.Label(frame, text="Выбор другой роли не запускает прошивку.\n" if catalog_only else
+        ttk.Label(frame, text="Выбор другой роли не запускает прошивку.\n" if catalog_only or library_only else
                              "После выбора из GitHub или офлайн снова откройте установку\n"
                              "со стиранием, чтобы проверить файл и подтвердить запись.").pack(anchor="w")
         ttk.Button(frame, text="Отмена", command=dialog.destroy).pack(anchor="e", pady=(5, 0))
@@ -1296,6 +1314,8 @@ class Flasher:
             with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
                 if op == "catalog-uf2":
                     self.events.put(("catalog", firmware_catalog.catalog(firmware_catalog.uf2_target(board, target), path)))
+                elif op == "app-version":
+                    self.events.put(("app-version", firmware_catalog.check_app_version()))
                 elif op == "catalog-factory":
                     self.events.put(("catalog", firmware_catalog.catalog(target, path)))
                 elif op == "catalog-web":
@@ -1438,6 +1458,15 @@ class Flasher:
                 self.update_summary()
             elif kind == "catalog":
                 self.pending_catalog = value
+            elif kind == "app-version":
+                message = firmware_catalog.app_version_message(value)
+                if value["relation"] == "newer":
+                    if messagebox.askyesno("Версия ota-app", message + "\n\nОткрыть выпуск на GitHub?",
+                                           parent=self.root, default="no"):
+                        import webbrowser
+                        webbrowser.open(value["url"])
+                else:
+                    messagebox.showinfo("Версия ota-app", message, parent=self.root)
             elif kind == "folder-error":
                 messagebox.showwarning("Папка прошивок", value, parent=self.root)
             elif kind == "library":
@@ -1559,6 +1588,12 @@ class Flasher:
                     self.events.put(("folder-error", str(exc)))
             threading.Thread(target=work, daemon=True).start()
 
+        if self.method.get() == USB and not self.disk:
+            def roles():
+                dialog.destroy()
+                self.open_factory_files(library_only=True)
+            ttk.Button(panel, text="Репитер / Компаньон…", command=roles).grid(
+                row=1, column=1, sticky="e", pady=(0, px(6)))
         ttk.Button(panel, text="Открыть папку", style="Secondary.TButton", command=open_folder).grid(
             row=2, column=0, columnspan=2, sticky="e", pady=(0, px(6)))
         if not deltas:

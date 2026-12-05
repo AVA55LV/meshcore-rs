@@ -337,6 +337,7 @@ $state = @{
 $transferModes = @('Download','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
 $structuredModes = @('Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','LibrarySync','LibraryCheck')
 $operationTitles = @{
+    AppVersion = 'Проверка версии ota-app'
     Download = 'Загрузка прошивки из GitHub'
     Library = 'Чтение сохранённых прошивок'
     LibraryIndex = 'Загрузка списка выпусков'
@@ -686,7 +687,13 @@ function Show-DetailsDialog([string]$title,[string]$message) {
         $close.DialogResult = 'Cancel'
         $dialog.CancelButton = $close
         $dialog.ActiveControl = $close
-        $null = $dialog.ShowDialog($form)
+        $check = Add-Control Button 'Проверить версию приложения' 18 405 260 32 $dialog
+        $check.DialogResult = 'Yes'
+        $check.Enabled = !$state.Process
+        $result = $dialog.ShowDialog($form)
+        if ($result -eq 'Yes' -and !$state.Process) {
+            Start-Engine 'AppVersion' 'ota_app.py' @('--check-app-version')
+        }
     } finally { $dialog.Dispose() }
 }
 
@@ -1510,6 +1517,11 @@ function Show-Library($data,[switch]$TestLayout) {
         $details.ForeColor = $palette.Muted
         $onlyDelta = Add-Control CheckBox "Только дельты .mcfd ($($deltas.Count))" 18 115 644 28 $dialog
         $onlyDelta.Enabled = $deltas.Count -gt 0
+        if (!$TestLayout -and $method.SelectedIndex -eq 0 -and !(Uses-Uf2Drive)) {
+            $onlyDelta.Width = 358
+            $roles = Add-Control Button 'Репитер / Компаньон…' 422 115 240 28 $dialog
+            $roles.DialogResult = 'Ignore'
+        }
         $list = Add-Control ListBox '' 18 151 644 204 $dialog
         $empty = if ($data.total) { 'Нет сохранённых прошивок для выбранного подключения.' } else {
             'Скачайте набор заранее, чтобы прошивать без интернета.'
@@ -1568,6 +1580,7 @@ function Show-Library($data,[switch]$TestLayout) {
         }
         $answer = $dialog.ShowDialog($form)
         if ($answer -eq 'Retry') { return @{ download = $true } }
+        if ($answer -eq 'Ignore') { return @{ roles = $true } }
         if ($answer -eq 'OK' -and $use.Enabled -and $list.SelectedIndex -ge 0) {
             return @{ asset = $visible.Rows[$list.SelectedIndex] }
         }
@@ -2035,6 +2048,19 @@ function Finish-Engine([int]$exitCode) {
         return
     }
     switch ($state.Mode) {
+        'AppVersion' {
+            $data = ConvertFrom-Json $state.Text
+            $published = [string]$data.published
+            if ($published -cnotmatch '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$') { throw 'Некорректная версия в ответе.' }
+            $status.Text = "ota-app: установлено $($data.installed), опубликовано $published."
+            if ($data.relation -ceq 'newer') {
+                $answer = [Windows.Forms.MessageBox]::Show($form,($status.Text + $newline + 'Открыть новый выпуск на GitHub?'),'Версия ota-app','YesNo','Question','Button2')
+                if ($answer -eq 'Yes') {
+                    Start-Process "https://github.com/AVA55LV/meshcore-rs/releases/tag/ota-app-v$published"
+                }
+            } elseif ($data.relation -ceq 'current') { Show-Notice ($status.Text + ' Установлена последняя опубликованная версия.') }
+            else { Show-Notice ($status.Text + ' Установленная сборка новее опубликованной.') }
+        }
         'Info' {
             $state.Device = ConvertFrom-Json $state.Text
             $state.DeviceKey = Get-ContextKey
@@ -2068,7 +2094,8 @@ function Finish-Engine([int]$exitCode) {
             $status.Text = 'Сохранённые прошивки прочитаны.'
             Set-Controls
             $selection = Show-Library (ConvertFrom-Json $state.Text)
-            if ($selection.download) { Start-Library 'LibraryIndex' @('index') }
+            if ($selection.roles) { Show-FactoryFiles -LibraryOnly }
+            elseif ($selection.download) { Start-Library 'LibraryIndex' @('index') }
             elseif ($selection.asset) { Start-Library 'LibraryCheck' @('check',$selection.asset.path,$selection.asset.digest) }
         }
         'LibraryIndex' {
@@ -2242,9 +2269,9 @@ function Receive-EngineOutput {
 }
 $timer.Add_Tick({ Receive-EngineOutput })
 
-function Show-FactoryFiles([switch]$CatalogOnly) {
+function Show-FactoryFiles([switch]$CatalogOnly,[switch]$LibraryOnly) {
     if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
-    $dialog = New-LibraryDialog $(if ($CatalogOnly) { 'Роль и модель прошивки' } else { 'Установить со стиранием данных' }) 540 325
+    $dialog = New-LibraryDialog $(if ($CatalogOnly -or $LibraryOnly) { 'Роль и модель прошивки' } else { 'Установить со стиранием данных' }) 540 325
     try {
         $null = Add-Control Label 'Для GitHub и офлайна выберите точную модель ESP и роль.' 16 55 507 24 $dialog
         $model = Add-Control ComboBox '' 16 83 255 28 $dialog
@@ -2264,11 +2291,12 @@ function Show-FactoryFiles([switch]$CatalogOnly) {
         $offlineChoice = Add-Control Button 'Офлайн' 286 171 238 34 $dialog
         $offlineChoice.DialogResult = 'Ignore'
         if ($CatalogOnly) { $current.Visible = $local.Visible = $offlineChoice.Visible = $false }
+        if ($LibraryOnly) { $current.Visible = $local.Visible = $github.Visible = $false }
         $github.Enabled = $offlineChoice.Enabled = $false
         $enable = { $github.Enabled = $offlineChoice.Enabled = $model.SelectedIndex -ge 0 -and $role.SelectedIndex -ge 0 }
         $model.Add_SelectedIndexChanged($enable)
         $role.Add_SelectedIndexChanged($enable)
-        $hint = if ($CatalogOnly) { 'Будут показаны полные образы. Выбор другой роли не запускает запись.' } else { 'Выбор файла не запускает запись. Для прошивки снова откройте установку со стиранием.' }
+        $hint = if ($CatalogOnly -or $LibraryOnly) { 'Будут показаны полные образы. Выбор другой роли не запускает запись.' } else { 'Выбор файла не запускает запись. Для прошивки снова откройте установку со стиранием.' }
         $null = Add-Control Label $hint 16 216 506 47 $dialog
         $cancel = Add-Control Button 'Отмена' 396 270 128 34 $dialog 'Quiet'
         $cancel.DialogResult = 'Cancel'

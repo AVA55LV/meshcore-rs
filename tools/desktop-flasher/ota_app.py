@@ -518,6 +518,7 @@ async def main(argv=None, *, progress=None):
     mode.add_argument("--scan-ble", action="store_true", help="scan for MeshCore devices on BLE")
     mode.add_argument("--scan-ble-combined", action="store_true", help="stream MeshCore and Nordic DFU discovery as JSON lines")
     mode.add_argument("--device-json", action="store_true", help="show the device information as JSON")
+    mode.add_argument("--check-app-version", action="store_true")
     mode.add_argument("--discover-wifi", action="store_true", help="browse local MeshCore companion mDNS advertisements")
     mode.add_argument("--catalog", action="store_true", help="show releases for the selected device as JSON")
     mode.add_argument("--web-repeater-catalog", action="store_true",
@@ -532,6 +533,12 @@ async def main(argv=None, *, progress=None):
     ap.add_argument("--uf2-board", help="with --catalog: list UF2 files for this board")
     ap.add_argument("--uf2-role", choices=("companion", "repeater"))
     args = ap.parse_args(argv)
+    if args.check_app_version:
+        try:
+            print(json.dumps(await asyncio.to_thread(firmware_catalog.check_app_version), ensure_ascii=True))
+        except (OSError, ValueError) as exc:
+            sys.exit(str(exc))
+        return
     if args.discover_wifi:
         from wifi_discovery import discover
         try:
