@@ -237,6 +237,7 @@ $find = Add-Control Button 'Найти устройства' 16 224 220 32 $conn
 $help = Add-Control Button 'ИНСТРУКЦИЯ' 244 224 130 32 $connection 'Quiet'
 $info = Add-Control Button 'Проверить устройство' 572 224 200 32 $connection 'Quiet'
 $info.Anchor = 'Top, Right'
+$usbConsole = Add-Control Button 'USB-консоль…' 16 263 220 32 $connection 'Quiet'
 
 $firmwareCard = Add-Card 288 214 'Прошивка'
 $fileField = Add-Control Panel '' 16 43 708 33 $firmwareCard
@@ -560,7 +561,10 @@ function Set-Controls {
     $modelRow = if ($web) { 34 } else { 0 }
     $deviceDetails.Top = [int][Math]::Round((179 + $modelRow) * $connectionScale)
     $find.Top = $help.Top = $info.Top = [int][Math]::Round((224 + $modelRow) * $connectionScale)
-    $connection.Height = [int][Math]::Round((264 + $modelRow) * $connectionScale)
+    $usbConsole.Top = [int][Math]::Round(263 * $connectionScale)
+    $usbConsole.Visible = $usb -and -not $drive
+    $usbConsole.Enabled = $usbConsole.Visible -and (-not $busy -or $state.Mode -in @('Info','UsbDiscovery'))
+    $connection.Height = [int][Math]::Round((264 + $modelRow + $(if ($usbConsole.Visible) { 38 } else { 0 })) * $connectionScale)
     $firmwareCard.Top = $connection.Bottom + [int][Math]::Round(12 * $connectionScale)
     $addressLabel.Visible = -not $web
     if ($wifi -and !$state.WifiModeChosen) { $wifiProfile.SelectedIndex = $(if ($web) { 1 } else { 0 }) }
@@ -2403,6 +2407,236 @@ function Show-FactoryFiles([switch]$CatalogOnly,[switch]$LibraryOnly) {
     } finally { $dialog.Dispose() }
 }
 
+function Get-UsbConsoleLine([string]$text, [string]$ending) {
+    $text = $text.Trim()
+    if (!$text -or $text -match '[\p{Cc}]' -or [Text.Encoding]::UTF8.GetByteCount($text) -gt 512) {
+        throw 'Введите одну команду без управляющих символов (не более 512 байт).'
+    }
+    $suffix = switch ($ending) {
+        'LF' { "`n" }
+        'CR' { "`r" }
+        'CRLF' { "`r`n" }
+        default { throw 'Выберите окончание строки.' }
+    }
+    return $text + $suffix
+}
+
+function Show-UsbConsole([switch]$TestLayout) {
+    if (!$TestLayout -and ($method.SelectedIndex -ne 0 -or (Uses-Uf2Drive))) { return }
+    if (!$TestLayout -and $state.Process) {
+        if ($state.Mode -notin @('Info','UsbDiscovery')) { return }
+        # The handoff can interrupt only read-only detection, never a firmware write.
+        $timer.Stop()
+        try {
+            if (!$state.Process.HasExited) { $state.Process.Kill() }
+            if (!$state.Process.WaitForExit(700)) { throw 'Порт ещё занят проверкой.' }
+        } catch {
+            $timer.Start()
+            Show-Notice 'Проверка ещё держит порт. Дождитесь её завершения.'
+            return
+        }
+        $state.Process.Dispose()
+        $state.Process = $null
+        $state.PendingUpdate = $null
+        $state.Output = $state.Errors = $null
+        Set-OperationProgress ''
+        Set-Controls
+    }
+    $portWasRunning = $portTimer.Enabled
+    $portTimer.Stop()
+    $deviceTimer.Stop()
+    $dialog = New-LibraryDialog 'USB-консоль' 740 465
+    $rx = New-Object Windows.Forms.Timer
+    $rx.Interval = 80
+    $session = @{ Port=$null; History=(New-Object 'System.Collections.Generic.List[string]'); Index=0 }
+    try {
+        $dialog.FormBorderStyle = 'Sizable'
+        $dialog.MinimumSize = [Drawing.Size]::new(700,460)
+        $choosePort = Add-Control ComboBox '' 18 55 232 28 $dialog
+        $choosePort.DropDownStyle = 'DropDownList'
+        $speed = Add-Control ComboBox '' 260 55 105 28 $dialog
+        $speed.DropDownStyle = 'DropDownList'
+        $speed.Items.AddRange([object[]]@('9600','19200','38400','57600','115200','230400','460800','921600'))
+        $speed.SelectedIndex = 4
+        $eol = Add-Control ComboBox '' 377 55 76 28 $dialog
+        $eol.DropDownStyle = 'DropDownList'
+        $eol.Items.AddRange([object[]]@('LF','CR','CRLF'))
+        $eol.SelectedIndex = 0
+        $dtr = Add-Control CheckBox 'DTR' 465 55 64 28 $dialog
+        $connect = Add-Control Button 'Подключить' 544 54 178 31 $dialog 'Primary'
+        $connect.Anchor = 'Top,Right'
+        $stateLabel = Add-Control Label 'Выберите порт. Проверка OTA не нужна.' 18 92 704 25 $dialog
+        $stateLabel.Anchor = 'Top,Left,Right'
+        $output = Add-Control TextBox '' 18 122 704 202 $dialog
+        $output.Anchor = 'Top,Bottom,Left,Right'
+        $output.Multiline = $true
+        $output.ReadOnly = $true
+        $output.ScrollBars = 'Both'
+        $output.WordWrap = $false
+        $command = Add-Control TextBox '' 18 334 546 29 $dialog
+        $command.Anchor = 'Bottom,Left,Right'
+        $command.MaxLength = 512
+        $send = Add-Control Button 'Отправить' 574 330 148 34 $dialog 'Primary'
+        $send.Anchor = 'Bottom,Right'
+        $command.Enabled = $send.Enabled = $false
+        $clear = Add-Control Button 'Очистить' 18 409 110 33 $dialog 'Quiet'
+        $clear.Anchor = 'Bottom,Left'
+        $copy = Add-Control Button 'Скопировать' 138 409 128 33 $dialog 'Quiet'
+        $copy.Anchor = 'Bottom,Left'
+        $close = Add-Control Button 'Закрыть' 594 409 128 33 $dialog 'Quiet'
+        $close.Anchor = 'Bottom,Right'
+        $close.DialogResult = 'Cancel'
+        $dialog.CancelButton = $close
+        $dialog.AcceptButton = $send
+
+        $testPorts = if ($TestLayout) { @('COM7','COM9') } else { @([IO.Ports.SerialPort]::GetPortNames() | Sort-Object) }
+        $selectedPort = Get-Target
+        foreach ($port in $testPorts) {
+            $label = @($address.Items | Where-Object { (Get-PortNumber ([string]$_)) -eq $port } | Select-Object -First 1)
+            $idx = $choosePort.Items.Add($(if ($label.Count) { [string]$label[0] } else { [string]$port }))
+            if ($port -eq $selectedPort) { $choosePort.SelectedIndex = $idx }
+        }
+        if ($choosePort.SelectedIndex -lt 0 -and $choosePort.Items.Count -eq 1) { $choosePort.SelectedIndex = 0 }
+        $connect.Enabled = $choosePort.SelectedIndex -ge 0
+        $selectDtr = {
+            $name = [string]$choosePort.SelectedItem
+            $dtr.Checked = $name -match 'JTAG|TinyUSB|Nordic|nRF52|Adafruit'
+            $connect.Enabled = $choosePort.SelectedIndex -ge 0
+        }
+        & $selectDtr
+        $choosePort.Add_SelectedIndexChanged($selectDtr)
+        $append = {
+            param([string]$chunk)
+            if (!$chunk) { return }
+            if ($chunk.Length -gt 48000) { $chunk = $chunk.Substring($chunk.Length - 48000) }
+            if (($output.TextLength + $chunk.Length) -gt 64000) {
+                $carry = $output.Text
+                $output.Text = $carry.Substring([Math]::Max(0,$carry.Length - 16000))
+            }
+            $output.AppendText($chunk)
+            $output.SelectionStart = $output.TextLength
+            $output.ScrollToCaret()
+        }
+        $disconnect = {
+            $rx.Stop()
+            $port = $session.Port
+            $session.Port = $null
+            if ($port) {
+                try { $port.RtsEnable = $false; $port.DtrEnable = $false } catch {}
+                try { $port.Dispose() } catch {}
+            }
+            $command.Clear()
+            $command.Enabled = $send.Enabled = $false
+            $choosePort.Enabled = $speed.Enabled = $eol.Enabled = $dtr.Enabled = $true
+            $connect.Text = 'Подключить'
+            $stateLabel.Text = 'Порт закрыт.'
+        }
+        $rx.Add_Tick({
+            if (!$session.Port) { return }
+            try {
+                if ($session.Port.BytesToRead -gt 0) {
+                    $chunk = $session.Port.ReadExisting() -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]', ''
+                    & $append ($chunk -replace '\r?\n',"`r`n")
+                }
+            } catch {
+                & $disconnect
+                $stateLabel.Text = 'Порт отключён или недоступен. Подключитесь снова.'
+            }
+        })
+        $connect.Add_Click({
+            if ($session.Port) { & $disconnect; return }
+            $name = Get-PortNumber ([string]$choosePort.SelectedItem)
+            if ($name -notmatch '^COM[0-9]+$' -or $name -notin @([IO.Ports.SerialPort]::GetPortNames())) {
+                $stateLabel.Text = 'Порт не найден. Проверьте подключение.'
+                return
+            }
+            $port = New-Object IO.Ports.SerialPort
+            try {
+                $port.PortName = $name
+                $port.BaudRate = [int]$speed.SelectedItem
+                $port.Encoding = [Text.Encoding]::UTF8
+                $port.Parity = 'None'
+                $port.StopBits = 'One'
+                $port.DataBits = 8
+                $port.Handshake = 'None'
+                $port.ReadTimeout = 150
+                $port.WriteTimeout = 500
+                $port.RtsEnable = $false
+                $port.DtrEnable = $dtr.Checked
+                $port.Open()
+                $session.Port = $port
+                $stateLabel.Text = "$name · $($port.BaudRate) · 8N1"
+                $connect.Text = 'Отключить'
+                $choosePort.Enabled = $speed.Enabled = $eol.Enabled = $dtr.Enabled = $false
+                $command.Enabled = $send.Enabled = $true
+                $command.Focus()
+                $rx.Start()
+            } catch {
+                $port.Dispose()
+                $stateLabel.Text = 'Не удалось открыть порт. Закройте веб-консоль или другую программу, использующую его.'
+            }
+        })
+        $send.Add_Click({
+            if (!$session.Port) { return }
+            $text = $command.Text.Trim()
+            if (!$text) { return }
+            try {
+                $wire = Get-UsbConsoleLine $text ([string]$eol.SelectedItem)
+            } catch {
+                $stateLabel.Text = $_.Exception.Message
+                return
+            }
+            try {
+                $session.Port.Write($wire)
+                # Retain only known harmless/read-only shortcuts in in-memory recall.
+                if ($text -cmatch '^(ver|mcrs|board|get name|get radio|get wifi\.status|stats-radio|neighbors)$') {
+                    if ($session.History.Count -ge 30) { $session.History.RemoveAt(0) }
+                    $session.History.Add($text)
+                }
+                $session.Index = $session.History.Count
+                $command.Clear()
+            } catch {
+                & $disconnect
+                $stateLabel.Text = 'Не удалось отправить команду. Подключите порт снова.'
+            }
+        })
+        $command.Add_KeyDown({
+            param($sender,$eventArgs)
+            if ($eventArgs.KeyCode -notin @('Up','Down') -or !$session.History.Count) { return }
+            $eventArgs.SuppressKeyPress = $true
+            $next = $session.Index + $(if ($eventArgs.KeyCode -eq 'Up') { -1 } else { 1 })
+            $session.Index = [Math]::Max(0,[Math]::Min($session.History.Count,$next))
+            $command.Text = if ($session.Index -lt $session.History.Count) { $session.History[$session.Index] } else { '' }
+            $command.SelectionStart = $command.TextLength
+        })
+        $x = 18
+        foreach ($tip in @('ver','mcrs','board','get name','get radio','neighbors','stats-radio')) {
+            $shortcut = Add-Control Button $tip $x 373 94 27 $dialog 'Quiet'
+            $shortcut.Anchor = 'Bottom,Left'
+            $shortcut.Add_Click({ param($sender,$eventArgs) $command.Text = $sender.Text; $command.Focus() })
+            $x += 100
+        }
+        $clear.Add_Click({ $output.Clear() })
+        $copy.Add_Click({ if ($output.Text) { try { [Windows.Forms.Clipboard]::SetText($output.Text) } catch {} } })
+        if ($TestLayout) {
+            if ($choosePort.Items.Count -ne 2 -or $send.Enabled -or $session.Port -or $speed.SelectedItem -ne '115200') {
+                throw 'USB console must open without touching serial hardware.'
+            }
+            if ((Get-UsbConsoleLine ' ver ' 'LF') -cne "ver`n" -or (Get-UsbConsoleLine 'board' 'CRLF') -cne "board`r`n") {
+                throw 'Incorrect serial console command framing.'
+            }
+            return
+        }
+        $null = $dialog.ShowDialog($form)
+    } finally {
+        if ($disconnect) { & $disconnect }
+        $rx.Dispose()
+        $dialog.Dispose()
+        if ($portWasRunning) { $portTimer.Start() }
+        Set-Controls
+    }
+}
+
 function Show-UsbRecovery {
     if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
     $dialog = New-Object Windows.Forms.Form
@@ -2433,6 +2667,7 @@ function Show-UsbRecovery {
     } finally { $dialog.Dispose() }
 }
 
+$usbConsole.Add_Click({ Show-UsbConsole })
 $usbFlash.Add_Click({ Show-UsbRecovery })
 $find.Add_Click({ if ($method.SelectedIndex -eq 2) { Start-Ota 'WifiDiscover' } else { Start-Ota 'List' } })
 $info.Add_Click({ if (Test-WifiWeb) { Start-Ota 'WifiWebFind' } else { Start-Ota 'Info' } })
@@ -2597,6 +2832,7 @@ try {
         if ($SmokeTest -and !(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Missing Windows engine' }
         if ($SmokeTest) {
             Show-Library @{source='cm4ker/omcasm'; files=@(); total=0} -TestLayout
+            Show-UsbConsole -TestLayout
             $previousMode = $method.SelectedIndex
             $method.SelectedIndex = 0
             Set-Firmware ''

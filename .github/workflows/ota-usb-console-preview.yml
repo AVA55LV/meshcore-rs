@@ -1,0 +1,69 @@
+name: OTA USB console preview
+on:
+  push:
+    branches: [ota-usb-console-preview]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build and verify modern and legacy USB console layouts
+        shell: pwsh
+        run: |
+          & tools/desktop-flasher/windows-unified/build-unified.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Create separately named preview
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force preview | Out-Null
+          Copy-Item unified-out/ota-app-1.4.1-Windows-x86-x64.exe preview/ota-app-1.4.1-Windows-USB-Console-Test.exe
+          (Get-FileHash preview/ota-app-1.4.1-Windows-USB-Console-Test.exe -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content preview/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ota-windows-usb-console-preview
+          path: preview/
+          if-no-files-found: error
+  windows_2025:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ota-windows-usb-console-preview
+          path: preview
+      - name: Verify the exact same preview
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'preview/ota-app-1.4.1-Windows-USB-Console-Test.exe').Path
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne (Get-Content 'preview/SHA256.txt' -Raw).Trim()) { throw 'Artifact mismatch' }
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools/desktop-flasher/windows-unified/Test-Unified.ps1 $exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+  tk_and_serial:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Serial fixtures and desktop UI entry point
+        working-directory: tools/desktop-flasher
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y xvfb xauth python3-tk libtk8.6
+          python -m pip install -r requirements.txt
+          xvfb-run -a python -m unittest discover -v
+          xvfb-run -a python app.py --smoke-test

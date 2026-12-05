@@ -330,6 +330,8 @@ class Flasher:
         self.restart_loader.grid_remove()
         self.disk_button = ttk.Button(connection, text="Диск UF2…", style="Link.TButton", command=self.pick_disk)
         self.disk_button.grid(row=10, column=0, sticky="ew")
+        self.usb_console = ttk.Button(connection, text="USB-консоль…", style="Link.TButton", command=self.open_usb_console)
+        self.usb_console.grid(row=11, column=0, sticky="ew")
 
         firmware = self.firmware
         ttk.Label(firmware, text="Прошивка", style="Section.TLabel").grid(row=0, column=0, sticky="w")
@@ -371,6 +373,7 @@ class Flasher:
         self.web_code_entry.grid(sticky="ew", pady=(px(4), 0))
         self.web_form.grid_remove()
         self.web_url_seen = None
+        self.console_window = None
         self.buttons = {}
         for row, (name, label, action) in enumerate((
                 ("update", "Обновить прошивку", lambda: self.start("update")),
@@ -531,6 +534,205 @@ class Flasher:
             button.state(["disabled"])
         ttk.Button(footer, text="Закрыть", command=dialog.destroy).pack(side="right")
 
+    def open_usb_console(self):
+        if self.busy or self.disk or self.method.get() != USB or self.console_window:
+            return
+        if self.port_search is not None:
+            self.notice("Подождите, пока закончится поиск USB-портов.")
+            return
+        from usb_text_console import BAUDS, ENDINGS, TextSerial
+
+        modal = self.console_window = tk.Toplevel(self.root)
+        modal.title("USB-консоль")
+        modal.transient(self.root)
+        modal.minsize(630, 405)
+        modal.grab_set()
+        body = ttk.Frame(modal, padding=12)
+        body.pack(fill="both", expand=True)
+        actions = ttk.Frame(body)
+        actions.pack(fill="x")
+        ports = dict(self.labels)
+        # Keep the OS port list, not the set of devices that answered OTA.
+        if not ports:
+            try:
+                ports = {usb_port_label(p): p.device for p in list_ports.comports()}
+            except OSError:
+                ports = {}
+        selected = next((name for name, path in ports.items() if path == self.target()), "")
+        if not selected and len(ports) == 1:
+            selected = next(iter(ports))
+        port_var = tk.StringVar(value=selected)
+        selector = ttk.Combobox(actions, textvariable=port_var, state="readonly", values=list(ports), width=27)
+        selector.pack(side="left", padx=(0, 4))
+        speed = ttk.Combobox(actions, state="readonly", values=BAUDS, width=8)
+        speed.set("115200")
+        speed.pack(side="left", padx=4)
+        endings = ttk.Combobox(actions, state="readonly", values=list(ENDINGS), width=6)
+        endings.set("LF")
+        endings.pack(side="left", padx=4)
+        dtr = tk.BooleanVar(value=bool(re.search("JTAG|TinyUSB|Nordic|nRF52|Adafruit", selected, re.I)))
+        dtr_button = ttk.Checkbutton(actions, text="DTR", variable=dtr)
+        dtr_button.pack(side="left", padx=4)
+        status = tk.StringVar(value="Выберите USB-порт. Проверка OTA не нужна.")
+        ttk.Label(body, textvariable=status, wraplength=600).pack(anchor="w", pady=6)
+        log = tk.Text(body, height=13, width=65, wrap="word", state="disabled", font="TkFixedFont")
+        log.pack(fill="both", expand=True)
+        edit = ttk.Frame(body)
+        edit.pack(fill="x", pady=6)
+        command = ttk.Entry(edit, state="disabled")
+        command.pack(side="left", fill="x", expand=True)
+        session = None
+        timer = None
+        closing = False
+        history = []
+        cursor = 0
+
+        def append(chunk):
+            log.configure(state="normal")
+            log.insert("end", chunk)
+            count = int(log.count("1.0", "end-1c", "chars")[0])
+            if count > 64000:
+                log.delete("1.0", f"1.0 + {count - 48000} chars")
+            log.see("end")
+            log.configure(state="disabled")
+
+        def controls(online=False):
+            mode = "disabled" if session is not None else "readonly"
+            for widget in (selector, speed, endings):
+                widget.configure(state=mode)
+            dtr_button.configure(state="disabled" if session is not None else "normal")
+            connect.configure(text="Отключить" if session is not None else "Подключить",
+                              state="normal" if session is not None or port_var.get() in ports else "disabled")
+            for widget in (command, send):
+                widget.configure(state="normal" if online else "disabled")
+
+        def poll():
+            nonlocal session, timer
+            timer = None
+            if session is None:
+                return
+            for _ in range(32):
+                try:
+                    kind, value = session.events.get_nowait()
+                except queue.Empty:
+                    break
+                if kind == "connected":
+                    if not closing and not session.stop.is_set():
+                        status.set(f"{ports[port_var.get()]} · {speed.get()} · 8N1")
+                        controls(online=True)
+                        command.focus_set()
+                elif kind == "data":
+                    append(value)
+                elif kind == "error":
+                    status.set("Порт недоступен. Закройте веб-консоль или другую программу, использующую его.")
+                    append(f"\n{value}\n")
+                elif kind == "closed":
+                    session = None
+                    if closing:
+                        self.console_window = None
+                        modal.destroy()
+                        return
+                    if not status.get().startswith("Порт недоступен"):
+                        status.set("Порт закрыт.")
+                    controls()
+                    return
+            timer = modal.after(50, poll)
+
+        def toggle():
+            nonlocal session, timer
+            if session is not None:
+                session.close()
+                controls()
+                return
+            path = ports.get(port_var.get())
+            if not path:
+                return
+            session = TextSerial(path, int(speed.get()), dtr.get())
+            controls()
+            status.set("Подключение…")
+            session.start()
+            timer = modal.after(50, poll)
+
+        def send_line(_=None):
+            nonlocal cursor
+            if session is None or command.instate(["disabled"]):
+                return "break"
+            text = command.get().strip()
+            if text:
+                try:
+                    session.send(text, endings.get())
+                except (queue.Full, ValueError) as exc:
+                    status.set(str(exc) or "Подождите отправки предыдущей команды.")
+                    return "break"
+                if re.fullmatch(r"ver|mcrs|board|get name|get radio|get wifi[.]status|stats-radio|neighbors", text):
+                    history.append(text)
+                    del history[:-30]
+                cursor = len(history)
+                command.delete(0, "end")
+            return "break"
+
+        def recall(step):
+            nonlocal cursor
+            if history:
+                cursor = max(0, min(len(history), cursor + step))
+                command.delete(0, "end")
+                if cursor < len(history):
+                    command.insert(0, history[cursor])
+            return "break"
+
+        def close():
+            nonlocal closing
+            if session is not None:
+                closing = True
+                modal.title("Закрытие USB-консоли…")
+                session.close()
+                controls()
+            else:
+                if timer is not None:
+                    modal.after_cancel(timer)
+                self.console_window = None
+                modal.destroy()
+
+        def fill(text):
+            if not command.instate(["disabled"]):
+                command.delete(0, "end")
+                command.insert(0, text)
+                command.focus_set()
+
+        def clear():
+            log.configure(state="normal")
+            log.delete("1.0", "end")
+            log.configure(state="disabled")
+
+        def copy():
+            modal.clipboard_clear()
+            modal.clipboard_append(log.get("1.0", "end-1c"))
+
+        def select_port(_=None):
+            dtr.set(bool(re.search("JTAG|TinyUSB|Nordic|nRF52|Adafruit", port_var.get(), re.I)))
+            controls()
+
+        connect = ttk.Button(actions, text="Подключить", command=toggle)
+        connect.pack(side="right")
+        send = ttk.Button(edit, text="Отправить", command=send_line, style="Primary.TButton")
+        send.pack(side="right", padx=(6, 0))
+        shortcuts = ttk.Frame(body)
+        shortcuts.pack(fill="x", pady=4)
+        for text in ("ver", "mcrs", "board", "get name", "get radio", "neighbors", "stats-radio"):
+            ttk.Button(shortcuts, text=text, command=lambda t=text: fill(t)).pack(side="left", padx=(0, 3))
+        footer = ttk.Frame(body)
+        footer.pack(fill="x")
+        ttk.Button(footer, text="Очистить", command=clear).pack(side="left")
+        ttk.Button(footer, text="Скопировать", command=copy).pack(side="left", padx=4)
+        ttk.Button(footer, text="Закрыть", command=close).pack(side="right")
+        selector.bind("<<ComboboxSelected>>", select_port)
+        command.bind("<Return>", send_line)
+        command.bind("<Up>", lambda _: recall(-1))
+        command.bind("<Down>", lambda _: recall(1))
+        modal.protocol("WM_DELETE_WINDOW", close)
+        modal.bind("<Escape>", lambda _: close())
+        controls()
+
     def open_recovery(self):
         if self.busy or self.method.get() != USB or self.disk:
             return
@@ -636,7 +838,7 @@ class Flasher:
             self.preview.grid()
 
     def ports(self, show_result=False):
-        if self.disk or self.method.get() != USB:
+        if self.disk or self.method.get() != USB or getattr(self,"console_window",None):
             return
         self.port_show_result |= show_result
         if show_result:
@@ -679,7 +881,7 @@ class Flasher:
 
     def ports_finished(self, token, labels, error, nodes=None):
         self.port_search = None
-        if self.busy or self.disk or self.method.get() != USB:
+        if self.busy or self.disk or self.method.get() != USB or getattr(self,"console_window",None):
             return
         if token != self.port_generation:
             self.ports()
@@ -1054,6 +1256,11 @@ class Flasher:
             self.buttons["recovery"].configure(state="disabled" if self.busy else "normal")
         else:
             self.buttons["recovery"].grid_remove()
+        if transport == USB and not self.disk:
+            self.usb_console.grid()
+            self.usb_console.configure(state="disabled" if self.busy else "normal")
+        else:
+            self.usb_console.grid_remove()
         if transport == DFU or (transport == USB and is_uf2):
             self.buttons["export"].grid()
             self.buttons["export"].configure(state="normal" if not self.busy and is_uf2 else "disabled")
@@ -1114,7 +1321,7 @@ class Flasher:
             self.catalog_menu.grab_release()
 
     def start(self, op, *, catalog_source=firmware_catalog.MESHCORE_RS):
-        if self.busy:
+        if self.busy or getattr(self,"console_window",None):
             return
         transport = self.method.get()
         if Flasher.is_wifi_web(self):

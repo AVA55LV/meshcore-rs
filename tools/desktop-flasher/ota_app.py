@@ -100,6 +100,12 @@ def prepare_delta(path, running):
 
 
 
+class DeviceNoReply(RuntimeError):
+    def __init__(self, opcode):
+        self.opcode = opcode
+        super().__init__(f"no reply to 0x{opcode:02X}")
+
+
 class Link:
     """Frames to and from the device; replies are matched by their first byte."""
 
@@ -119,7 +125,7 @@ class Link:
             expected = {CMD_DEVICE_QUERY: RESP_DEVICE_INFO, 1: 5}.get(frame[0], frame[0])
             if reply and reply[0] == expected:
                 return reply[1:]
-        raise RuntimeError(f"no reply to 0x{frame[0]:02X}")
+        raise DeviceNoReply(frame[0])
 
 
 class StreamLink(Link):
@@ -633,8 +639,12 @@ async def main(argv=None, *, progress=None):
     if args.catalog or args.device_json:
         try:
             with contextlib.redirect_stdout(sys.stderr):
-                device = await probe(args)
+                device = await asyncio.wait_for(probe(args), 4.0) if args.port else await probe(args)
                 result = await asyncio.to_thread(firmware_catalog.catalog, device, args.catalog_source) if args.catalog else device
+        except (DeviceNoReply, asyncio.TimeoutError) as exc:
+            if args.port:
+                sys.exit("USB-порт открыт, но устройство не ответило на бинарную проверку OTA. Для текстового управления репитером откройте USB-консоль.")
+            sys.exit(f"Устройство не ответило на проверку OTA: {exc}")
         except (OSError, ValueError) as exc:
             sys.exit(str(exc))
         print(json.dumps(result, ensure_ascii=False))
