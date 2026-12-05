@@ -166,6 +166,11 @@ final class FirmwareLibraryDialogs {
         }
         model.setSelection(Math.max(0,Math.min(board,FirmwareLibrary.MODELS.length-1)));
         RadioGroup channel=toggle(app,body,"Релизные","Тестовые");
+        DeviceFirmware confirmed=app.catalogRecommendationContext();
+        CheckBox recommendations=new CheckBox(app);
+        recommendations.setText("Рекомендации");
+        recommendations.setChecked(app.recommendationsEnabled(source));
+        body.addView(recommendations);
         TextView summary=new TextView(app);
         summary.setPadding(0,app.dp(5),0,app.dp(5));
         body.addView(summary);
@@ -179,8 +184,7 @@ final class FirmwareLibraryDialogs {
             .setPositiveButton("Скачать",(dialog,which)->{
                 if(selected[0]!=null&&app.factoryScreen())app.downloadRelease(selected[0]);
             });
-        if(device!=null&&!device.textOnly&&device.build!=0)
-            builder.setNeutralButton("Для платы",(dialog,which)->app.recommendUsbRelease(source));
+
         AlertDialog dialog=builder.show();
         NotoText.apply(dialog.getWindow().getDecorView());
         Button download=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -190,9 +194,20 @@ final class FirmwareLibraryDialogs {
             int wantRole=role.getCheckedRadioButtonId()==role.getChildAt(1).getId()?1:2;
             boolean testing=channel.getCheckedRadioButtonId()==channel.getChildAt(1).getId();
             List<String> labels=new ArrayList<>();
+            FirmwareReleases.Asset recommended=null;
+            if(confirmed!=null&&recommendations.isChecked()&&!testing&&wantBoard==confirmed.device.board&&
+                wantRole==confirmed.device.role){
+                List<FirmwareReleases.Asset> candidates=new ArrayList<>();
+                for(FirmwareLibrary.Version version:versions)if(!version.prerelease)candidates.addAll(version.assets);
+                recommended=confirmed.stableRecommendation(candidates,source);
+                if(recommended!=null){
+                    shown.add(recommended);
+                    labels.add("Рекомендуем · "+recommended.tag+" · "+ReleasePicker.details(recommended));
+                }
+            }
             for(FirmwareLibrary.Version version:versions)if(version.prerelease==testing)
                 for(FirmwareReleases.Asset asset:version.select(wantBoard,wantRole))
-                    if(asset.format==FirmwareFormat.MCFW||asset.format==FirmwareFormat.UF2){
+                    if(asset!=recommended&&(asset.format==FirmwareFormat.MCFW||asset.format==FirmwareFormat.UF2)){
                         shown.add(asset);
                         labels.add(asset.tag+" · "+asset.name);
                     }
@@ -203,13 +218,16 @@ final class FirmwareLibraryDialogs {
             download.setEnabled(selected[0]!=null);
             summary.setText(shown.isEmpty()?(testing?"Нет тестовых файлов для выбранных фильтров.":
                 "Нет релизных файлов. Можно посмотреть вкладку «Тестовые»."):
-                "Файлов: "+shown.size()+" · Полные образы");
+                "Файлов: "+shown.size()+(recommended==null?" · Полные образы":""));
         };
         files.setOnItemClickListener((parent,view,at,id)->{
             if(at>=0&&at<shown.size())selected[0]=shown.get(at);
         });
         role.setOnCheckedChangeListener((group,id)->refresh.run());
         channel.setOnCheckedChangeListener((group,id)->refresh.run());
+        recommendations.setOnCheckedChangeListener((button,on)->{
+            app.setRecommendations(source,on); refresh.run();
+        });
         model.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> parent,View view,int at,long id){refresh.run();}
             public void onNothingSelected(AdapterView<?> parent){refresh.run();}
@@ -222,18 +240,26 @@ final class FirmwareLibraryDialogs {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(app.dp(20),app.dp(7),app.dp(20),app.dp(8));
         TextView note=new TextView(app);
-        note.setText("Только скачивание. Эти файлы не устанавливаются через MeshCore-RS OTA.");
+        note.setText("Не для MeshCore-RS OTA. Совместимый файл можно выбрать для USB.");
         body.addView(note);
         List<String> roles=source==FirmwareReleases.Source.YAZI?Collections.singletonList("SmartUI"):
             Arrays.asList("Компаньон","Репитер","Сервер комнат");
         Spinner role=option(app,body,"Роль",roles);
         int[] roleIds={2,1,3};
+        DeviceFirmware confirmed=app.catalogRecommendationContext();
+        if(confirmed!=null&&source!=FirmwareReleases.Source.YAZI&&confirmed.device.role==1)role.setSelection(1);
         Set<String> names=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for(ExternalFirmware.FileEntry a:entries)names.add(a.model);
         List<String> models=new ArrayList<>();
         models.add("Все модели");models.addAll(names);
         Spinner model=option(app,body,"Модель",models);
+        if(confirmed!=null)
+            for(int i=1;i<models.size();i++)if(models.get(i).equalsIgnoreCase(confirmed.device.model)){model.setSelection(i);break;}
         RadioGroup channel=toggle(app,body,"Релизные","Тестовые");
+        CheckBox recommendations=new CheckBox(app);
+        recommendations.setText("Рекомендации");
+        recommendations.setChecked(app.recommendationsEnabled(source));
+        body.addView(recommendations);
         TextView status=new TextView(app);
         body.addView(status);
         ListView list=new ListView(app);
@@ -253,10 +279,17 @@ final class FirmwareLibraryDialogs {
             boolean testing=channel.getCheckedRadioButtonId()==channel.getChildAt(1).getId();
             visible.clear();
             List<String> labels=new ArrayList<>();
+            ExternalFirmware.FileEntry recommended=null;
             for(ExternalFirmware.FileEntry file:entries)
-                if(file.role==wanted&&file.test==testing&&(board==0||models.get(board).equalsIgnoreCase(file.model))){
-                    visible.add(file);labels.add(file.tag+" · "+file.name);
+                if(file.source==source&&file.role==wanted&&file.test==testing&&
+                    (board==0||models.get(board).equalsIgnoreCase(file.model))){
+                    visible.add(file);
+                    if(recommended==null&&confirmed!=null&&recommendations.isChecked()&&!testing&&
+                        ExternalFirmware.hasExactUsbTarget(file,confirmed.device))recommended=file;
                 }
+            if(recommended!=null){visible.remove(recommended);visible.add(0,recommended);}
+            for(ExternalFirmware.FileEntry f:visible)
+                labels.add((f==recommended?"Для USB · ":"")+f.tag+" · "+f.name);
             list.clearChoices();
             list.setAdapter(NotoText.adapter(app,android.R.layout.simple_list_item_single_choice,labels));
             chosen[0]=visible.isEmpty()?null:visible.get(0);
@@ -271,6 +304,7 @@ final class FirmwareLibraryDialogs {
         };
         role.setOnItemSelectedListener(listen);model.setOnItemSelectedListener(listen);
         channel.setOnCheckedChangeListener((group,id)->refresh.run());
+        recommendations.setOnCheckedChangeListener((button,on)->{app.setRecommendations(source,on);refresh.run();});
         refresh.run();
     }
 

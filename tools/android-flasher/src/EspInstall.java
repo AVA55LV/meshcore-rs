@@ -374,7 +374,7 @@ class EspInstall {
         need(((header[3] & 255) >>> 4) <= 7, "Неизвестный размер флеш-памяти в образе ESP.");
     }
 
-    void installMerged(byte[] file, boolean erase, Progress progress) throws Exception {
+    static int checkMergedImage(byte[] file) throws Exception {
         need(file.length > APP_ADDRESS + 36,
             "В полном .bin должны быть загрузчик, таблица разделов и приложение ESP.");
         checkMergedHeader(file);
@@ -396,6 +396,23 @@ class EspInstall {
         }
         need(appSize > 0, "В полном образе отсутствует первый загрузочный раздел.");
         embeddedImageEnd(file, APP_ADDRESS, Math.min(file.length, APP_ADDRESS + appSize), chip, true);
+        return requiredCapacity;
+    }
+
+    static void checkExternalUsbImage(String name,byte[] file,int boardId)throws Exception{
+        int chip=Board.fromId(boardId).chip;
+        if(isMergedName(name)){
+            checkMergedImage(file);
+            need(u16(file,12)==chip,"Чип полного образа не подходит для выбранной платы.");
+        }else{
+            need(boardId==2&&isDirectName(name)&&embeddedImageEnd(file,0,file.length,chip,true)==file.length,
+                "Нужен проверенный отдельный образ приложения Heltec V3.");
+        }
+    }
+
+    void installMerged(byte[] file, boolean erase, Progress progress) throws Exception {
+        int requiredCapacity=checkMergedImage(file);
+        int chip=u16(file,12);
         try {
             enterBoot(chip, chip == 9 ? "ESP32-S3" : "ESP32-C6", progress, file.length);
             int capacity = flashCapacity(chip);

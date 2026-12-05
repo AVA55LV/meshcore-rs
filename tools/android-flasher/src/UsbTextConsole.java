@@ -30,6 +30,7 @@ final class UsbTextConsole {
     private static final String[] ENDS = {"\r\n", "\n", "\r"};
     private final MainActivity owner;
     private final UsbDevice device;
+    private final int portIndex;
     private final TextView state, log;
     private final ScrollView transcript;
     private final EditText command;
@@ -44,13 +45,13 @@ final class UsbTextConsole {
     private List<UsbConsoleCommands.Entry> hints = new ArrayList<>();
     private boolean permissionPending;
 
-    UsbTextConsole(MainActivity owner, UsbDevice device, Handler ui) {
-        this.owner = owner; this.device = device; this.ui = ui;
+    UsbTextConsole(MainActivity owner, UsbDevice device, int portIndex, Handler ui) {
+        this.owner = owner; this.device = device; this.portIndex=portIndex; this.ui = ui;
         LinearLayout body = new LinearLayout(owner);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(owner.dp(16), owner.dp(10), owner.dp(16), owner.dp(3));
         state = new TextView(owner);
-        state.setText("Проверка OTA не нужна. Нажмите «Подключить».");
+        state.setText("Подготовка USB-порта…");
         body.addView(state);
         LinearLayout settings = row(body);
         speed = spinner(settings, SPEEDS, 4, "Скорость USB");
@@ -113,12 +114,7 @@ final class UsbTextConsole {
                 session.stop = true;
                 connect.setEnabled(false);
                 setOnline(false);
-            } else if (owner.usb.hasPermission(device)) granted(true);
-            else {
-                permissionPending = true;
-                connect.setEnabled(false);
-                owner.requestConsolePermission(device);
-            }
+            } else connectPort();
         });
         send.setOnClickListener(v -> transmit());
         Button clear = new Button(owner);
@@ -131,7 +127,18 @@ final class UsbTextConsole {
         setOnline(false);
     }
 
-    void show() { dialog.show(); }
+    void show() { dialog.show(); connectPort(); }
+
+    private void connectPort(){
+        if(closed||session!=null||permissionPending)return;
+        if(owner.usb.hasPermission(device))granted(true);
+        else{
+            permissionPending=true;
+            connect.setEnabled(false);
+            state.setText("Ожидание разрешения на USB…");
+            owner.requestConsolePermission(device);
+        }
+    }
     boolean isFor(UsbDevice target) {
         return device.getDeviceId() == target.getDeviceId() && device.getDeviceName().equals(target.getDeviceName());
     }
@@ -277,17 +284,18 @@ final class UsbTextConsole {
             String result = "Порт закрыт.";
             try {
                 UsbSerialDriver driver = UsbSerialProber.getDefaultProber().probeDevice(device);
-                if (driver == null || driver.getPorts().isEmpty()) throw new IOException("USB-порт не найден.");
+                if (driver == null || portIndex<0 || portIndex>=driver.getPorts().size())
+                    throw new IOException("Выбранный USB-порт не найден.");
                 conn = owner.usb.openDevice(device);
                 if (conn == null) throw new IOException("USB-порт недоступен.");
-                port = driver.getPorts().get(0);
+                port = driver.getPorts().get(portIndex);
                 port.open(conn);
                 port.setParameters(baud, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE);
                 try { port.setRTS(false); } catch (UnsupportedOperationException ignored) {}
                 if (dtrOn) port.setDTR(true);
                 ui.post(() -> {
                     if (closed || stop || session != this) return;
-                    state.setText(baud + " · 8N1");
+                    state.setText("Подключено");
                     connect.setText("Отключить");
                     connect.setEnabled(true);
                     setOnline(true);

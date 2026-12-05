@@ -28,6 +28,13 @@ final class ExternalFirmwareTest {
             file(o.repo,t,"Heltec_t114_room_server-v1.19.0-a292187.zip",150)),o);
         expect(b.size()==3&&b.get(0).role==1&&b.get(2).role==3);
         expect(!b.get(0).model.equals(b.get(1).model));
+        Ota.Device v4=new Ota.Device();v4.board=1;v4.role=1;v4.model="Heltec V4";
+        expect(ExternalFirmware.hasExactUsbTarget(b.get(0),v4));
+        expect(!ExternalFirmware.hasExactUsbTarget(b.get(1),v4)); // R8 must not be inferred.
+        v4.role=2;expect(!ExternalFirmware.hasExactUsbTarget(b.get(0),v4));
+        v4.role=1;v4.textOnly=true;expect(!ExternalFirmware.hasExactUsbTarget(b.get(0),v4));
+        expect(!ExternalFirmware.hasExactUsbTarget(b.get(0),null));
+
         expect(FirmwareReleases.Source.labels().length==2&&FirmwareReleases.Source.githubLabels().length==4);
         System.out.println("External source origin, format, model and role checks passed");
     }

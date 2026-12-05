@@ -54,6 +54,11 @@ public final class DeviceFirmwareTest {
             "skip a preview and a delta for a different build");
         require(context.stableRecommendation(Arrays.asList(preview,wrongBase))==null,
             "preview-only catalog must not imply a stable recommendation");
+        FirmwareReleases.Asset newer=asset(197,192,false);
+        require(context.stableRecommendation(Arrays.asList(stable,newer,wrongBase),FirmwareReleases.Source.MESHCORE_RS)==newer,
+            "select newest compatible release independently of asset order");
+        require(context.stableRecommendation(Arrays.asList(newer),FirmwareReleases.Source.OMCASM)==null,
+            "do not recommend a file from a different opened repository");
         byte[] compatible=delta(original);
         require(context.checkPayload(FirmwareFormat.MCFD,194,192,compatible).size==4096,
             "matching checked delta should pass");

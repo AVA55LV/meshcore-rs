@@ -350,7 +350,7 @@ final class FirmwareLibrary {
         }
     }
 
-    private static void write(File file,byte[] bytes)throws IOException{
+    static void write(File file,byte[] bytes)throws IOException{
         File temporary=File.createTempFile("firmware-",".tmp",file.getParentFile());
         try{
             try(FileOutputStream output=new FileOutputStream(temporary)){

@@ -27,6 +27,9 @@
             <RadioButton android:id="@+id/catalog_test_channel" style="@style/ConnectionMode"
                 android:minHeight="48dp" android:text="Тестовые" />
         </RadioGroup>
+        <CheckBox android:id="@+id/catalog_recommendations"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="Рекомендации" android:checked="true" android:visibility="gone" />
         <LinearLayout android:id="@+id/catalog_recommended" style="@style/Panel"
             android:layout_marginTop="14dp" android:background="@drawable/recommended_release" android:visibility="gone">
             <TextView style="@style/FieldLabel" android:text="Рекомендуем" android:textColor="@color/accent" />

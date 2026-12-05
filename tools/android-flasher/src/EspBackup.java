@@ -82,7 +82,7 @@ final class EspBackup {
     private static final String[] KNOWN_FACTORY_LAYOUTS={"heltec-v4","heltec-v3","heltec-paper","t3s3","xiao-c6"};
     private static final Set<String> STOCK_NAMES=new HashSet<>(Arrays.asList("nvs","otadata","ota_0","ota_1","meshcore","companion"));
 
-    private static Map<String,int[]> checkedPartialLayout(EspInstall esp,byte[] source,byte[] target,int size)throws Exception{
+    static Map<String,int[]> checkedPartialLayout(EspInstall esp,byte[] source,byte[] target,int size)throws Exception{
         Ota.need(source.length==EspInstall.SECTOR_SIZE&&Arrays.equals(source,target),
             "Таблицы разделов копии и платы различаются. Настройки не записаны.");
         Map<String,int[]> parts=EspInstall.partitions(source);

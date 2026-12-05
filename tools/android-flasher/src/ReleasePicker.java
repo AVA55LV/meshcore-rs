@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
@@ -24,13 +25,20 @@ final class ReleasePicker {
     private final LayoutInflater inflater;
     private final ScrollView content;
     private final AlertDialog dialog;
+    private final DeviceFirmware detected;
+    private final CheckBox recommendations;
     private boolean testChannel;
     private int selectedRole;
 
     ReleasePicker(MainActivity activity,FirmwareReleases.Target target,FirmwareReleases.Catalog catalog,
                   FirmwareReleases.Source source,Download download) {
+        this(activity,target,catalog,source,null,download);
+    }
+
+    ReleasePicker(MainActivity activity,FirmwareReleases.Target target,FirmwareReleases.Catalog catalog,
+                  FirmwareReleases.Source source,DeviceFirmware detected,Download download) {
         this.activity=activity;this.target=target;this.assets=catalog.assets;this.download=download;
-        this.latestInstalled=catalog.latestInstalled;
+        this.latestInstalled=catalog.latestInstalled;this.detected=detected;
         inflater=activity.getLayoutInflater();
         content=(ScrollView)inflater.inflate(resource("release_catalog","layout"),null);
         AlertDialog.Builder builder=new AlertDialog.Builder(activity).setTitle(source.label).setView(content)
@@ -38,6 +46,13 @@ final class ReleasePicker {
         if(activity.factoryScreen()&&!target.uf2&&!target.webRepeater)
             builder.setNeutralButton("Репитер / Компаньон…",(window,which)->activity.chooseFactoryModel(true));
         dialog=builder.create();
+        recommendations=view(content,"catalog_recommendations");
+        recommendations.setVisibility(detected==null?View.GONE:View.VISIBLE);
+        recommendations.setChecked(activity.recommendationsEnabled(source));
+        recommendations.setOnCheckedChangeListener((button,checked)->{
+            activity.setRecommendations(source,checked);
+            render(selectedRole);
+        });
 
         TextView model=view(content,"catalog_model");
         TextView context=view(content,"catalog_context");
@@ -82,22 +97,24 @@ final class ReleasePicker {
     private void render(int role) {
         selectedRole=role;
         List<FirmwareReleases.Asset> filtered=FirmwareReleases.forChannel(assets,role,testChannel);
-        if(target.webRepeater||target.factory){
+        boolean plain=target.webRepeater||target.factory||detected==null||!recommendations.isChecked()||testChannel;
+        if(plain){
             view(content,"catalog_recommended").setVisibility(View.GONE);
             view(content,"catalog_more").setVisibility(View.GONE);
             TextView message=view(content,"catalog_message");
             message.setVisibility(filtered.isEmpty()?View.VISIBLE:View.GONE);
-            if(filtered.isEmpty())message.setText(noRecommendation(role,true));
+            if(filtered.isEmpty())message.setText(target.uf2&&role==0?noRecommendation(role,true):
+                "Файлов для выбранного списка нет.");
             LinearLayout rows=view(content,"catalog_entries");
             rows.removeAllViews();
             rows.setVisibility(filtered.isEmpty()?View.GONE:View.VISIBLE);
-            addRows(rows,filtered,"Прикрепить полный образ .mcfw");
+            addRows(rows,filtered,target.webRepeater||target.factory?"Прикрепить полный образ .mcfw":"Доступные файлы");
             return;
         }
         List<FirmwareReleases.Asset> updates=new ArrayList<>();
         List<FirmwareReleases.Asset> other=new ArrayList<>();
         for(FirmwareReleases.Asset asset:filtered){
-            if(target.updateIssue(asset).isEmpty())updates.add(asset);
+            if(detected.offers(asset))updates.add(asset);
             else other.add(asset);
         }
         FirmwareReleases.Asset recommended=updates.isEmpty()?null:updates.get(0);

@@ -36,6 +36,16 @@ final class DeviceFirmware {
         return null;
     }
 
+    FirmwareReleases.Asset stableRecommendation(List<FirmwareReleases.Asset> assets,FirmwareReleases.Source source){
+        FirmwareReleases.Asset newest=null;
+        for(FirmwareReleases.Asset asset:assets){
+            if(asset.source!=source||asset.prerelease||!offers(asset))continue;
+            if(newest==null||asset.build>newest.build||asset.build==newest.build&&
+                asset.format==FirmwareFormat.MCFD&&newest.format!=FirmwareFormat.MCFD)newest=asset;
+        }
+        return newest;
+    }
+
     boolean offers(FirmwareReleases.Asset asset){
         if(asset.board!=device.board||asset.role!=device.role||!FirmwareReleases.validAssetUrl(asset))return false;
         if(mode==1&&device.roots==0)return false;

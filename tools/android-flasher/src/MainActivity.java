@@ -35,8 +35,14 @@ public class MainActivity extends Activity {
         Uri uri;
         boolean useDefaultDownloads;
         EspBackup.RestoreScope scope;
-        EspBackupJob(UsbDevice target,String board,boolean restore){
+        String selectiveScope,role;
+        File staged;
+        EspBackupJob(UsbDevice target,String board,boolean restore,String selectiveScope,String role){
             this.target=target;this.board=board;this.restore=restore;
+            this.selectiveScope=selectiveScope;this.role=role;
+        }
+        synchronized File takeStage(){
+            File old=staged;staged=null;return old;
         }
     }
     private EspBackupJob pendingEspBackup;
@@ -792,7 +798,7 @@ public class MainActivity extends Activity {
         Ota.Device detected = checkedDeviceForSelection();
         if(isWifiWeb()&&Objects.equals(checkedWebEndpoint,endpoint()))details=WifiOtaUpload.PAGE_AVAILABLE;
         else if(usesUf2Drive()&&uf2Drive!=null)details=uf2Drive.info.summary();
-        else if(detected!=null)details=detected.summary();
+        else if(detected!=null&&mode()!=0)details=detected.summary();
         deviceDetails.setText(details);
         deviceDetails.setVisibility(details.isEmpty()?View.GONE:View.VISIBLE);
     }
@@ -877,10 +883,14 @@ public class MainActivity extends Activity {
         UsbDevice target=selectedUsbDevice();
         final Uri selected=file;
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Резервная копия / восстановление")
-            .setItems(new String[]{"Сохранить полную копию ESP…","Восстановить ESP из копии…",
+            .setItems(new String[]{"Сохранить полную копию ESP…","Сохранить только ключ ноды…",
+                    "Сохранить только настройки…","Восстановить ESP из копии…",
                     "Восстановить прошивку без полной очистки…","Выбрать модель вручную…"},(d,which)->{
-                if(which<2){openEspBackup(which==1);return;}
-                if(which==3){openManualUsb();return;}
+                if(which==0){openEspBackup(false,null);return;}
+                if(which==1){openEspBackup(false,EspSelectiveBackup.KEY);return;}
+                if(which==2){openEspBackup(false,EspSelectiveBackup.SETTINGS);return;}
+                if(which==3){openEspBackup(true,null);return;}
+                if(which==5){openManualUsb();return;}
                 FirmwareFormat format=FirmwareFormat.fromName(displayName);
                 if(target==null||isUsbDisk(target)||selected==null||
                         (format!=FirmwareFormat.MCFW&&format!=FirmwareFormat.BIN)){
@@ -896,41 +906,81 @@ public class MainActivity extends Activity {
             &&current.getDeviceId()==job.target.getDeviceId()&&current.getDeviceName().equals(job.target.getDeviceName());
     }
 
-    private void openEspBackup(boolean restore){
+    private static String detectedEspRole(Ota.Device device){
+        if(device==null||device.textOnly)return null;
+        return device.role==FirmwareReleases.REPEATER?"repeater":
+            device.role==FirmwareReleases.COMPANION?"companion":null;
+    }
+
+    private void openEspBackup(boolean restore,String scope){
         if(busy||mode()!=0||usesUf2Drive())return;
         UsbDevice target=selectedUsbDevice();
         if(target==null||isUsbDisk(target)){noticeFirmware("Сначала выберите USB-устройство ESP.");return;}
+        Ota.Device checked=checkedDeviceForSelection();
+        if(checked!=null&&(checked.board==4||checked.board==5||checked.board==7||checked.board==9||checked.board==10||
+            checked.textOnly&&DfuBoard.fromUsbIdentity(checked.model,"")!=null)){
+            noticeFirmware("Этот раздел только для ESP32. Выбрана плата nRF52; её данные здесь не читаются и не записываются.");
+            return;
+        }
         EditText text=new EditText(this);
         text.setSingleLine(true);
         text.setHint("Модель и ревизия по маркировке");
         text.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(100)});
-        new AlertDialog.Builder(this).setTitle(restore?"Восстановление ESP из копии":"Полная копия ESP")
-            .setMessage(restore?"Сверьте модель и ревизию платы назначения. Затем выберите файл копии и способ восстановления. Ключ копии не должен одновременно использоваться двумя нодами."
-                               :"Укажите модель и ревизию. Будет только чтение основной флеш-памяти; нода перезапустится в загрузчик. Копия без пароля может содержать секретные данные.")
+        String title=restore?"Восстановление ESP из копии":
+            EspSelectiveBackup.KEY.equals(scope)?"Копия ключа ноды":
+            EspSelectiveBackup.SETTINGS.equals(scope)?"Копия настроек":"Полная копия ESP";
+        String message=restore?"Сверьте модель и ревизию платы назначения. Выборочная копия восстанавливает только записанные в ней данные. Ключ копии не должен одновременно использоваться двумя нодами.":
+            EspSelectiveBackup.KEY.equals(scope)?"Будет сохранён только ключ ноды, без настроек. Файл не зашифрован. Храните его в закрытом месте.":
+            EspSelectiveBackup.SETTINGS.equals(scope)?"Будут сохранены настройки MeshCore RS без ключа ноды и Bluetooth-сопряжений. Файл не зашифрован и может содержать секретные настройки.":
+            "Укажите модель и ревизию. Будет только чтение основной флеш-памяти; нода перезапустится в загрузчик. Копия без пароля может содержать секретные данные.";
+        new AlertDialog.Builder(this).setTitle(title).setMessage(message)
             .setView(text).setNegativeButton("Отмена",null)
             .setPositiveButton(restore?"Выбрать копию":"Сохранить копию",(d,n)->{
                 try{
-                    EspBackupJob j=new EspBackupJob(target,EspBackup.label(text.getText().toString()),restore);
-                    if(busy||!sameEspBackupTarget(j))return;
-                    if(!restore&&Build.VERSION.SDK_INT>=29){
-                        AlertDialog save=new AlertDialog.Builder(this).setTitle("Куда сохранить копию?")
-                            .setItems(new String[]{"Загрузки / ota-app / Backups","Выбрать папку вручную…"},(window,index)->{
-                                if(busy||!sameEspBackupTarget(j))return;
-                                if(index==0){
-                                    j.useDefaultDownloads=true;
-                                    pendingEspBackup=j;
-                                    permission(j.target,"esp-backup");
-                                }else launchEspBackupPicker(j);
+                    String role=scope==null?null:detectedEspRole(checkedDeviceForSelection());
+                    EspBackupJob job=new EspBackupJob(target,EspBackup.label(text.getText().toString()),restore,scope,role);
+                    if(busy||!sameEspBackupTarget(job))return;
+                    if(scope!=null&&role==null){
+                        new AlertDialog.Builder(this).setTitle("Роль MeshCore RS на плате").setItems(
+                            new String[]{"Репитер","Компаньон"},(window,index)->{
+                                if(busy||!sameEspBackupTarget(job))return;
+                                job.role=index==0?"repeater":"companion";
+                                chooseEspBackupLocation(job);
                             }).setNegativeButton("Отмена",null).show();
-                        NotoText.apply(save.getWindow().getDecorView());
-                    }else launchEspBackupPicker(j);
-                }catch(Exception e){pendingEspBackup=null;idle();noticeFirmware(e.getMessage());}
+                    }else chooseEspBackupLocation(job);
+                }catch(Exception e){discardEspBackup();idle();noticeFirmware(e.getMessage());}
             }).show();
     }
 
-    private static String espBackupName(){
+    private void chooseEspBackupLocation(EspBackupJob job){
+        if(busy||!sameEspBackupTarget(job))return;
+        // A plaintext private key always requires explicitly choosing the local destination.
+        if(!job.restore&&!EspSelectiveBackup.KEY.equals(job.selectiveScope)&&Build.VERSION.SDK_INT>=29){
+            AlertDialog save=new AlertDialog.Builder(this).setTitle("Куда сохранить копию?")
+                .setItems(new String[]{"Загрузки / ota-app / Backups","Выбрать папку вручную…"},(window,index)->{
+                    if(busy||!sameEspBackupTarget(job))return;
+                    if(index==0){
+                        job.useDefaultDownloads=true;
+                        pendingEspBackup=job;
+                        permission(job.target,"esp-backup");
+                    }else launchEspBackupPicker(job);
+                }).setNegativeButton("Отмена",null).show();
+            NotoText.apply(save.getWindow().getDecorView());
+        }else launchEspBackupPicker(job);
+    }
+
+    private static String espBackupName(EspBackupJob job){
         String stamp=new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date());
-        return "meshcore-esp-"+stamp+"-"+UUID.randomUUID().toString().substring(0,8)+".mcobak";
+        String type=job.selectiveScope==null?"full":job.selectiveScope;
+        return "meshcore-esp-"+type+"-"+stamp+"-"+UUID.randomUUID().toString().substring(0,8)+".mcobak";
+    }
+
+    private void discardEspBackup(){
+        EspBackupJob job=pendingEspBackup;pendingEspBackup=null;
+        if(job!=null){
+            File old=job.takeStage();
+            if(old!=null)old.delete();
+        }
     }
 
     private void launchEspBackupPicker(EspBackupJob job){
@@ -939,7 +989,7 @@ public class MainActivity extends Activity {
             Intent picker=new Intent(job.restore?Intent.ACTION_OPEN_DOCUMENT:Intent.ACTION_CREATE_DOCUMENT)
                 .setType(job.restore?"*/*":"application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE)
                 .putExtra(Intent.EXTRA_LOCAL_ONLY,true);
-            if(!job.restore)picker.putExtra(Intent.EXTRA_TITLE,espBackupName());
+            if(!job.restore)picker.putExtra(Intent.EXTRA_TITLE,espBackupName(job));
             if(Build.VERSION.SDK_INT>=26){
                 picker.putExtra(DocumentsContract.EXTRA_INITIAL_URI,DocumentsContract.buildDocumentUri(
                     "com.android.externalstorage.documents","primary:Download/ota-app/Backups"));
@@ -947,41 +997,95 @@ public class MainActivity extends Activity {
             pendingEspBackup=job;
             busy=true;controls();
             startActivityForResult(picker,ESP_BACKUP_FILE);
-        }catch(RuntimeException e){pendingEspBackup=null;idle();noticeFirmware(e.getMessage());}
+        }catch(RuntimeException e){discardEspBackup();idle();noticeFirmware(e.getMessage());}
     }
 
     private void pickedEspBackup(int result,Intent intent) {
-        EspBackupJob j=pendingEspBackup;
-        if(j==null||result!=RESULT_OK||intent==null||intent.getData()==null||!sameEspBackupTarget(j)){
-            pendingEspBackup=null;idle();return;
+        EspBackupJob job=pendingEspBackup;
+        if(job==null||result!=RESULT_OK||intent==null||intent.getData()==null||!sameEspBackupTarget(job)){
+            discardEspBackup();idle();return;
         }
-        j.uri=intent.getData();
-        if(!j.restore){permission(j.target,"esp-backup");return;}
+        job.uri=intent.getData();
+        if(!job.restore){permission(job.target,"esp-backup");return;}
+        new Thread(()->{
+            File staged=null;
+            try{
+                staged=File.createTempFile("esp-restore-",".mcobak",getCacheDir());
+                try(InputStream in=getContentResolver().openInputStream(job.uri);OutputStream out=new FileOutputStream(staged)){
+                    EspBackup.copy(in,out,EspBackup.LIMIT+1048576L);
+                }
+                boolean selective=EspSelectiveBackup.isSelective(staged);
+                org.json.JSONObject manifest=selective?EspSelectiveBackup.checked(staged):null;
+                String scope=selective?manifest.getString("scope"):null;
+                String role=selective?manifest.getString("role"):null;
+                if(selective)Ota.need(EspBackup.label(job.board).equalsIgnoreCase(manifest.getString("board")),
+                    "Модель или ревизия в копии не совпадает. Запись не начата.");
+                final File local=staged;staged=null;
+                runOnUiThread(()->{
+                    if(isDestroyed()||pendingEspBackup!=job||!sameEspBackupTarget(job)){
+                        local.delete();
+                        if(!isDestroyed()){discardEspBackup();idle();}
+                        return;
+                    }
+                    String detected=detectedEspRole(checkedDeviceForSelection());
+                    if(selective&&detected!=null&&!detected.equals(role)){
+                        local.delete();discardEspBackup();idle();
+                        noticeFirmware("Роль платы и роль выборочной копии различаются. Запись не начата.");
+                        return;
+                    }
+                    synchronized(job){job.staged=local;}
+                    job.selectiveScope=scope;
+                    job.role=role;
+                    if(selective)confirmEspRestore(job);
+                    else offerLegacyEspRestore(job);
+                });
+            }catch(Exception e){
+                runOnUiThread(()->{
+                    if(isDestroyed())return;
+                    discardEspBackup();idle();noticeFirmware(e.getMessage()==null?"Не удалось прочитать копию.":e.getMessage());
+                });
+            }finally{if(staged!=null)staged.delete();}
+        },"ESP backup preflight").start();
+    }
+
+    private void offerLegacyEspRestore(EspBackupJob job){
         AlertDialog choose=new AlertDialog.Builder(this).setTitle("Что восстановить?")
-            .setItems(new String[]{"Только настройки и ключи","Полностью"},(d,which)->{
-                if(pendingEspBackup!=j||!sameEspBackupTarget(j)){pendingEspBackup=null;idle();return;}
-                j.scope=which==0?EspBackup.RestoreScope.SETTINGS:EspBackup.RestoreScope.FULL;
-                confirmEspRestore(j);
-            })
-            .setNegativeButton("Отмена",(d,n)->{pendingEspBackup=null;idle();})
-            .create();
-        choose.setOnCancelListener(d->{pendingEspBackup=null;idle();});
+            .setItems(new String[]{"Настройки и ключи вместе","Полностью"},(d,which)->{
+                if(pendingEspBackup!=job||!sameEspBackupTarget(job)){discardEspBackup();idle();return;}
+                job.scope=which==0?EspBackup.RestoreScope.SETTINGS:EspBackup.RestoreScope.FULL;
+                confirmEspRestore(job);
+            }).setNegativeButton("Отмена",(d,n)->{discardEspBackup();idle();}).create();
+        choose.setOnCancelListener(d->{discardEspBackup();idle();});
         choose.show();
         NotoText.apply(choose.getWindow().getDecorView());
     }
 
-    private void confirmEspRestore(EspBackupJob j){
-        boolean full=j.scope==EspBackup.RestoreScope.FULL;
-        String scope=full?"Вся флеш-память выбранной платы будет заменена: прошивка, настройки и ключи."
-            :"Будут заменены только настройки и ключи. Прошивка, загрузчик, разметка и выбор слота не изменятся. Нужна та же активная сборка MeshCore и совпадающая поддерживаемая разметка.";
-        AlertDialog confirm=new AlertDialog.Builder(this).setTitle(full?"Восстановить плату полностью?":"Восстановить настройки и ключи?")
-            .setMessage(scope+"\n\nПлата: "+j.board+"\nОтключите исходную ноду от этой сети. Не отключайте питание или кабель во время записи.")
-            .setNegativeButton("Отмена",(d,n)->{pendingEspBackup=null;idle();})
+    private void confirmEspRestore(EspBackupJob job){
+        boolean full=job.scope==EspBackup.RestoreScope.FULL;
+        boolean key=EspSelectiveBackup.KEY.equals(job.selectiveScope);
+        boolean settings=EspSelectiveBackup.SETTINGS.equals(job.selectiveScope);
+        String scope=full?"Вся флеш-память выбранной платы будет заменена: прошивка, настройки и ключи.":
+            key?"Будет заменён только ключ ноды. Настройки и прошивка не изменятся.":
+            settings?"Будут восстановлены только настройки MeshCore RS. Ключ ноды, сопряжения и прошивка не изменятся.":
+            "Будут заменены настройки и ключи вместе. Прошивка, загрузчик, разметка и выбор слота не изменятся.";
+        String checks=full?"":" Нужны та же активная сборка MeshCore RS и совпадающая поддерживаемая разметка.";
+        String title=full?"Восстановить плату полностью?":key?"Восстановить только ключ ноды?":
+            settings?"Восстановить только настройки?":"Восстановить настройки и ключи?";
+        String role=job.role==null?"":" · "+("repeater".equals(job.role)?"репитер":"компаньон");
+        String identityWarning=settings?"":"Отключите исходную ноду от этой сети. ";
+        AlertDialog confirm=new AlertDialog.Builder(this).setTitle(title)
+            .setMessage(scope+checks+"\n\nПлата: "+job.board+role+"\n"+identityWarning+
+                "Не отключайте питание или кабель во время записи.")
+            .setNegativeButton("Отмена",(d,n)->{discardEspBackup();idle();})
             .setPositiveButton("Восстановить",(d,n)->{
-                if(pendingEspBackup!=j||j.scope==null||!sameEspBackupTarget(j)){pendingEspBackup=null;idle();return;}
-                permission(j.target,"esp-backup");
+                String current=detectedEspRole(checkedDeviceForSelection());
+                if(pendingEspBackup!=job||job.scope==null&&job.selectiveScope==null||!sameEspBackupTarget(job)||
+                    job.role!=null&&current!=null&&!job.role.equals(current)){
+                    discardEspBackup();idle();return;
+                }
+                permission(job.target,"esp-backup");
             }).create();
-        confirm.setOnCancelListener(d->{pendingEspBackup=null;idle();});
+        confirm.setOnCancelListener(d->{discardEspBackup();idle();});
         confirm.show();
         NotoText.apply(confirm.getWindow().getDecorView());
     }
@@ -995,7 +1099,7 @@ public class MainActivity extends Activity {
         }
         Ota.need(Build.VERSION.SDK_INT>=29,"На этой версии Android выберите папку вручную.");
         ContentValues values=new ContentValues();
-        values.put(MediaStore.MediaColumns.DISPLAY_NAME,espBackupName());
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME,espBackupName(job));
         values.put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream");
         values.put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/ota-app/Backups");
         values.put(MediaStore.MediaColumns.IS_PENDING,1);
@@ -1022,24 +1126,29 @@ public class MainActivity extends Activity {
     }
 
     private void performEspBackup(EspInstall esp,EspBackupJob job)throws Exception {
-        File archive=File.createTempFile("esp-copy-",".mcobak",getCacheDir());
+        File archive=job.restore?job.takeStage():File.createTempFile("esp-copy-",".mcobak",getCacheDir());
+        Ota.need(archive!=null,"Проверенная копия недоступна. Выберите её заново.");
         File raw=null;
         try{
-            org.json.JSONObject m;
+            org.json.JSONObject manifest;
             if(job.restore){
-                raw=File.createTempFile("esp-restore-",".bin",getCacheDir());
-                try(InputStream in=getContentResolver().openInputStream(job.uri);OutputStream out=new FileOutputStream(archive)){
-                    EspBackup.copy(in,out,EspBackup.LIMIT+1048576L);
+                if(job.selectiveScope!=null){
+                    manifest=EspSelectiveBackup.checked(archive);
+                    Ota.need(job.selectiveScope.equals(manifest.getString("scope")),"Тип копии изменился.");
+                    EspSelectiveBackup.restore(esp,archive,job.board,job.role,reportProgress());
+                }else{
+                    raw=File.createTempFile("esp-restore-",".bin",getCacheDir());
+                    manifest=EspBackup.checked(archive,raw);
+                    EspBackup.restore(esp,raw,manifest,job.board,job.scope,reportProgress());
                 }
-                m=EspBackup.checked(archive,raw);
-                EspBackup.restore(esp,raw,m,job.board,job.scope,reportProgress());
             }else{
-                m=EspBackup.save(esp,archive,job.board,reportProgress());
+                manifest=job.selectiveScope==null?EspBackup.save(esp,archive,job.board,reportProgress()):
+                    EspSelectiveBackup.save(esp,archive,job.board,job.selectiveScope,job.role,reportProgress());
                 exportEspBackup(archive,job);
             }
             line((job.restore?"Запись проверена. Запуск платы проверьте отдельно. ":
                     job.useDefaultDownloads?"Копия сохранена: Загрузки / ota-app / Backups. ":"Копия сохранена и проверена. ")
-                +m.getString("chip")+" · "+m.getInt("size")+" байт.");
+                +manifest.getString("chip")+".");
         }finally{archive.delete();if(raw!=null)raw.delete();}
     }
 
@@ -1734,7 +1843,11 @@ public class MainActivity extends Activity {
         },"Heltec Wi-Fi OTA").start();
     }
 
-    void ask(String op){ask(op,null);}
+    void ask(String op){
+        CatalogSelection selection=!(op.equals("info")||op.equals("catalog"))&&attachedCatalog!=null&&Objects.equals(attachedCatalog.file,file)?
+            attachedCatalog:null;
+        if(selection==null||allowCatalogWrite(selection))ask(op,selection);
+    }
 
     private void ask(String op,CatalogSelection selection){
         if(busy)return;
@@ -2019,19 +2132,51 @@ public class MainActivity extends Activity {
         },"UF2-USB").start();
     }
 
+    private static final class ConsolePortChoice{
+        final UsbDevice device;
+        final int index;
+        final String label;
+        ConsolePortChoice(UsbDevice device,int index,String label){
+            this.device=device;this.index=index;this.label=label;
+        }
+    }
+
     private void openTextConsole() {
         if(busy||mode()!=0||usesUf2Drive()||console!=null)return;
-        UsbDevice target=selectedUsbDevice();
-        if(target==null&&drivers.size()==1)target=drivers.get(0).getDevice();
-        if(target==null){
-            new AlertDialog.Builder(this).setMessage("Сначала выберите USB-устройство из списка.")
-                .setPositiveButton("OK",null).show();
+        handler.removeCallbacks(autoCheck);
+        UsbDevice preferred=selectedUsbDevice();
+        List<ConsolePortChoice> choices=new ArrayList<>();
+        for(UsbSerialDriver candidate:UsbSerialProber.getDefaultProber().findAllDrivers(usb)){
+            UsbDevice device=candidate.getDevice();
+            if(isUsbDisk(device)||preferred!=null&&!usbSelectionKey(device).equals(usbSelectionKey(preferred)))continue;
+            String name=usbModelLabels.get(device.getDeviceName());
+            if(name==null)name=device.getProductName();
+            if(name==null)name="USB Serial";
+            for(int i=0;i<candidate.getPorts().size();i++){
+                String label=String.format(Locale.ROOT,"%s · %04X:%04X · порт %d\n%s",name,
+                    device.getVendorId(),device.getProductId(),i+1,device.getDeviceName());
+                choices.add(new ConsolePortChoice(device,i,label));
+            }
+        }
+        if(choices.isEmpty()){noticeFirmware("Подключите USB-устройство с последовательным портом.");return;}
+        if(choices.size()==1){startTextConsole(choices.get(0));return;}
+        String[] names=new String[choices.size()];
+        for(int i=0;i<choices.size();i++)names[i]=choices.get(i).label;
+        new AlertDialog.Builder(this).setTitle("Порт USB-консоли").setItems(names,(dialog,index)->
+            startTextConsole(choices.get(index))).setNegativeButton("Отмена",null).show();
+    }
+
+    private void startTextConsole(ConsolePortChoice choice){
+        if(busy||mode()!=0||usesUf2Drive()||console!=null)return;
+        UsbDevice current=usb.getDeviceList().get(choice.device.getDeviceName());
+        if(current==null||isUsbDisk(current)||!usbSelectionKey(choice.device).equals(usbSelectionKey(current))){
+            noticeFirmware("USB-порт отключился. Откройте консоль заново.");
             return;
         }
-        if(isUsbDisk(target))return;
+        handler.removeCallbacks(autoCheck);
         busy=true;
         controls();
-        console=new UsbTextConsole(this,target,handler);
+        console=new UsbTextConsole(this,current,choice.index,handler);
         console.show();
     }
 
@@ -2232,7 +2377,7 @@ public class MainActivity extends Activity {
                         final boolean ok=installed;
                         runOnUiThread(()->{
                             if(isDestroyed())return;
-                            checkedDevice=null;autoCheckedEndpoint=null;pendingEspBackup=null;
+                            checkedDevice=null;autoCheckedEndpoint=null;discardEspBackup();
                             if(ok)finishProgress(backupJob.restore?"Запись проверена":"Копия сохранена");
                             else failProgress();
                             idle();
@@ -2374,7 +2519,7 @@ public class MainActivity extends Activity {
         return firmware;
     }
     void idle(){
-        pendingEspBackup=null;
+        discardEspBackup();
         if (busy) saveJournal();
         reportFile = "";
         busy=false;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);refresh();
@@ -2417,6 +2562,8 @@ public class MainActivity extends Activity {
     private TextView deviceUpdateSummary;
     private Button deviceUpdateInstall,deviceUpdateArchive,devicePrepareOffline;
     private DeviceFirmware catalogDevice;
+    private CatalogSelection attachedCatalog;
+    private final EnumMap<FirmwareReleases.Source,Boolean> recommendationState=new EnumMap<>(FirmwareReleases.Source.class);
     private FirmwareReleases.Target catalogTarget;
     private FirmwareReleases.Source deviceCatalogSource=FirmwareReleases.Source.MESHCORE_RS;
     private FirmwareReleases.Catalog deviceCatalog=new FirmwareReleases.Catalog(Collections.emptyList(),false);
@@ -2427,11 +2574,22 @@ public class MainActivity extends Activity {
         CatalogSelection(DeviceFirmware context,Uri file){this.context=context;this.file=file;}
     }
 
+    boolean recommendationsEnabled(FirmwareReleases.Source source){
+        return !Boolean.FALSE.equals(recommendationState.get(source));
+    }
+
+    void setRecommendations(FirmwareReleases.Source source,boolean enabled){
+        recommendationState.put(source,enabled);
+        renderDeviceCatalog();
+    }
+
+    DeviceFirmware catalogRecommendationContext(){return currentFirmware();}
+
     private DeviceFirmware currentFirmware(){
         if(mode()==3||usesUf2Drive())return null;
         Ota.Device device=checkedDeviceForSelection();
         String selected=endpoint();
-        if(device==null||selected==null||device.board<=0||
+        if(device==null||device.textOnly||selected==null||device.board<=0||
                 device.board>=FirmwareLibrary.MODELS.length||
                 (device.role!=FirmwareReleases.REPEATER&&device.role!=FirmwareReleases.COMPANION)||
                 device.build==0)return null;
@@ -2459,10 +2617,10 @@ public class MainActivity extends Activity {
         DeviceFirmware current=currentFirmware();
         devicePrepareOffline.setVisibility(current==null?View.GONE:View.VISIBLE);
         devicePrepareOffline.setEnabled(!busy);
-        boolean valid=sameFirmware(catalogDevice);
+        boolean valid=sameFirmware(catalogDevice)&&recommendationsEnabled(deviceCatalogSource);
         deviceUpdateCard.setVisibility(valid?View.VISIBLE:View.GONE);
         if(!valid)return;
-        FirmwareReleases.Asset stable=catalogDevice.stableRecommendation(deviceCatalog.assets);
+        FirmwareReleases.Asset stable=catalogDevice.stableRecommendation(deviceCatalog.assets,deviceCatalogSource);
         String result=stable==null?(deviceCatalog.latestInstalled?
             "Установлена последняя версия":missingFirmwareText(catalogDevice,false)):
             (stable.format==FirmwareFormat.MCFD?"":catalogDevice.currentBuild()+" → r"+stable.build+" · ")+
@@ -2487,7 +2645,7 @@ public class MainActivity extends Activity {
     private void showCatalogArchive(){
         if(busy||!sameFirmware(catalogDevice))return;
         DeviceFirmware context=catalogDevice;
-        new ReleasePicker(this,catalogTarget,deviceCatalog,deviceCatalogSource,asset->{
+        new ReleasePicker(this,catalogTarget,deviceCatalog,deviceCatalogSource,context,asset->{
             if(sameFirmware(context))downloadRelease(asset);
             else noticeFirmware("Плата изменилась. Откройте каталог заново.");
         }).show();
@@ -2495,7 +2653,7 @@ public class MainActivity extends Activity {
 
     private void startSuggestedUpdate(){
         if(busy||!sameFirmware(catalogDevice))return;
-        FirmwareReleases.Asset stable=catalogDevice.stableRecommendation(deviceCatalog.assets);
+        FirmwareReleases.Asset stable=catalogDevice.stableRecommendation(deviceCatalog.assets,deviceCatalogSource);
         if(stable!=null)downloadForDevice(catalogDevice,stable,true);
     }
 
@@ -2528,8 +2686,8 @@ public class MainActivity extends Activity {
                 noticeFirmware("Файл сохранён, но устройство изменилось. Обновление не запущено.");
                 return;
             }
-            if(updateAfterDownload)selectReadyFirmware(context,ready,true);
-            else noticeFirmware("Проверено и сохранено офлайн для "+context.label()+":\n"+ready.label);
+            selectReadyFirmware(context,ready,updateAfterDownload);
+            if(!updateAfterDownload)line("Совместимый файл выбран. Запись не выполнялась.");
         });
     }
 
@@ -2539,6 +2697,7 @@ public class MainActivity extends Activity {
             return;
         }
         file=Uri.fromFile(ready.file);
+        attachedCatalog=new CatalogSelection(context,file);
         if(context.mode==1||context.mode==2){
             inspectedFile=file;
             inspectedImage=ready.image;
@@ -2591,14 +2750,6 @@ public class MainActivity extends Activity {
         if(!busy)chooseNormalReleaseSource();
     }
 
-    void recommendUsbRelease(FirmwareReleases.Source source){
-        Ota.Device current=checkedDeviceForSelection();
-        if(factoryScreen()&&current!=null&&!current.textOnly&&current.build!=0){
-            catalogSource=source;
-            ask("catalog");
-        }
-    }
-
     private void chooseNormalReleaseSource(){
         new AlertDialog.Builder(this).setTitle("Источник прошивок")
             .setItems(mode()==0&&!usesUf2Drive()?FirmwareReleases.Source.githubLabels():FirmwareReleases.Source.labels(),
@@ -2628,10 +2779,23 @@ public class MainActivity extends Activity {
         DfuBoard board=selectedDfuBoard();
         if(board!=null)loadReleases(FirmwareReleases.Target.uf2(board));
     }
-    void downloadExternal(ExternalFirmware.FileEntry file){
-        withDownloadsAccess(()->libraryWork("Скачивание из "+file.source.label,true,
-            ()->ExternalFirmware.save(this,file,reportProgress()),
-            path->line("Файл сохранён: "+path)));
+    void downloadExternal(ExternalFirmware.FileEntry asset){
+        if(!factoryScreen())return;
+        CatalogDownload request=new CatalogDownload(null);
+        withDownloadsAccess(()->{
+            if(!request.current()||!factoryScreen())return;
+            libraryWork("Скачивание из "+asset.source.label,true,"Файл сохранён",
+                ()->ExternalFirmware.saveForUsb(this,asset,request.active==null?null:request.active.device,reportProgress()),
+                saved->{
+                    line("Файл сохранён: "+saved.path);
+                    if(saved.ready==null){line("Файл не выбран. "+saved.issue);return;}
+                    if(!request.current()||!factoryScreen()){line("Порт или режим изменились. Файл не выбран.");return;}
+                    file=Uri.fromFile(saved.ready);
+                    attachedCatalog=new CatalogSelection(request.active,file);
+                    showFile();controls();
+                    line("Совместимый файл выбран для USB. Запись не выполнялась.");
+                });
+        });
     }
 
     void loadReleases(FirmwareReleases.Target target){
@@ -2654,35 +2818,107 @@ public class MainActivity extends Activity {
                         noticeFirmware("Устройство сменилось. Снова нажмите «Из GitHub».");
                         return;
                     }
-                    if(!target.uf2&&sameFirmware(requestedDevice)){
-                        catalogDevice=requestedDevice;catalogTarget=target;deviceCatalog=catalog;deviceCatalogSource=source;
+                    DeviceFirmware confirmed=!target.uf2&&sameFirmware(requestedDevice)?requestedDevice:null;
+                    if(confirmed!=null){
+                        catalogDevice=confirmed;catalogTarget=target;deviceCatalog=catalog;deviceCatalogSource=source;
                         renderDeviceCatalog();
-                    }else new ReleasePicker(this,target,catalog,source,asset->{
-                        if(!target.factory||factoryScreen())downloadRelease(asset);
+                    }
+                    new ReleasePicker(this,target,catalog,source,confirmed,asset->{
+                        if(!target.factory||factoryScreen())downloadRelease(asset,target);
                     }).show();
                 });
             }catch(Exception e){line("Каталог GitHub: "+e.getMessage());runOnUiThread(()->{if(!isDestroyed()){failProgress();idle();}});}
         },"Firmware-releases").start();
     }
-    void downloadRelease(FirmwareReleases.Asset asset){
-        withDownloadsAccess(()->downloadReleaseReady(asset));
-    }
+    void downloadRelease(FirmwareReleases.Asset asset){downloadRelease(asset,null);}
 
-    private void downloadReleaseReady(FirmwareReleases.Asset asset){
+    private final class CatalogDownload {
+        final FirmwareReleases.Target expected;
+        final DeviceFirmware active=currentFirmware();
+        final int transport=mode(),generation=usbDiskGeneration;
         final boolean web=isWifiWeb();
         final int board=web?webBoard():0;
-        if(busy||(web&&!FirmwareReleases.webRepeaterAsset(asset,board)))return;
+        final DfuBoard loader=transport==3?selectedDfuBoard():uf2Drive==null?null:uf2Drive.info.board;
+        final String endpoint=MainActivity.this.endpoint();
+        final String usbPort=usbSelectionKey(selectedUsbDevice());
+
+        CatalogDownload(FirmwareReleases.Target expected){this.expected=expected;}
+
+        boolean current(){
+            return transport==mode()&&web==isWifiWeb()&&(!web||webBoard()==board)&&
+                (transport!=0||generation==usbDiskGeneration&&Objects.equals(usbPort,usbSelectionKey(selectedUsbDevice())))&&
+                (transport!=3||loader==selectedDfuBoard())&&Objects.equals(endpoint,MainActivity.this.endpoint())&&
+                (active==null||sameFirmware(active));
+        }
+    }
+
+    private void downloadRelease(FirmwareReleases.Asset asset,FirmwareReleases.Target expected){
+        if(busy)return;
+        CatalogDownload context=new CatalogDownload(expected);
+        withDownloadsAccess(()->downloadReleaseReady(asset,context));
+    }
+
+    private ReadyForDevice checkDownloadedAttachment(FirmwareReleases.Asset asset,CatalogDownload context,File downloaded)throws Exception{
+        FirmwareReleases.Target target=context.expected;
+        Ota.need(asset.format.supportsMode(context.transport),"Формат не подходит для текущего подключения.");
+        if(target!=null){
+            Ota.need(FirmwareReleases.BOARDS[asset.board].equals(target.board)&&
+                (target.uf2||asset.role==target.role),"Файл для другой платы или роли.");
+        }
+        Uri location=Uri.fromFile(downloaded);
+        if(context.web){
+            Ota.need(FirmwareReleases.webRepeaterAsset(asset,context.board),"Нужен полный образ выбранного репитера.");
+            WifiOtaUpload.validate(readFile(location),context.board);
+        }else if(asset.format==FirmwareFormat.UF2){
+            Ota.need(context.loader!=null&&FirmwareReleases.BOARDS[asset.board].equals(context.loader.releaseName),
+                "Сначала укажите совместимый nRF-загрузчик.");
+        }else if(target!=null&&target.factory){
+            Ota.need(context.active==null||context.active.device.board==asset.board&&context.active.device.role==asset.role,
+                "Подтверждённая плата или роль отличается от выбранной.");
+            EspInstall.requireManualTarget(readOtaFirmware(location,asset.format),asset.board,asset.role);
+        }else if(context.active!=null){
+            return validateForDevice(context.active,asset.format,asset.build,asset.base,downloaded,asset.tag);
+        }else{
+            // A full container may be prepared without discovering a USB board.
+            // Do not assume compatibility of a delta, BLE file or bootloader image.
+            Ota.need(context.transport==0&&asset.format==FirmwareFormat.MCFW,
+                "Совместимость без проверки устройства не подтверждена.");
+            FirmwareReleases.validateFirmware(asset.format,asset.board,asset.role,asset.build,
+                readOtaFirmware(location,asset.format));
+        }
+        return new ReadyForDevice(downloaded,null,asset.tag);
+    }
+
+    private void downloadReleaseReady(FirmwareReleases.Asset asset,CatalogDownload context){
+        if(busy||!context.current()||(context.web&&!FirmwareReleases.webRepeaterAsset(asset,context.board)))return;
         busy=true;controls();line("Загрузка "+asset.name+"…");
         beginProgress("Подключение к GitHub");
         new Thread(()->{
             try{
                 File downloaded=storeWithPublicCopy(asset,reportProgress());
-                if(web)WifiOtaUpload.validate(readFile(Uri.fromFile(downloaded)),board);
+                ReadyForDevice selected=null;
+                String reason="";
+                try{selected=checkDownloadedAttachment(asset,context,downloaded);}
+                catch(Exception incompatible){reason=incompatible.getMessage()==null?"Совместимость не подтверждена.":incompatible.getMessage();}
+                final ReadyForDevice ready=selected;
+                final String issue=reason;
                 runOnUiThread(()->{
                     if(isDestroyed())return;
-                    file=Uri.fromFile(downloaded);showFile();
                     finishProgress("Прошивка загружена");
-                    line("Загружено "+asset.tag+". Файл выбран для прошивки.");idle();
+                    if(!context.current()){
+                        line("Файл сохранён. Плата или режим изменились, файл не выбран.");
+                    }else if(ready==null){
+                        line("Файл сохранён без выбора. "+issue);
+                    }else{
+                        file=Uri.fromFile(ready.file);
+                        attachedCatalog=ready.image!=null&&context.active!=null?new CatalogSelection(context.active,file):null;
+                        if(ready.image!=null&&(context.transport==1||context.transport==2)){
+                            inspectedFile=file;inspectedImage=ready.image;inspectionError="";
+                        }
+                        showFile();
+                        line("Файл выбран для текущего режима. Запись не выполнялась.");
+                    }
+                    idle();
                 });
             }catch(Exception e){line("Ошибка загрузки: "+e.getMessage());runOnUiThread(()->{if(!isDestroyed()){failProgress();idle();}});}
         },"Firmware-download").start();
@@ -2863,6 +3099,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy(){
+        discardEspBackup();
         if(console!=null)console.detach();
         cancelWifiDiscovery();
         stopScan();
