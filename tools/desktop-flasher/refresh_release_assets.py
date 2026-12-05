@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 
 REPO = "AVA55LV/meshcore-rs"
 TAG = "ota-app-v1.4.1"
+DRAFT_ID = 470165945
 DRAFT_URL = "https://github.com/" + REPO + "/releases/tag/untagged-45659c92332ff0a233b8"
 ORIGINAL_TARGETS = ("ee86b0a28b2d66621b990842db5fc14be2ea5c38", "d263a08cf6321ac4ff859a7431905628bc2c8307", "f7b7aee4204c1591f7952ccf3324bfe6ca3ada50", "53c2e02c3d58df9adb81a341782f866186b2a183")
 NOTE = "- В Wi-Fi-режиме «Репитер» все шесть цифр одноразового кода видны при вводе; код не сохраняется в журнале." + "\n- При установке ESP со стиранием можно выбрать полный образ из GitHub, офлайн-библиотеки или с диска; выбор файла не запускает запись. Кнопка обновления неактивна без подходящего файла." + "\n- В USB-каталоге и офлайн-библиотеке можно выбрать роль. В справке есть проверка опубликованной версии OTA-приложения." + "\n- В списке USB отдельно показано имя интерфейса Espressif, COM-порт не дублируется. Модель платы подтверждается после проверки, а не по USB-идентификатору." + "\n- Программа показывает USB-порты и автоматически выбирает единственную ответившую USB-ноду. Если ответили несколько, устройство выбирается вручную."
@@ -55,6 +56,8 @@ def main(folder):
     if hits[0]["draft"] is not True:
         raise RuntimeError("The identified release is no longer a draft. No release changed.")
     rid = int(hits[0]["id"])
+    if rid != DRAFT_ID:
+        raise RuntimeError("The draft URL does not resolve to the original release ID.")
     release_api = API + f"/releases/{rid}"
     upload_api = "https://uploads.github.com/repos/" + REPO + f"/releases/{rid}/assets"
 
@@ -83,8 +86,21 @@ def main(folder):
         return asset["state"] == "uploaded" and asset["digest"] == digest
 
     first = index()
-    assert set(first) == NAMES
+    canonical = {n: first[n] for n in NAMES if n in first}
+    # A previous authorized attempt replaced the canonical set but was
+    # interrupted after GitHub normalized its draft tag. Its named backups
+    # are kept intact until the final exact receipt has been checked.
+    stranded_names = {"prev-d263a08cf632-" + n for n in NAMES}
+    stranded = set(first) - NAMES
+    if set(canonical) != NAMES or stranded not in (set(), stranded_names):
+        raise RuntimeError("Unexpected draft assets; refuse to change anything.")
+    if not all(a["state"] == "uploaded" and re.fullmatch(r"sha256:[a-f0-9]{64}", a.get("digest") or "")
+               for a in first.values()):
+        raise RuntimeError("Existing canonical or backup assets are not fully verifiable.")
     if all(identical(first[n], digests[n]) for n in NAMES) and read()["target_commitish"] == sha:
+        for n in sorted(stranded):
+            delete(first[n])
+        assert set(index()) == NAMES
         print(DRAFT_URL)
         return
     prefix = "next-" + sha[:12] + "-"
@@ -98,7 +114,7 @@ def main(folder):
                         binary=(folder / n).read_bytes())
             assert asset["name"] == prefix + n and identical(asset, digests[n])
             staged[n] = asset
-        assert set(index()) == NAMES | {prefix + n for n in NAMES}
+        assert set(index()) == NAMES | stranded | {prefix + n for n in NAMES}
         for n in sorted(NAMES):
             rename(first[n], backup + n)
         for n in sorted(NAMES):
@@ -110,7 +126,7 @@ def main(folder):
         notes = [n for n in NOTE.splitlines() if n not in body.splitlines()]
         if notes:
             body = body.rstrip() + "\n\n" + "\n".join(notes) + "\n"
-        api("PATCH", release_api, {"target_commitish": sha, "body": body})
+        api("PATCH", release_api, {"target_commitish": sha, "tag_name": TAG, "body": body})
         assert read()["target_commitish"] == sha
     except Exception:
         # Restore canonical old names if a rename was interrupted. If the
@@ -130,7 +146,7 @@ def main(folder):
         except Exception as rollback_error:
             print("Draft restoration was interrupted:", rollback_error, file=sys.stderr)
         raise
-    for n in sorted(NAMES):
+    for n in sorted(NAMES | stranded):
         delete(first[n])
     receipt = index()
     assert set(receipt) == NAMES and all(identical(receipt[n], digests[n]) for n in NAMES)
