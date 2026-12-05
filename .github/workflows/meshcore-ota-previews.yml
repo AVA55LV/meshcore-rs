@@ -125,8 +125,9 @@ jobs:
           "$py" -m venv "$RUNNER_TEMP/desktop-env"
           source "$RUNNER_TEMP/desktop-env/bin/activate"
           pip install -r requirements.txt
-          python -m unittest discover
+          # Capture before tests that open loopback sockets and can show a system privacy dialog.
           PYTHONPATH=. python ui/capture_preview.py "$RUNNER_TEMP/screens"
+          python -m unittest discover
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: meshcore-ota-${{ matrix.platform }}-screens
