@@ -133,15 +133,22 @@ class EspInstall {
         command(0x0b, ints(0, capacity, 0x10000, SECTOR_SIZE, 256, 0xffff), 0, 4000);
     }
     static int xor(byte[] data){int n=0xef;for(byte x:data)n^=x&255;return n;}
-    void startBoot(int chip,String chipName)throws Exception{
+    private int beginRom()throws Exception{
         if(jtag){wire.rts(false);wire.dtr(false);Thread.sleep(100);wire.dtr(true);Thread.sleep(100);wire.rts(true);wire.dtr(false);Thread.sleep(100);wire.rts(false);}
         else{wire.dtr(false);wire.rts(true);Thread.sleep(100);wire.dtr(true);wire.rts(false);Thread.sleep(100);wire.dtr(false);}
         Thread.sleep(80);
         byte[] sync=new byte[36];Arrays.fill(sync,(byte)0x55);sync[0]=7;sync[1]=7;sync[2]=18;sync[3]=32;
         for(int attempt=0;;attempt++){try{command(8,sync,0,900);break;}catch(java.net.SocketTimeoutException ex){if(attempt>=4)throw ex;}}
         byte[] sec=command(0x14,new byte[0],0,3000);
-        need(sec.length>=16&&i32(sec,12)==chip,"Образ не соответствует чипу.");
+        need(sec.length>=16,"Загрузчик ESP не сообщил тип чипа.");
         need((i32(sec,0)&5)==0&&(Integer.bitCount(sec[4]&255)%2)==0,"Включена аппаратная защита ESP.");
+        return i32(sec,12);
+    }
+    void startBoot(int chip,String chipName)throws Exception{
+        need(beginRom()==chip,"Образ не соответствует чипу.");
+        startRamStub(chipName);
+    }
+    private void startRamStub(String chipName)throws Exception{
         ByteBuffer blob=ByteBuffer.wrap(load(assets.open("esp/"+chipName+".stub"))).order(ByteOrder.LITTLE_ENDIAN);
         int entry=blob.getInt();
         for(int seg=0;seg<2;seg++){int addr=blob.getInt(),length=blob.getInt();command(5,ints(length,(length+1023)/1024,1024,addr),0,4000);
@@ -153,6 +160,15 @@ class EspInstall {
         while(!Arrays.equals(packet(deadline),new byte[]{79,72,65,73})){}
         stub=true;
     }
+    int beginBackup(int expectedChip)throws Exception{
+        int found=beginRom();
+        need(found==9||found==13,"На Android копирование по USB поддерживает ESP32-S3 и ESP32-C6.");
+        need(expectedChip==0||found==expectedChip,"Чип исходной платы и устройства назначения не совпадает.");
+        startRamStub(found==9?"esp32s3":"esp32c6");
+        return found;
+    }
+    void prepareBackupFlash(int size)throws IOException{configureFlash(size);}
+    void exitBackup()throws Exception{restart();}
     byte[] read(int offset,int size)throws Exception{
         command(0xd2,ints(offset,size,1024,1),0,4000);
         byte[] out=new byte[size];int used=0;
@@ -350,13 +366,20 @@ class EspInstall {
         installMerged(image, true, progress);
     }
 
-    void installMerged(byte[] file, boolean erase, Progress progress) throws Exception {
-        need(file.length > APP_ADDRESS + 36 && (file[0] & 255) == 0xe9,
-            "В полном .bin должны быть загрузчик, таблица разделов и приложение ESP.");
-        int chip = u16(file, 12);
+    static void checkMergedHeader(byte[] header) throws IOException {
+        need(header.length >= 24 && (header[0] & 255) == 0xe9,
+            "В полном .bin должен быть заголовок загрузчика ESP.");
+        int chip = u16(header, 12);
         need(chip == 9 || chip == 13, "Полный .bin должен быть для ESP32-S3 или ESP32-C6.");
+        need(((header[3] & 255) >>> 4) <= 7, "Неизвестный размер флеш-памяти в образе ESP.");
+    }
+
+    void installMerged(byte[] file, boolean erase, Progress progress) throws Exception {
+        need(file.length > APP_ADDRESS + 36,
+            "В полном .bin должны быть загрузчик, таблица разделов и приложение ESP.");
+        checkMergedHeader(file);
+        int chip = u16(file, 12);
         int sizeCode = (file[3] & 255) >>> 4;
-        need(sizeCode <= 7, "Неизвестный размер флеш-памяти в образе ESP.");
         int requiredCapacity = (1 << sizeCode) * 1024 * 1024;
         need(file.length <= requiredCapacity, "Полный образ превышает размер флеш-памяти.");
         embeddedImageEnd(file, 0, PARTITION_TABLE, chip, false);
@@ -422,6 +445,11 @@ class EspInstall {
         need(stored>0&&stored==slot.sequence&&(state==2||state==-1),
             "Активный слот не подтверждён или плата ещё проверяет новое обновление.");
         return slot;
+    }
+
+    static int backupActiveSlot(byte[] records)throws IOException{
+        need(records.length==2*SECTOR_SIZE,"Неполные данные выбора слота.");
+        return 1-manualSlot(records).inactive();
     }
 
     void installManual(byte[] file,int boardId,int role,Progress progress)throws Exception{
