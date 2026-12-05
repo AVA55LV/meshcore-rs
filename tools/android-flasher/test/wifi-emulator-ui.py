@@ -42,3 +42,16 @@ assert button.get("enabled") == "true", button.attrib
 tap(button)
 find(lambda n: ".mcfw" in n.get("text", "") and "Офлайн" in n.get("text", ""))
 print("Android native Wi-Fi route opened file-selection guidance; no browser.")
+
+# Back out of the guidance and use the exact offline dialog from the user flow.
+adb("shell", "input", "keyevent", "4")
+tap(find(lambda n: n.get("resource-id") == "ru.ommesh.otg:id/offline", scroll=True))
+tap(find(lambda n: n.get("text") == "MeshCore-RS"))
+find(lambda n: "MeshCore-RS · офлайн" in n.get("text", ""))
+open_folder = find(lambda n: n.get("text", "").casefold() == "открыть папку")
+assert open_folder.get("clickable") == "true", open_folder.attrib
+assert open_folder.get("enabled") == "true", open_folder.attrib
+tap(open_folder)
+find(lambda n: "documentsui" in n.get("package", "").lower() or
+               "documentsui" in n.get("resource-id", "").lower())
+print("Android offline source picker has an enabled folder button that opens DocumentsUI.")

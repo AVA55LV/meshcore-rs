@@ -27,7 +27,9 @@ public class MainActivity extends Activity {
     static final String NRF52_BOOTLOADER_MODE="Загрузчик nRF52 (UF2)";
     static final int SELECT_FIRMWARE=1, EXPORT_DFU=2, CHECK_UF2_DRIVE=3, INSTALL_UF2=4, CATALOG_UF2=5;
     private static final int ENABLE_BLUETOOTH_FOR_SCAN = 6, EXPORT_OFFLINE_FIRMWARE = 7;
-    private static final int LOG_STORAGE_PERMISSION = 43;
+    private static final int LOG_STORAGE_PERMISSION = 43, FIRMWARE_STORAGE_PERMISSION = 44;
+    private Runnable pendingFirmwarePermission;
+    private boolean askedForFirmwarePermission;
     UsbManager usb;
     Spinner devices;
     TextView fileName, fileHint, report, previousStatus, status, deviceLabel, deviceDetails, modelLabel;
@@ -921,6 +923,12 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int req,String[] perms,int[] results){
         super.onRequestPermissionsResult(req,perms,results);
+        if(req==FIRMWARE_STORAGE_PERMISSION){
+            Runnable resume=pendingFirmwarePermission;
+            pendingFirmwarePermission=null;
+            if(resume!=null&&!isFinishing()&&!isDestroyed())resume.run();
+            return;
+        }
         if(req==LOG_STORAGE_PERMISSION){
             if(!OperationLog.canSave(this)){
                 saveLogs.setChecked(false);
@@ -1706,8 +1714,13 @@ public class MainActivity extends Activity {
 
     private void downloadForDevice(DeviceFirmware context,FirmwareReleases.Asset asset,boolean updateAfterDownload){
         if(busy||asset.prerelease||!context.offers(asset)||!sameFirmware(context))return;
+        withDownloadsAccess(()->downloadForDeviceReady(context,asset,updateAfterDownload));
+    }
+
+    private void downloadForDeviceReady(DeviceFirmware context,FirmwareReleases.Asset asset,boolean updateAfterDownload){
+        if(busy||!sameFirmware(context))return;
         libraryWork("Загрузка подходящей прошивки…",true,"Прошивка проверена и сохранена",()->{
-            File downloaded=FirmwareLibrary.store(asset,firmwareDirectory(),reportProgress()).file;
+            File downloaded=storeWithPublicCopy(asset,reportProgress());
             return validateForDevice(context,asset.format,asset.build,asset.base,downloaded,
                 "r"+asset.build+" · "+ReleasePicker.details(asset));
         },ready->{
@@ -1819,11 +1832,16 @@ public class MainActivity extends Activity {
         },"Firmware-releases").start();
     }
     void downloadRelease(FirmwareReleases.Asset asset){
+        withDownloadsAccess(()->downloadReleaseReady(asset));
+    }
+
+    private void downloadReleaseReady(FirmwareReleases.Asset asset){
+        if(busy)return;
         busy=true;controls();line("Загрузка "+asset.name+"…");
         beginProgress("Подключение к GitHub");
         new Thread(()->{
             try{
-                File downloaded=FirmwareLibrary.store(asset,firmwareDirectory(),reportProgress()).file;
+                File downloaded=storeWithPublicCopy(asset,reportProgress());
                 runOnUiThread(()->{
                     if(isDestroyed())return;
                     file=Uri.fromFile(downloaded);showFile();
@@ -1835,6 +1853,58 @@ public class MainActivity extends Activity {
     }
 
     private File firmwareDirectory(){return new File(getFilesDir(),"firmware");}
+
+    private void withDownloadsAccess(Runnable task){
+        if(!OperationLog.canSave(this)&&Build.VERSION.SDK_INT<29&&!askedForFirmwarePermission){
+            askedForFirmwarePermission=true;
+            pendingFirmwarePermission=task;
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},FIRMWARE_STORAGE_PERMISSION);
+        }else if(pendingFirmwarePermission==null)task.run();
+    }
+
+    private File storeWithPublicCopy(FirmwareReleases.Asset asset,Ota.Progress progress)throws Exception{
+        FirmwareLibrary.Result result=FirmwareLibrary.store(asset,firmwareDirectory(),progress);
+        try{publishStoredAsset(asset,result);}
+        catch(Exception error){
+            line("Прошивка сохранена в офлайн-библиотеке, но не в «Загрузках»: "+error.getMessage());
+        }
+        return result.file;
+    }
+
+    private void publishStoredAsset(FirmwareReleases.Asset asset,FirmwareLibrary.Result result)throws Exception{
+        FirmwareLibrary.Entry entry=FirmwareLibrary.readEntry(
+            new File(result.file.getParentFile(),result.file.getName()+".json"),asset.source);
+        if(entry==null)throw new IOException("Не найдена проверенная запись прошивки.");
+        PublicFirmwareDownloads.copy(this,entry,firmwareDirectory());
+    }
+
+    private int mirrorSourceToDownloads(FirmwareReleases.Source source){
+        int skipped=0;
+        List<FirmwareLibrary.Entry> entries=FirmwareLibrary.entries(firmwareDirectory(),source);
+        if(!OperationLog.canSave(this))return entries.size();
+        for(FirmwareLibrary.Entry entry:entries){
+            try{PublicFirmwareDownloads.copy(this,entry,firmwareDirectory());}
+            catch(Exception unavailable){skipped++;}
+        }
+        return skipped;
+    }
+
+    void openFirmwareDownloads(FirmwareReleases.Source source){
+        if(busy)return;
+        try{
+            startActivity(PublicFirmwareDownloads.folderIntent(source));
+            return;
+        }catch(RuntimeException unavailable){/* Some file managers reject folder intents. */}
+        String path="Путь к прошивкам: "+PublicFirmwareDownloads.sourcePath(source)+".";
+        appendJournalLine(path);
+        Toast.makeText(this,path,Toast.LENGTH_LONG).show();
+        try{startActivityForResult(PublicFirmwareDownloads.browseIntent(source),SELECT_FIRMWARE);}
+        catch(RuntimeException unavailable){
+            try{startActivity(new Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS));}
+            catch(RuntimeException ignored){/* Path was shown; there may be no file manager. */}
+        }
+    }
+
 
     private interface LibraryResult<T>{void accept(T result);}
 
@@ -1878,13 +1948,22 @@ public class MainActivity extends Activity {
     }
 
     void openLibrary(FirmwareReleases.Source source){
+        withDownloadsAccess(()->openLibraryReady(source));
+    }
+
+    private void openLibraryReady(FirmwareReleases.Source source){
         int mode=mode();
         boolean disk=mode==0&&uf2Drive!=null&&usesUf2Drive();
         int board=libraryLoaderBoard();
         boolean web=isWifiWeb();
         Ota.Device device=mode!=3&&!disk&&!web&&Objects.equals(checkedEndpoint,endpoint())?checkedDevice:null;
         libraryWork("Чтение сохранённых прошивок…",false,
-            ()->FirmwareLibrary.saved(firmwareDirectory(),mode,disk,board,device,source,web),
+            ()->{
+                int skipped=mirrorSourceToDownloads(source);
+                if(skipped>0)line("Не скопировано в системные «Загрузки»: "+skipped+
+                    ". Проверьте разрешение, свободное место и целостность файлов.");
+                return FirmwareLibrary.saved(firmwareDirectory(),mode,disk,board,device,source,web);
+            },
             saved->FirmwareLibraryDialogs.showSaved(this,saved,source));
     }
 
@@ -1895,12 +1974,18 @@ public class MainActivity extends Activity {
 
     void downloadLibrary(List<FirmwareReleases.Asset> files,FirmwareReleases.Source source){
         if(files.isEmpty())return;
-        libraryWork("Загрузка офлайн-набора",true,
-            ()->FirmwareLibrary.sync(files,firmwareDirectory(),reportProgress()),
-            downloaded->{
-                line("Скачано: "+downloaded+". Уже в библиотеке: "+(files.size()-downloaded)+".");
-                openLibrary(source);
+        withDownloadsAccess(()->libraryWork("Загрузка офлайн-набора",true,()->{
+            int[] skipped={0};
+            int downloaded=FirmwareLibrary.sync(files,firmwareDirectory(),reportProgress(),(asset,stored)->{
+                try{publishStoredAsset(asset,stored);}
+                catch(Exception unavailable){skipped[0]++;}
             });
+            if(skipped[0]>0)line("Офлайн-набор сохранён, но в «Загрузки» не скопировано: "+skipped[0]+".");
+            return downloaded;
+        },downloaded->{
+            line("Скачано: "+downloaded+". Уже в библиотеке: "+(files.size()-downloaded)+".");
+            openLibraryReady(source);
+        }));
     }
 
     void chooseSavedFirmware(FirmwareLibrary.Entry entry){

@@ -19,17 +19,27 @@ final class FirmwareLibraryDialogs {
             .setNeutralButton("Скачать набор…",(dialog,button)->app.loadLibraryVersions(source))
             .setNegativeButton("Закрыть",null);
         List<FirmwareLibrary.Entry> files=data.files;
+        LinearLayout content=new LinearLayout(app);
+        content.setOrientation(LinearLayout.VERTICAL);
+        Button open=new Button(app, null, android.R.attr.borderlessButtonStyle);
+        open.setText("Открыть папку");
+        open.setOnClickListener(v->app.openFirmwareDownloads(source));
+        content.addView(open,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
         if(files.isEmpty()){
-            builder.setMessage(data.total==0?
+            TextView empty=new TextView(app);
+            empty.setPadding(app.dp(22),app.dp(10),app.dp(22),app.dp(18));
+            empty.setText(data.total==0?
                 "Скачайте набор заранее, чтобы прошивать без интернета.":
-                "Нет сохранённых прошивок для выбранной платы или способа подключения.").show();
+                "Нет сохранённых прошивок для выбранной платы или способа подключения.");
+            content.addView(empty);
+            AlertDialog dialog=builder.setView(content).show();
+            NotoText.apply(dialog.getWindow().getDecorView());
             return;
         }
         List<FirmwareLibrary.Entry> deltas=new ArrayList<>();
         for(FirmwareLibrary.Entry entry:files)if(entry.format==FirmwareFormat.MCFD)deltas.add(entry);
 
-        LinearLayout content=new LinearLayout(app);
-        content.setOrientation(LinearLayout.VERTICAL);
         CheckBox onlyDelta=new CheckBox(app);
         onlyDelta.setText("Только дельты .mcfd ("+deltas.size()+")");
         onlyDelta.setEnabled(!deltas.isEmpty());
@@ -37,7 +47,8 @@ final class FirmwareLibraryDialogs {
         if(!deltas.isEmpty())content.addView(onlyDelta);
         ListView list=new ListView(app);
         list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
-        int height=Math.min(app.dp(345),app.getResources().getDisplayMetrics().heightPixels/2);
+        int rows=Math.min(5,Math.max(1,files.size()));
+        int height=Math.max(app.dp(60),Math.min(app.dp(66*rows),app.getResources().getDisplayMetrics().heightPixels/3));
         content.addView(list,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,height));
 
         FirmwareLibrary.Entry[] selected={files.get(0)};
