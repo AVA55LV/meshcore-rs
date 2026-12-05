@@ -28,5 +28,6 @@ else:
 if mac:
     app=BUNDLE(output,name="MeshCore.app",icon=str(root/"ommesh.ico"),
                bundle_identifier="ru.ommesh.meshcoreflasher", version="1.5.0",
-               info_plist={"NSBluetoothAlwaysUsageDescription":"Поиск и обновление устройств MeshCore.",
+               info_plist={"CFBundleDisplayName":"MeshCore OTA",
+                           "NSBluetoothAlwaysUsageDescription":"Поиск и обновление устройств MeshCore.",
                            "NSBluetoothPeripheralUsageDescription":"Подключение к MeshCore по Bluetooth."})

@@ -16,11 +16,11 @@
             android:orientation="vertical">
             <TextView
                 android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:text="ota-app" android:textSize="23sp" android:textStyle="bold"
+                android:text="@string/app_name" android:textSize="23sp" android:textStyle="bold"
                 android:textColor="@color/surface" />
             <TextView
                 android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:text="Прошивка MeshCore" android:textColor="@color/brand_subtitle"
+                android:text="Обновление и восстановление нод" android:textColor="@color/brand_subtitle"
                 android:textSize="13sp" />
         </LinearLayout>
     </LinearLayout>

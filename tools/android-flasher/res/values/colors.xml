@@ -1,15 +1,15 @@
 <resources>
-    <color name="screen">#EDF4F1</color>
+    <color name="screen">#EDF4FF</color>
     <color name="surface">#FFFFFF</color>
-    <color name="brand">#103C34</color>
-    <color name="brand_subtitle">#B8D7CF</color>
-    <color name="ink">#192F29</color>
-    <color name="muted">#4F645E</color>
-    <color name="stroke">#D6E3DE</color>
-    <color name="field">#F6F9F7</color>
-    <color name="accent">#006853</color>
-    <color name="accent_light">#DFEFE9</color>
-    <color name="disabled_fill">#E8EEEB</color>
-    <color name="disabled_ink">#65756F</color>
+    <color name="brand">#102C54</color>
+    <color name="brand_subtitle">#BDD5FA</color>
+    <color name="ink">#172B47</color>
+    <color name="muted">#405777</color>
+    <color name="stroke">#CBD9ED</color>
+    <color name="field">#F5F8FE</color>
+    <color name="accent">#1856B0</color>
+    <color name="accent_light">#E0ECFF</color>
+    <color name="disabled_fill">#E8EFF8</color>
+    <color name="disabled_ink">#506784</color>
     <color name="danger">#9B3527</color>
 </resources>

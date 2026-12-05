@@ -15,7 +15,7 @@ $headingFamily = 'Segoe UI Semibold'
 $headingStyle = [Drawing.FontStyle]::Regular
 $form = New-Object Windows.Forms.Form
 $form.Icon = [Drawing.Icon]::new((Join-Path $appDirectory 'ommesh.ico'))
-$form.Text = 'ota-app 1.5.0 · MeshCore'
+$form.Text = 'MeshCore OTA 1.5.0'
 $form.AutoScaleDimensions = [Drawing.SizeF]::new(96, 96)
 $form.AutoScaleMode = 'Dpi'
 $form.ClientSize = [Drawing.Size]::new(820, 690)
@@ -24,17 +24,17 @@ $form.StartPosition = 'CenterScreen'
 $uiFont = [Drawing.Font]::new($fontFamily, 10)
 $form.Font = $uiFont
 $palette = @{
-    Screen = [Drawing.ColorTranslator]::FromHtml('#EDF4F1')
+    Screen = [Drawing.ColorTranslator]::FromHtml('#EDF4FF')
     Surface = [Drawing.Color]::White
-    Brand = [Drawing.ColorTranslator]::FromHtml('#103C34')
-    Subtitle = [Drawing.ColorTranslator]::FromHtml('#B8D7CF')
-    Ink = [Drawing.ColorTranslator]::FromHtml('#192F29')
-    Muted = [Drawing.ColorTranslator]::FromHtml('#4F645E')
-    Stroke = [Drawing.ColorTranslator]::FromHtml('#D6E3DE')
-    Field = [Drawing.ColorTranslator]::FromHtml('#F6F9F7')
-    Accent = [Drawing.ColorTranslator]::FromHtml('#006853')
-    AccentLight = [Drawing.ColorTranslator]::FromHtml('#DFEFE9')
-    Disabled = [Drawing.ColorTranslator]::FromHtml('#E8EEEB')
+    Brand = [Drawing.ColorTranslator]::FromHtml('#102C54')
+    Subtitle = [Drawing.ColorTranslator]::FromHtml('#BDD5FA')
+    Ink = [Drawing.ColorTranslator]::FromHtml('#172B47')
+    Muted = [Drawing.ColorTranslator]::FromHtml('#405777')
+    Stroke = [Drawing.ColorTranslator]::FromHtml('#CBD9ED')
+    Field = [Drawing.ColorTranslator]::FromHtml('#F5F8FE')
+    Accent = [Drawing.ColorTranslator]::FromHtml('#1856B0')
+    AccentLight = [Drawing.ColorTranslator]::FromHtml('#E0ECFF')
+    Disabled = [Drawing.ColorTranslator]::FromHtml('#E8EFF8')
     Error = [Drawing.ColorTranslator]::FromHtml('#B3261E')
     ErrorLight = [Drawing.ColorTranslator]::FromHtml('#F9DEDC')
 }
@@ -121,10 +121,10 @@ $brandImagePath = Join-Path $appDirectory 'ommesh.png'
 $brandIcon.Image = if (Test-Path -LiteralPath $brandImagePath) {
     [Drawing.Image]::FromFile($brandImagePath)
 } else { $form.Icon.ToBitmap() }
-$brandTitle = Add-Control Label 'ota-app' 74 9 270 34 $header
+$brandTitle = Add-Control Label 'MeshCore OTA' 74 9 270 34 $header
 $brandTitle.Font = $titleFont
 $brandTitle.ForeColor = $palette.Surface
-$brandSubtitle = Add-Control Label 'Прошивка MeshCore' 76 42 354 22 $header
+$brandSubtitle = Add-Control Label 'Обновление и восстановление нод' 76 42 354 22 $header
 $brandSubtitle.ForeColor = $palette.Subtitle
 $brandSubtitle.Font = $smallFont
 
@@ -338,7 +338,7 @@ $state = @{
 $transferModes = @('Download','ExternalDownload','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
 $structuredModes = @('AppVersion','UsbDiscovery','Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','UsbCatalogIndex','ExternalDownload','LibrarySync','LibraryCheck')
 $operationTitles = @{
-    AppVersion = 'Проверка версии ota-app'
+    AppVersion = 'Проверка версии MeshCore OTA'
     UsbDiscovery = 'Поиск USB-нод'
     Download = 'Загрузка прошивки из GitHub'
     Library = 'Чтение сохранённых прошивок'
@@ -1480,7 +1480,7 @@ function Open-LibraryFolder($source,$asset,$owner) {
         $process = [Diagnostics.Process]::Start($start)
         if ($process) { $process.Dispose() }
     } catch {
-        $null = [Windows.Forms.MessageBox]::Show($owner,"Не удалось открыть папку прошивок.`n$($_.Exception.Message)",'ota-app','OK','Warning')
+        $null = [Windows.Forms.MessageBox]::Show($owner,"Не удалось открыть папку прошивок.`n$($_.Exception.Message)",'MeshCore OTA','OK','Warning')
     }
 }
 
@@ -2260,9 +2260,9 @@ function Finish-Engine([int]$exitCode) {
             $data = ConvertFrom-Json $state.Text
             $published = [string]$data.published
             if ($published -cnotmatch '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$') { throw 'Некорректная версия в ответе.' }
-            $status.Text = "ota-app: установлено $($data.installed), опубликовано $published."
+            $status.Text = "MeshCore OTA: установлено $($data.installed), опубликовано $published."
             if ($data.relation -ceq 'newer') {
-                $answer = [Windows.Forms.MessageBox]::Show($form,($status.Text + $newline + 'Открыть новый выпуск на GitHub?'),'Версия ota-app','YesNo','Question','Button2')
+                $answer = [Windows.Forms.MessageBox]::Show($form,($status.Text + $newline + 'Открыть новый выпуск на GitHub?'),'Версия MeshCore OTA','YesNo','Question','Button2')
                 if ($answer -eq 'Yes') {
                     Start-Process "https://github.com/AVA55LV/meshcore-rs/releases/tag/ota-app-v$published"
                 }
@@ -3255,14 +3255,13 @@ try {
             Test-OperationProgress
         }
         if ($PreviewPath) {
-            $method.SelectedIndex = 2
-            $address.Text = '192.168.1.50:5000'
-            $state.DeviceKey = Get-ContextKey
-            $state.Device = @{ summary = 'Heltec V4.3 OLED · v1.18.0-rs' + $newline + 'Сборка №192 · Компаньон · слот 4032 КиБ' }
-            $firmware.Text = 'heltec-v4-companion-0.9.0-dev.22-r194.from-r192.mcfd'
+            $method.SelectedIndex = 0
+            Set-Firmware ''
+            $state.Device = $null
+            $state.DeviceKey = ''
             Set-Controls
-            Set-OperationProgress 'Обновление прошивки' 70
-            $status.Text = 'Передано 17 из 24 КиБ.'
+            Set-OperationProgress '' -1
+            $status.Text = 'Подключите устройство, чтобы начать.'
             $form.StartPosition = 'Manual'
             $form.Location = [Drawing.Point]::new(-20000, -20000)
             $form.ShowInTaskbar = $false

@@ -72,18 +72,18 @@ HELP = {
          "«Перезагрузить плату» перезапускает выбранный загрузчик без записи прошивки.",
 }
 
-SCREEN = "#edf4f1"
+SCREEN = "#edf4ff"
 PANEL = "#ffffff"
-BRAND = "#103c34"
-SUBTITLE = "#b8d7cf"
-INK = "#192f29"
-MUTED = "#4f645e"
-BORDER = "#d6e3de"
-FIELD = "#f6f9f7"
-ACCENT = "#006853"
-ACCENT_LIGHT = "#dfefe9"
-DISABLED = "#e8eeeb"
-DISABLED_INK = "#65756f"
+BRAND = "#102c54"
+SUBTITLE = "#bdd5fa"
+INK = "#172b47"
+MUTED = "#405777"
+BORDER = "#cbd9ed"
+FIELD = "#f5f8fe"
+ACCENT = "#1856B0"
+ACCENT_LIGHT = "#e0ecff"
+DISABLED = "#e8eff8"
+DISABLED_INK = "#506784"
 
 
 class Appearance:
@@ -120,7 +120,7 @@ class Appearance:
         self.style.configure("Recommendation.TFrame", background=ACCENT_LIGHT, bordercolor=ACCENT,
                              borderwidth=1, relief="solid")
         self.button("Primary", ACCENT, BRAND, PANEL, disabled_fill=DISABLED)
-        self.button("Secondary", ACCENT_LIGHT, "#cfe6dd", ACCENT, disabled_fill=DISABLED)
+        self.button("Secondary", ACCENT_LIGHT, "#d0e3ff", ACCENT, disabled_fill=DISABLED)
         self.button("Link", PANEL, FIELD, ACCENT, disabled_fill=PANEL)
         self.button("Page", SCREEN, ACCENT_LIGHT, ACCENT, disabled_fill=SCREEN)
         self.button("RecommendAction", ACCENT, BRAND, PANEL, disabled_fill=DISABLED)
@@ -218,7 +218,7 @@ class LogStream(io.TextIOBase):
 class Flasher:
     def __init__(self, root):
         self.root = root
-        root.title(f"ota-app {firmware_catalog.APP_VERSION} · MeshCore")
+        root.title(f"MeshCore OTA {firmware_catalog.APP_VERSION}")
         self.events = queue.Queue()
         self.busy = False
         self.labels = {}
@@ -252,7 +252,7 @@ class Flasher:
         root.minsize(min(px(440), available_width), min(px(340), available_height))
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
-        self.appearance.header(root, "ota-app", "Прошивка MeshCore", logo=True).grid(row=0, column=0, sticky="ew")
+        self.appearance.header(root, "MeshCore OTA", "Обновление и восстановление нод", logo=True).grid(row=0, column=0, sticky="ew")
 
         body = ttk.Frame(root, style="Screen.TFrame")
         body.grid(row=1, column=0, sticky="nsew")
@@ -968,7 +968,7 @@ class Flasher:
         return ""
 
     def notice(self, message):
-        messagebox.showinfo("ota-app", message, parent=self.root)
+        messagebox.showinfo("MeshCore OTA", message, parent=self.root)
 
     def toggle_journal(self):
         self.journal_open = not self.journal_open
@@ -1880,12 +1880,12 @@ class Flasher:
             elif kind == "app-version":
                 message = firmware_catalog.app_version_message(value)
                 if value["relation"] == "newer":
-                    if messagebox.askyesno("Версия ota-app", message + "\n\nОткрыть выпуск на GitHub?",
+                    if messagebox.askyesno("Версия MeshCore OTA", message + "\n\nОткрыть выпуск на GitHub?",
                                            parent=self.root, default="no"):
                         import webbrowser
                         webbrowser.open(value["url"])
                 else:
-                    messagebox.showinfo("Версия ota-app", message, parent=self.root)
+                    messagebox.showinfo("Версия MeshCore OTA", message, parent=self.root)
             elif kind == "folder-error":
                 messagebox.showwarning("Папка прошивок", value, parent=self.root)
             elif kind == "library":
@@ -2120,7 +2120,9 @@ class Flasher:
         listing.pack(fill="both",expand=True,pady=(0,px(5)))
         scrollbar = ttk.Scrollbar(listing,orient="vertical")
         scrollbar.pack(side="right",fill="y")
-        files = tk.Listbox(listing,exportselection=False,height=7,yscrollcommand=scrollbar.set,relief="flat",activestyle="none",highlightthickness=1)
+        files = tk.Listbox(listing,exportselection=False,height=7,yscrollcommand=scrollbar.set,relief="flat",activestyle="none",highlightthickness=1,
+                           background=FIELD,foreground=INK,selectbackground=ACCENT,selectforeground=PANEL,
+                           highlightbackground=BORDER,highlightcolor=ACCENT)
         files.pack(side="left",fill="both",expand=True)
         scrollbar.configure(command=files.yview)
         hint = tk.StringVar(value="")
