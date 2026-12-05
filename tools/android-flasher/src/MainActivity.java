@@ -757,9 +757,9 @@ public class MainActivity extends Activity {
         if (loaderImage && mismatch.isEmpty()){
             mismatch=inspectedBinIssue;
             warning=inspectedBin==null?"Проверка содержимого BIN…":
-                inspectedBin==EspInstall.BinKind.MERGED?"Полный образ перезаписывает занимаемую область даже без полной очистки.":
-                inspectedBin==EspInstall.BinKind.SMARTUI_APP?"SmartUI для Heltec V4.3 OLED · только приложение, без очистки.":
-                "BIN приложения ESP · через USB-загрузчик, без полной очистки.";
+                inspectedBin==EspInstall.BinKind.MERGED?"Переход с MeshCore-RS? Сделайте резервную копию и прошейте полный BIN с очисткой.":
+                inspectedBin==EspInstall.BinKind.SMARTUI_APP?"SmartUI для Heltec V4.3 OLED · только приложение. Для смены прошивки с очисткой нужен полный BIN.":
+                "BIN приложения ESP · без очистки. Для смены прошивки с очисткой нужен полный BIN.";
         }
         fileHint.setText(mismatch.isEmpty() ? warning : mismatch);
         fileHint.setTextColor(getColor(getResources().getIdentifier(mismatch.isEmpty()?"muted":"danger","color",getPackageName())));
@@ -2002,10 +2002,13 @@ public class MainActivity extends Activity {
             }
         } else if (merged) {
             message += "\n\nПолный образ содержит загрузчик и таблицу разделов.";
-            if(!reset)message += " Образ перезапишет занимаемую область; сохранение данных не гарантируется.";
+            if(!reset)message += " Образ перезапишет занимаемую область; сохранение данных не гарантируется."
+                +"\n\nПри переходе с MeshCore-RS на другую прошивку старые настройки могут мешать работе. "
+                +"Рекомендуем сначала сохранить ключ и настройки, затем включить «Очистить память перед прошивкой».";
         } else if(direct){
             message += "\n\nЭто BIN приложения. Будет записан раздел приложения без полной очистки."
-                +" BIN не подтверждает модель платы и роль. После смены прошивки настройки могут оказаться несовместимы.";
+                +" BIN не подтверждает модель платы и роль. После смены прошивки настройки могут оказаться несовместимы."
+                +" Для перехода с MeshCore-RS с очисткой сначала сделайте резервную копию и выберите полный BIN с загрузчиком.";
         }
         if(reset){
             message = (format==FirmwareFormat.MCFW||merged
