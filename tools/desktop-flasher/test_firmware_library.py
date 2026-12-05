@@ -32,7 +32,7 @@ class FirmwareLibraryTest(unittest.TestCase):
     def setUp(self):
         self.temporary = TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.full, self.delta = PREFIX + ".mcfw", PREFIX + ".from-r192.mcfd"
         self.images = {self.full: image_file(), self.delta: image_file(delta=True)}
         self.data = [dict(tag_name=TAG, assets=[asset(name, data) for name, data in self.images.items()])]
@@ -131,7 +131,7 @@ class FirmwareLibraryTest(unittest.TestCase):
     def test_configured_linux_downloads_and_exact_source_open(self):
         config = self.root / "xdg"
         config.mkdir()
-        (config / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Загрузки"\n')
+        (config / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Загрузки"\n', encoding="utf-8")
         with patch.object(library.Path, "home", return_value=self.root), patch.object(library.sys, "platform", "linux"), (
             patch.dict(library.os.environ, {"XDG_CONFIG_HOME": str(config)})
         ), patch.object(library.subprocess, "run", side_effect=[OSError(), OSError(), None]) as run:

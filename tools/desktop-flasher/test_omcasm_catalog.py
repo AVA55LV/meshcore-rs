@@ -92,7 +92,7 @@ class OmcasmCatalogTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(catalog, "fetch", return_value=data):
                 output = catalog.download(selected, directory)
-            self.assertEqual("omcasm", output.relative_to(Path(directory)).parts[0])
+            self.assertEqual("omcasm", output.relative_to(Path(directory).resolve()).parts[0])
             self.assertEqual(data, output.read_bytes())
         with self.assertRaises(ValueError):
             catalog.validate_firmware(selected, sample_uf2(family=0xDEADBEEF))

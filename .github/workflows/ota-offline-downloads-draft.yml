@@ -2,7 +2,7 @@ name: OTA 1.4.1 Downloads draft
 on:
   push:
     branches: [ota-app-downloads-141]
-    paths: [.github/workflows/ota-offline-downloads-draft.yml]
+    paths: [.github/workflows/ota-offline-downloads-draft.yml, 'tools/desktop-flasher/**', 'tools/ota-app/RELEASE-1.4.1.md']
   workflow_dispatch:
 permissions:
   contents: read
