@@ -119,6 +119,8 @@ class Appearance:
         self.style.configure("RecommendBuild.TLabel", background=ACCENT_LIGHT, foreground=INK, font=self.section)
         self.style.configure("ProgressPercent.TLabel", background=PANEL, foreground=ACCENT, font=self.strong)
         self.style.configure("Surface.TCheckbutton", background=PANEL, foreground=INK)
+        self.style.map("Surface.TCheckbutton", background=[("disabled", PANEL), ("active", FIELD)],
+                       foreground=[("disabled", DISABLED_INK)])
 
         self.style.configure("Card.TFrame", background=PANEL, bordercolor=BORDER, borderwidth=1, relief="solid")
         self.style.configure("Recommendation.TFrame", background=ACCENT_LIGHT, bordercolor=ACCENT,

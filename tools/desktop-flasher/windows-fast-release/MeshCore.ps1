@@ -575,9 +575,10 @@ function Set-Controls {
     $find.Top = $help.Top = $info.Top = [int][Math]::Round((224 + $modelRow) * $connectionScale)
     $usbConsole.Top = [int][Math]::Round(263 * $connectionScale)
     $usbFlash.Top = $usbConsole.Top
-    $usbConsole.Visible = $usb -and -not $drive
-    $usbConsole.Enabled = $usbConsole.Visible -and (-not $busy -or $state.Mode -in @('Info','UsbDiscovery'))
-    $connection.Height = [int][Math]::Round((264 + $modelRow + $(if ($usbConsole.Visible) { 38 } else { 0 })) * $connectionScale)
+    $showUsbDeviceTools = $usb -and -not $drive
+    $usbConsole.Visible = $showUsbDeviceTools
+    $usbConsole.Enabled = $showUsbDeviceTools -and (-not $busy -or $state.Mode -in @('Info','UsbDiscovery'))
+    $connection.Height = [int][Math]::Round((264 + $modelRow + $(if ($showUsbDeviceTools) { 38 } else { 0 })) * $connectionScale)
     $firmwareCard.Top = $connection.Bottom + [int][Math]::Round(12 * $connectionScale)
     $addressLabel.Visible = -not $web
     if ($wifi -and !$state.WifiModeChosen) { $wifiProfile.SelectedIndex = $(if ($web) { 1 } else { 0 }) }
@@ -3252,6 +3253,7 @@ function Test-OperationProgress {
 try {
     if ($SmokeTest -or $PreviewPath) {
         if ($transportButtons.Count -ne 3 -or $form.Icon -eq $null) { throw 'Windows UI failed to initialize' }
+        if ($usbFlash.Parent -ne $connection -or $usbFlash.Bottom -gt $connection.ClientSize.Height -or $eraseFlash.Checked) { throw 'Backup controls must fit the USB device card; erase defaults off.' }
         $releaseItems = @(@{ tag='r1'; prerelease=$false }, @{ tag='t2'; prerelease=$true })
         if (@(Get-CatalogChannel $releaseItems $false).tag -ne 'r1' -or
             @(Get-CatalogChannel $releaseItems $true).tag -ne 't2') { throw 'Catalog release channels are not separate.' }
