@@ -20,10 +20,12 @@ final class WifiOtaUpload {
     private static void require(boolean value,String message)throws IOException {
         if(!value)throw new IOException(message);
     }
-    static void validate(byte[] file)throws IOException {
+    static byte[] validate(byte[] file,int board)throws IOException {
+        require(WifiOtaPage.supportsBoard(board),"Укажите поддерживаемую модель репитера.");
         require(file.length>=54 && file.length<=LIMIT && file[0]=='M' && file[1]=='C' &&
                 file[2]=='F' && file[3]=='W' && file[4]==1,"Выберите полный подписанный файл .mcfw.");
-        require(file[5]==1 && file[6]==1,"Нужен образ Heltec V4 для роли «репитер».");
+        require((file[5]&255)==board && file[6]==1,
+            "Нужен полный образ для выбранной модели и роли «репитер».");
         int versionLength=file[52]&255, signaturesAt=53+versionLength;
         require(versionLength<=31 && signaturesAt<file.length,"Повреждён заголовок .mcfw.");
         int signatures=file[signaturesAt]&255, start=signaturesAt+1+96*signatures;
@@ -35,15 +37,16 @@ final class WifiOtaUpload {
             hash.update(file,start,size);
             require(MessageDigest.isEqual(Arrays.copyOfRange(file,16,48),hash.digest()),
                     "Контрольная сумма образа .mcfw не совпадает.");
+            return hash.digest(file);
         } catch(NoSuchAlgorithmException e){throw new AssertionError(e);}
     }
 
     static boolean codeValid(String code) { return code.matches("[1-9][0-9]{5}"); }
 
-    static String upload(String rawUrl,String code,byte[] file,Progress progress)throws IOException {
+    static String upload(String rawUrl,String code,byte[] file,int board,Progress progress)throws IOException {
         String address=WifiOtaPage.validated(rawUrl);
         require(address!=null,"Нужен локальный адрес http://…/update из команды fw wifi.");
-        return uploadAt(address.substring(7,address.length()-7),80,code,file,progress);
+        return uploadAt(address.substring(7,address.length()-7),80,code,file,board,progress);
     }
 
     static final String PAGE_AVAILABLE = "Веб-страница репитера доступна. Она не сообщает модель и версию платы; запись не выполнялась.";
@@ -64,8 +67,8 @@ final class WifiOtaUpload {
     }
 
     // Package-private endpoint injection for loopback tests. UI only uses validated RFC1918 addresses.
-    static String uploadAt(String host,int port,String code,byte[] file,Progress progress)throws IOException {
-        validate(file);
+    static String uploadAt(String host,int port,String code,byte[] file,int board,Progress progress)throws IOException {
+        validate(file,board);
         require(codeValid(code),"Введите шестизначный код из свежего ответа fw wifi.");
         checkPageAt(host,port);
         Response response;

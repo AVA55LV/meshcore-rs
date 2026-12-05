@@ -20,6 +20,12 @@ public class WifiOtaPageTest {
         if(!WifiOtaPage.Mode.AUTO.usesWeb(url)||WifiOtaPage.Mode.AUTO.usesWeb(tcp)||
            WifiOtaPage.Mode.COMPANION.usesWeb(url)||!WifiOtaPage.Mode.REPEATER.usesWeb(tcp))
             throw new AssertionError("Wi-Fi mode selection");
+        for(String root:new String[]{"http://10.0.2.2/","http://10.0.2.2"})
+            if(!url.equals(WifiOtaPage.validated(root)))throw new AssertionError("Wrong root normalization");
+        for(int board:new int[]{1,2,3,6,8})
+            if(!WifiOtaPage.supportsBoard(board))throw new AssertionError("Missing supported ESP");
+        for(int board:new int[]{0,4,5,7,9,10})
+            if(WifiOtaPage.supportsBoard(board))throw new AssertionError("Guessed/unrelated model");
         System.out.println("Wi-Fi web URL checks passed");
     }
 }

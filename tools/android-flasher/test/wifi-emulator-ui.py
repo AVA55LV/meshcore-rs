@@ -83,8 +83,15 @@ assert control("info").get("text") == "Проверить устройство"
 tap(control("wifi_repeater"))
 assert control("info").get("text") == "Проверить веб-страницу"
 tap(control("host"))
-adb("shell", "input", "text", "http://10.0.2.2/update")
+adb("shell", "input", "text", "http://10.0.2.2/")
 adb("shell", "input", "keyevent", "4")
+model=control("wifi_repeater_model")
+assert "Выберите модель репитера" in adb("exec-out","cat","/sdcard/ota-wifi-test-ui.xml")
+code=control("wifi_repeater_code")
+assert code.get("password")=="true",code.attrib
+tap(code)
+adb("shell","input","text","654321")
+adb("shell","input","keyevent","4")
 
 # Hosted Ubuntu runners allow passwordless sudo to bind port 80. If the
 # runner reserves low ports for the current UID, sudo is unnecessary.
@@ -94,7 +101,7 @@ if sudo:command=[sudo,"-n",*command]
 probe=subprocess.Popen(command,stdout=subprocess.PIPE,text=True)
 try:
     assert probe.stdout.readline().strip()=="ready","Local HTTP fixture failed to bind"
-    tap(control("info"))
+    tap(control("info",scroll=True))
     find(lambda n:"не сообщает модель и версию" in n.get("text",""))
     result,_=probe.communicate(timeout=10)
     assert probe.returncode==0 and "one GET, no upload" in result,result
@@ -102,15 +109,21 @@ finally:
     if probe.poll() is None:probe.terminate()
 
 adb("shell","input","keyevent","4")
+# Choose an explicitly supported alternative board. No file attached:
+# updating is impossible even with a reachable page and a code.
+width,height=map(int,re.findall(r"(\d+)x(\d+)",adb("shell","wm","size"))[-1])
+adb("shell","input","swipe",str(width//2),str(height//3),str(width//2),str(height*3//4),"450")
+tap(control("wifi_repeater_model",scroll=True))
+tap(find(lambda n:n.get("text")=="Heltec V3"))
+tap(control("releases",scroll=True))
+find(lambda n:n.get("text")=="Источник прошивок")
+find(lambda n:n.get("text")=="OMCASM")
+adb("shell","input","keyevent","4")  # Do not fetch a live catalog in the smoke test.
 button=control("update",scroll=True)
-assert button.get("text") == "Прошить репитер по Wi-Fi",button.attrib
-assert button.get("enabled") == "true",button.attrib
-tap(button)
-find(lambda n: ".mcfw" in n.get("text","") and "Офлайн" in n.get("text",""))
-print("Android explicit repeater mode checked one GET with no code and kept installation separate.")
+assert button.get("text")=="Прошить репитер по Wi-Fi",button.attrib
+assert button.get("enabled")=="false",button.attrib
+print("Android native repeater view: masked code, explicit model, one GET, GitHub chooser and no upload.")
 
-# Back out of the guidance and use the exact offline dialog from the user flow.
-adb("shell", "input", "keyevent", "4")
 tap(find(lambda n: n.get("resource-id") == "ru.ommesh.otg:id/offline", scroll=True))
 tap(find(lambda n: n.get("text") == "MeshCore-RS"))
 find(lambda n: "MeshCore-RS · офлайн" in n.get("text", ""))

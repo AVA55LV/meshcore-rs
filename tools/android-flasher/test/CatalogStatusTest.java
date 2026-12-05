@@ -56,6 +56,20 @@ public final class CatalogStatusTest {
                 "ordinary Bluetooth only offers running firmware formats");
         require(FirmwareFormat.allowed("firmware.uf2",3)&&!FirmwareFormat.allowed("firmware.mcfd",3)
                 &&FirmwareFormat.extensions(3).equals(".uf2"),"Bluetooth loader offers UF2");
+        String tag="v1.19.0-r300";
+        JSONObject v4=release(tag,"heltec-v4-repeater-v1.19.0-r300.mcfw",false);
+        JSONObject v3=release(tag,"heltec-v3-repeater-v1.19.0-r300.mcfw",false);
+        JSONObject companionV3=release(tag,"heltec-v3-companion-v1.19.0-r300.mcfw",false);
+        JSONObject deltaV3=release(tag,"heltec-v3-repeater-v1.19.0-r300.from-r299.mcfd",false);
+        FirmwareReleases.Target web=FirmwareReleases.Target.webRepeater(2);
+        FirmwareReleases.Catalog webCatalog=catalog(web,v4,v3,companionV3,deltaV3);
+        require(webCatalog.assets.size()==1&&webCatalog.assets.get(0).board==2&&
+                webCatalog.assets.get(0).role==FirmwareReleases.REPEATER&&
+                webCatalog.assets.get(0).format==FirmwareFormat.MCFW&&!webCatalog.latestInstalled,
+                "web catalog offers only signed container format for selected repeater model");
+        JSONArray sameUrls=new JSONArray().put(v4).put(v3);
+        require(FirmwareReleases.parse(sameUrls.toString(),web,FirmwareReleases.Source.OMCASM).assets.isEmpty(),
+                "web catalog cannot substitute the other repo");
         System.out.println("Catalog version status and Bluetooth format routing checks passed");
     }
 }

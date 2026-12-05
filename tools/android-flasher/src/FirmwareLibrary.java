@@ -180,7 +180,8 @@ final class FirmwareLibrary {
         for(Entry item:entries(directory,source)){
             String key=item.key();
             all.add(key);
-            if(web&&(item.format!=FirmwareFormat.MCFW||item.board!=1||item.role!=1))continue;
+            if(web&&(!WifiOtaPage.supportsBoard(board)||item.format!=FirmwareFormat.MCFW||
+                item.board!=board||item.role!=FirmwareReleases.REPEATER))continue;
             if(source==FirmwareReleases.Source.OMCASM&&(item.format==FirmwareFormat.BIN||
                 item.format==FirmwareFormat.UF2&&!canUseOmcasmUf2(item,mode,board))){
                 item.exportOnly=true;

@@ -78,6 +78,15 @@ public class MainActivity extends Activity {
     private WifiOtaPage.Mode wifiRoute=WifiOtaPage.Mode.AUTO;
     private String companionAddress="",repeaterAddress="";
     private String checkedWebEndpoint;
+    private View wifiRepeaterCodeForm;
+    private EditText wifiRepeaterCode;
+    private Spinner wifiRepeaterModel;
+    private TextView firmwareSectionTitle;
+    private Uri webInspectedFile;
+    private int webInspectedBoard;
+    private byte[] webImageDigest;
+    private boolean webInspectionPending;
+    private String webImageIssue="";
 
     ProgressBar progress;
     View operationProgress;
@@ -139,6 +148,7 @@ public class MainActivity extends Activity {
     private void selectMode(int requestedMode){
         if(busy||requestedMode==Math.min(activeMode,2)){syncModeTiles();return;}
         activeMode=requestedMode;
+        clearRepeaterCode();
         stopScan();
         handler.removeCallbacks(autoCheck);
         found.clear();
@@ -196,6 +206,8 @@ public class MainActivity extends Activity {
             wifiRoute=WifiOtaPage.Mode.values()[Math.max(0,Math.min(WifiOtaPage.Mode.values().length-1,saved.getInt("wifi_route")))];
             companionAddress=saved.getString("companion_address",companionAddress);
             repeaterAddress=saved.getString("repeater_address","");
+            int model=saved.getInt("wifi_model_position",0);
+            if(model>0&&model<WifiOtaPage.MODEL_IDS.length)wifiRepeaterModel.setSelection(model);
             boolean savedWeb=wifiRoute==WifiOtaPage.Mode.REPEATER||
                 wifiRoute==WifiOtaPage.Mode.AUTO&&saved.getBoolean("wifi_was_web");
             host.setText(savedWeb?repeaterAddress:companionAddress);
@@ -269,6 +281,26 @@ public class MainActivity extends Activity {
         wifiCompanion=view("wifi_companion");
         wifiRepeater=view("wifi_repeater");
         wifiAddressLabel=view("wifi_address_label");
+        wifiRepeaterCodeForm=view("wifi_repeater_code_form");
+        wifiRepeaterCode=view("wifi_repeater_code");
+        wifiRepeaterModel=view("wifi_repeater_model");
+        List<String> webModels=new ArrayList<>();
+        webModels.add("Выберите модель репитера");
+        for(int id:WifiOtaPage.MODEL_IDS)if(id!=0)webModels.add(FirmwareLibrary.MODELS[id]);
+        wifiRepeaterModel.setAdapter(choices(webModels));
+        wifiRepeaterModel.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> v,View item,int position,long id){
+                clearRepeaterCode();
+                controls();
+            }
+            public void onNothingSelected(AdapterView<?> v){controls();}
+        });
+        firmwareSectionTitle=view("firmware_section_title");
+        wifiRepeaterCode.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){controls();}
+            public void afterTextChanged(Editable text){}
+        });
         wifiCompanion.setOnClickListener(v->selectWifiRoute(WifiOtaPage.Mode.COMPANION));
         wifiRepeater.setOnClickListener(v->selectWifiRoute(WifiOtaPage.Mode.REPEATER));
         host=view("host");
@@ -279,6 +311,7 @@ public class MainActivity extends Activity {
             public void onTextChanged(CharSequence s,int start,int before,int count){
                 host.setError(null);
                 checkedWebEndpoint=null;
+                clearRepeaterCode();
                 controls();
             }
             public void afterTextChanged(Editable text){}
@@ -399,6 +432,12 @@ public class MainActivity extends Activity {
         int m=mode();
         boolean web=isWifiWeb();
         if(m==1)renderWifiRoute(web);
+        wifiRepeaterCodeForm.setVisibility(web?View.VISIBLE:View.GONE);
+        wifiRepeaterCode.setEnabled(!busy);
+        wifiRepeaterModel.setEnabled(!busy);
+        boolean webModelReady=web&&WifiOtaPage.supportsBoard(webBoard());
+        firmwareSectionTitle.setText(web?"Веб-обновление репитера":"Прошивка");
+        inspectRepeaterFile(web);
         boolean dfu=m==3;
         boolean uf2=isUf2();
         boolean usbUf2=m==0&&uf2;
@@ -420,17 +459,17 @@ public class MainActivity extends Activity {
         }
         syncModeTiles();
         host.setEnabled(!busy);devices.setEnabled(!busy&&(m==0?!drivers.isEmpty():m>=2&&!found.isEmpty()));
-        scan.setEnabled(!busy);selectFile.setEnabled(!busy&&(m<2||connected));
+        scan.setEnabled(!busy);selectFile.setEnabled(!busy&&(web?webModelReady:(m<2||connected)));
         clearFile.setEnabled(!busy);
         clearFile.setVisibility(file==null?View.GONE:View.VISIBLE);
-        releases.setEnabled(!busy&&!web&&(dfu?board!=null:(connected||checkDrive)));
-        offline.setEnabled(!busy);
-        String mismatch=web&&file!=null&&FirmwareFormat.fromName(displayName)!=FirmwareFormat.MCFW
-            ?"Для Wi-Fi OTA Heltec V4 нужен полный .mcfw.":dfu?dfuFirmwareIssue(board):
+        releases.setEnabled(!busy&&(web?webModelReady:(dfu?board!=null:(connected||checkDrive))));
+        offline.setEnabled(!busy&&(!web||webModelReady));
+        String mismatch=web?webImageIssue:dfu?dfuFirmwareIssue(board):
             usbUf2&&uf2Drive!=null?dfuFirmwareIssue(uf2Drive.info.board):"";
         boolean wireless = m == 1 || m == 2;
         Ota.Device detected = checkedDeviceForSelection();
-        String warning = "";
+        String warning = web&&!webModelReady?"Укажите модель репитера вручную.":
+            web&&webInspectionPending?"Проверка образа репитера…":"";
         if (wireless && !web && file != null) {
             mismatch = inspectionError;
             if (inspectedImage != null && detected != null) {
@@ -451,7 +490,7 @@ public class MainActivity extends Activity {
         info.setEnabled(!busy&&(retryVerification||connected||checkDrive));
         update.setText(web?"Прошить репитер по Wi-Fi":dfu?"Установить UF2 по Bluetooth":usbUf2?"Установить UF2 по USB":
             m==0?"Обновить и сохранить настройки":"Обновить прошивку");
-        update.setEnabled(web ? !busy : usbUf2 ? !busy && mismatch.isEmpty() : ready && mismatch.isEmpty()
+        update.setEnabled(web ? readyForWebUpdate() : usbUf2 ? !busy && mismatch.isEmpty() : ready && mismatch.isEmpty()
             && !loaderImage && (!dfu || board != null) && (!wireless || inspectedImage != null));
         usbRecovery.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
         usbRecovery.setEnabled(!busy);
@@ -546,12 +585,13 @@ public class MainActivity extends Activity {
     void showFile(){
         displayName=file==null?"":nameOf(file);
         if(file!=null)fileName.setText(displayName);
-        else fileName.setText("Выберите файл "+FirmwareFormat.extensions(mode()));
+        else fileName.setText(isWifiWeb()?"Прикрепите полный .mcfw для репитера":
+            "Выберите файл "+FirmwareFormat.extensions(mode()));
         inspectWirelessFile();
     }
 
     private void inspectWirelessFile() {
-        Uri selected = mode() == 1 || mode() == 2 ? file : null;
+        Uri selected = (mode() == 1&&!isWifiWeb() || mode() == 2) ? file : null;
         if (Objects.equals(inspectedFile, selected)) return;
         inspectedFile = selected;
         inspectedImage = null;
@@ -684,6 +724,10 @@ public class MainActivity extends Activity {
         }
         if(request==SELECT_FIRMWARE&&result==RESULT_OK&&data!=null&&data.getData()!=null){
             Uri selected=data.getData();
+            if(isWifiWeb()&&(!WifiOtaPage.supportsBoard(webBoard())||FirmwareFormat.fromName(nameOf(selected))!=FirmwareFormat.MCFW)){
+                line("Выберите полный подписанный .mcfw для выбранной модели и роли «репитер».");
+                return;
+            }
             if(!FirmwareFormat.allowed(nameOf(selected),mode())){
                 line("Выберите прошивку с расширением "+FirmwareFormat.extensions(mode())+".");
                 return;
@@ -699,6 +743,7 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(b);
         b.putInt("mode",mode());
         b.putInt("wifi_route",wifiRoute.ordinal());
+        b.putInt("wifi_model_position",wifiRepeaterModel.getSelectedItemPosition());
         boolean savedWeb=wifiRoute.usesWeb(host.getText().toString());
         b.putBoolean("wifi_was_web",savedWeb);
         String currentTcp=savedWeb?companionAddress:host.getText().toString();
@@ -974,8 +1019,13 @@ public class MainActivity extends Activity {
         }
         if(req==42&&mode()>=2){for(String p:blePermissions())if(checkSelfPermission(p)!=PackageManager.PERMISSION_GRANTED){line("Для поиска требуется разрешение Bluetooth (на старых Android — местоположение).");return;}scanBle();}
     }
-    private boolean isWifiWeb(){
+    boolean isWifiWeb(){
         return host!=null && mode()==1 && wifiRoute.usesWeb(host.getText().toString());
+    }
+
+    private int webBoard(){
+        int index=wifiRepeaterModel==null?-1:wifiRepeaterModel.getSelectedItemPosition();
+        return index>=0&&index<WifiOtaPage.MODEL_IDS.length?WifiOtaPage.MODEL_IDS[index]:0;
     }
 
     private void renderWifiRoute(boolean web){
@@ -997,6 +1047,7 @@ public class MainActivity extends Activity {
         wifiRoute=next;
         boolean nowWeb=next==WifiOtaPage.Mode.REPEATER;
         if(wasWeb!=nowWeb){
+            clearRepeaterCode();
             handler.removeCallbacks(autoCheck);
             autoCheckedEndpoint=null;
             pendingWirelessUpdate=null;
@@ -1008,6 +1059,7 @@ public class MainActivity extends Activity {
             if(!nowWeb&&WifiOtaPage.looksLikeWeb(restore))restore="";
             host.setText(restore);
             resetStatus();
+            showFile();
         }
         controls();
     }
@@ -1041,50 +1093,76 @@ public class MainActivity extends Activity {
         },"Heltec Wi-Fi check").start();
     }
 
-    private void askWifiOtaUpload(){
-        final String address=WifiOtaPage.validated(host.getText().toString());
-        if(address==null){
-            host.setError("Вставьте локальный адрес http://…/update из команды fw wifi, без кода.");
-            return;
-        }
-        final Uri selected=file;
-        if(selected==null||FirmwareFormat.fromName(displayName)!=FirmwareFormat.MCFW){
-            noticeFirmware("Выберите полный подписанный .mcfw для Heltec V4 (репитер) из «Офлайн» или с устройства.");
-            return;
-        }
-        final EditText codeBox=new EditText(this);
-        codeBox.setSingleLine(true);
-        codeBox.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        codeBox.setHint("Шестизначный код из fw wifi");
-        codeBox.setSaveEnabled(false);
-        codeBox.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
-        LinearLayout form=new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(24),0,dp(24),0);
-        form.addView(codeBox,new LinearLayout.LayoutParams(-1,-2));
-        String target=address+"\nHeltec V4 · репитер · "+displayName
-            +"\n\nСверьте адрес с ответом именно своего репитера. Используйте доверенную локальную сеть.";
-        AlertDialog confirm=new AlertDialog.Builder(this).setTitle("Обновить репитер по Wi-Fi?")
-            .setMessage(writeWarning(target)).setView(form).setNegativeButton("Отмена",null)
-            .setPositiveButton("Прошить",null).create();
-        confirm.setOnDismissListener(dialog->codeBox.setText(""));
-        confirm.setOnShowListener(dialog->confirm.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            String code=codeBox.getText().toString();
-            if(!WifiOtaUpload.codeValid(code)){codeBox.setError("Нужен шестизначный код из fw wifi.");return;}
-            if(busy||!isWifiWeb()||!address.equals(WifiOtaPage.validated(host.getText().toString()))
-                    ||!Objects.equals(selected,file)){
-                confirm.dismiss();noticeFirmware("Устройство или файл сменились. Подтвердите обновление заново.");
-                return;
-            }
-            confirm.dismiss();
-            uploadWifiOta(address,code,selected);
-        }));
-        confirm.show();
+    private void clearRepeaterCode(){
+        if(wifiRepeaterCode!=null&&wifiRepeaterCode.length()!=0)wifiRepeaterCode.setText("");
     }
 
-    private void uploadWifiOta(String address,String code,Uri selected){
+    private boolean readyForWebUpdate(){
+        return !busy&&isWifiWeb()&&file!=null&&file.equals(webInspectedFile)&&webInspectedBoard==webBoard()&&webImageDigest!=null&&
+            WifiOtaPage.validated(host.getText().toString())!=null&&
+            WifiOtaUpload.codeValid(wifiRepeaterCode.getText().toString());
+    }
+
+    private void inspectRepeaterFile(boolean web){
+        int board=web?webBoard():0;
+        Uri selected=WifiOtaPage.supportsBoard(board)?file:null;
+        if(Objects.equals(webInspectedFile,selected)&&webInspectedBoard==board)return;
+        webInspectedFile=selected;
+        webInspectedBoard=board;
+        webImageDigest=null;
+        webInspectionPending=false;
+        webImageIssue="";
+        if(selected==null)return;
+        if(FirmwareFormat.fromName(displayName)!=FirmwareFormat.MCFW){
+            webImageIssue="Для веб-обновления нужен полный .mcfw.";
+            return;
+        }
+        webInspectionPending=true;
+        new Thread(()->{
+            String issue="";
+            byte[] digest=null;
+            try{digest=WifiOtaUpload.validate(readFile(selected),board);}
+            catch(IOException|RuntimeException error){
+                issue=error.getMessage()==null?"Не удалось прочитать файл прошивки.":error.getMessage();
+            }
+            final String result=issue;
+            final byte[] fingerprint=digest;
+            runOnUiThread(()->{
+                if(isDestroyed()||webInspectedFile!=selected||webInspectedBoard!=board)return;
+                webInspectionPending=false;
+                webImageIssue=result;
+                webImageDigest=fingerprint;
+                controls();
+            });
+        },"Heltec web image review").start();
+    }
+
+    private void askWifiOtaUpload(){
+        if(!readyForWebUpdate())return;
+        final String address=WifiOtaPage.validated(host.getText().toString());
+        final Uri selected=file;
+        final int board=webBoard();
+        final byte[] digest=webImageDigest;
+        final String expectedCode=wifiRepeaterCode.getText().toString();
+        String target=address+"\n"+FirmwareLibrary.MODELS[board]+" · репитер · "+displayName
+            +"\n\nСверьте адрес с ответом именно своего репитера. Используйте доверенную локальную сеть.";
+        new AlertDialog.Builder(this).setTitle("Обновить репитер по Wi-Fi?")
+            .setMessage(writeWarning(target)).setNegativeButton("Отмена",null)
+            .setPositiveButton("Прошить",(dialog,button)->{
+                if(!readyForWebUpdate()||!address.equals(WifiOtaPage.validated(host.getText().toString()))
+                    ||board!=webBoard()||!Arrays.equals(digest,webImageDigest)||
+                    !expectedCode.equals(wifiRepeaterCode.getText().toString())||!Objects.equals(selected,file)){
+                    noticeFirmware("Адрес, модель, код или файл изменились. Подтвердите обновление заново.");
+                    return;
+                }
+                clearRepeaterCode();
+                uploadWifiOta(address,expectedCode,selected,board,digest);
+            }).show();
+    }
+
+    private void uploadWifiOta(String address,String code,Uri selected,int board,byte[] digest){
         pendingVerification=null;busy=true;controls();
-        startReport("Подготовка веб-обновления Heltec V4…");
+        startReport("Подготовка веб-обновления "+FirmwareLibrary.MODELS[board]+"…");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         beginProgress("Проверка образа");
         final Ota.Progress report=reportProgress();
@@ -1093,7 +1171,9 @@ public class MainActivity extends Activity {
             boolean accepted=false;
             try {
                 byte[] image=readFile(selected);
-                text=WifiOtaUpload.upload(address,code,image,
+                Ota.need(Arrays.equals(digest,WifiOtaUpload.validate(image,board)),
+                    "Файл изменился после проверки. Выберите его заново.");
+                text=WifiOtaUpload.upload(address,code,image,board,
                     (sent,total)->report.update("Отправка образа",sent,total));
                 accepted=true;
             } catch(IOException e) {
@@ -1900,6 +1980,10 @@ public class MainActivity extends Activity {
     private void chooseReleaseFrom(FirmwareReleases.Source source){
         if(busy)return;
         catalogSource=source;
+        if(isWifiWeb()){
+            if(WifiOtaPage.supportsBoard(webBoard()))loadReleases(FirmwareReleases.Target.webRepeater(webBoard()));
+            return;
+        }
         if(usesUf2Drive()){selectUf2Drive(CATALOG_UF2);return;}
         if(mode()!=3){ask("catalog");return;}
         DfuBoard board=selectedDfuBoard();
@@ -1907,7 +1991,7 @@ public class MainActivity extends Activity {
     }
     void loadReleases(FirmwareReleases.Target target){
         FirmwareReleases.Source source=catalogSource;
-        DeviceFirmware requestedDevice=target.uf2?null:currentFirmware();
+        DeviceFirmware requestedDevice=target.uf2||target.webRepeater?null:currentFirmware();
         String selectedEndpoint=endpoint();
         int diskGeneration=usbDiskGeneration;
         stopScan();busy=true;controls();line("Загрузка выпусков для "+target.model+"…");
@@ -1938,12 +2022,15 @@ public class MainActivity extends Activity {
     }
 
     private void downloadReleaseReady(FirmwareReleases.Asset asset){
-        if(busy)return;
+        final boolean web=isWifiWeb();
+        final int board=web?webBoard():0;
+        if(busy||(web&&!FirmwareReleases.webRepeaterAsset(asset,board)))return;
         busy=true;controls();line("Загрузка "+asset.name+"…");
         beginProgress("Подключение к GitHub");
         new Thread(()->{
             try{
                 File downloaded=storeWithPublicCopy(asset,reportProgress());
+                if(web)WifiOtaUpload.validate(readFile(Uri.fromFile(downloaded)),board);
                 runOnUiThread(()->{
                     if(isDestroyed())return;
                     file=Uri.fromFile(downloaded);showFile();
@@ -2056,8 +2143,9 @@ public class MainActivity extends Activity {
     private void openLibraryReady(FirmwareReleases.Source source){
         int mode=mode();
         boolean disk=mode==0&&uf2Drive!=null&&usesUf2Drive();
-        int board=libraryLoaderBoard();
         boolean web=isWifiWeb();
+        int board=web?webBoard():libraryLoaderBoard();
+        if(web&&!WifiOtaPage.supportsBoard(board))return;
         Ota.Device device=mode!=3&&!disk&&!web&&Objects.equals(checkedEndpoint,endpoint())?checkedDevice:null;
         libraryWork("Чтение сохранённых прошивок…",false,
             ()->{
@@ -2092,8 +2180,9 @@ public class MainActivity extends Activity {
 
     void chooseSavedFirmware(FirmwareLibrary.Entry entry){
         if(!entry.enabled||busy)return;
-        if(isWifiWeb()&&(entry.format!=FirmwareFormat.MCFW||entry.board!=1||entry.role!=1)){
-            noticeFirmware("Для этого режима выберите полный .mcfw: Heltec V4 · репитер.");return;
+        if(isWifiWeb()&&(!WifiOtaPage.supportsBoard(webBoard())||entry.format!=FirmwareFormat.MCFW||
+            entry.board!=webBoard()||entry.role!=FirmwareReleases.REPEATER)){
+            noticeFirmware("Выберите полный .mcfw для указанной модели и роли «репитер».");return;
         }
         if(entry.exportOnly){
             pendingOfflineExport=entry;

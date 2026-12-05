@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
 final class WifiOtaPage {
     private static final String OCTET = "(0|[1-9][0-9]{0,2})";
     private static final Pattern URL = Pattern.compile("http://" + OCTET + "\\." + OCTET + "\\." +
-        OCTET + "\\." + OCTET + "/update");
+        OCTET + "\\." + OCTET + "(?:/update|/)?");
 
     enum Mode {
         AUTO, COMPANION, REPEATER;
@@ -30,7 +30,13 @@ final class WifiOtaPage {
         if (a > 255 || b > 255 || Integer.parseInt(match.group(3)) > 255 ||
             Integer.parseInt(match.group(4)) > 255) return null;
         if (!(a == 10 || a == 172 && b >= 16 && b <= 31 || a == 192 && b == 168)) return null;
-        return address;
+        return "http://"+match.group(1)+"."+match.group(2)+"."+match.group(3)+"."+match.group(4)+"/update";
+    }
+
+    static final int[] MODEL_IDS={0,1,2,3,6,8};
+    static boolean supportsBoard(int board){
+        for(int supported:MODEL_IDS)if(supported!=0&&board==supported)return true;
+        return false;
     }
 
     private WifiOtaPage() {}
