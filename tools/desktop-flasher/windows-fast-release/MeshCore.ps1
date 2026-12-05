@@ -335,9 +335,10 @@ $state = @{
     ProgressTitle = ''; ProgressPercent = -1; BluetoothErrorText = ''; DfuResetOutcome = ''; DfuResetError = ''; LibrarySource = 'cm4ker/meshcore-rs'
 }
 $transferModes = @('Download','LibrarySync','Update','WifiWeb','USBFlash','NewNode','DfuWrite','Uf2Write')
-$structuredModes = @('Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','LibrarySync','LibraryCheck')
+$structuredModes = @('AppVersion','UsbDiscovery','Info','Catalog','WifiWebCatalog','WifiDiscover','Download','Uf2Info','BleScan','Library','LibraryIndex','LibrarySync','LibraryCheck')
 $operationTitles = @{
     AppVersion = 'Проверка версии ota-app'
+    UsbDiscovery = 'Поиск USB-нод'
     Download = 'Загрузка прошивки из GitHub'
     Library = 'Чтение сохранённых прошивок'
     LibraryIndex = 'Загрузка списка выпусков'
@@ -921,7 +922,7 @@ function Refresh-Ports([switch]$Force) {
             $ports.Values = $current
             $address.Text = ''
             if ($previous -in $current) { $address.SelectedIndex = [array]::IndexOf($current,$previous) }
-            elseif ($current.Count -eq 1) { $address.SelectedIndex = 0 }
+            # No automatic selection until a MeshCore reply confirms the device.
         } finally {
             $address.EndUpdate()
             $portLabels.Updating = $false
@@ -1824,6 +1825,8 @@ function Start-Ota([string]$mode) {
                 Set-OperationProgress ''
                 if (Uses-Uf2Drive) { $state.Drive = $null; $address.Text = '' }
                 if ((Get-FirmwareExtension) -eq '.uf2') { Set-Firmware '' }
+                $script:usbProbeKey = ''
+                $script:usbForceProbe = $true
                 Refresh-Ports -Force
                 $log.Lines = [string[]]@($address.Items)
                 $status.Text = "Найдено COM-портов: $($ports.Values.Count)."
@@ -2050,7 +2053,48 @@ function Finish-Engine([int]$exitCode) {
         return
     }
     switch ($state.Mode) {
-        'AppVersion' {
+       'UsbDiscovery' {
+           if ($method.SelectedIndex -ne 0 -or (Uses-Uf2Drive) -or $address.DroppedDown) { return }
+            $selectionBefore = Get-Target
+           $data = ConvertFrom-Json $state.Text
+           $present = @([IO.Ports.SerialPort]::GetPortNames() | Sort-Object)
+           if (($present -join ',') -cne ((@($ports.Values) | Sort-Object) -join ',') -or
+               ($present -join ',') -cne ((@($data.ports) | Sort-Object) -join ',')) {
+               $script:usbProbeKey = ''
+               return
+           }
+           $found = @($data.nodes | Where-Object { $_ -and $_.port -in $ports.Values -and $_.device.role -in @(1,2) })
+            $portLabels.Names = @{}
+            Stop-PortLabels
+            $portLabels.Pending = ''
+            foreach ($node in $found) {
+                $idx = [array]::IndexOf($ports.Values,[string]$node.port)
+                if ($idx -lt 0 -or $idx -ge $address.Items.Count) { continue }
+                $modelName = ([string]$node.device.model -replace '[\p{C}]',' ').Trim()
+                if ($modelName) {
+                    $bus = if ($node.vid -eq 12346 -and $node.pid -eq 4097) { 'USB JTAG/serial debug unit' } else { 'USB' }
+                    $address.Items[$idx] = "$modelName · $bus ($($node.port))"
+                }
+            }
+           if ($selectionBefore) { $address.SelectedIndex = [array]::IndexOf($ports.Values,$selectionBefore) }
+           if ($found.Count -eq 1 -and !$selectionBefore) {
+               $port = [string]$found[0].port
+               $index = [array]::IndexOf($ports.Values,$port)
+               if ($index -ge 0 -and $index -lt $address.Items.Count) {
+                   $address.SelectedIndex = $index
+                   $state.Device = $found[0].device
+                   $state.DeviceKey = Get-ContextKey
+                   $state.AutoCheckKey = $state.DeviceKey
+                   $deviceTimer.Stop()
+               }
+               $status.Text = 'USB-нода выбрана автоматически.'
+           } elseif ($found.Count -gt 0) {
+               $status.Text = "Найдено USB-нод: $($found.Count). Выберите устройство."
+           } else {
+               $status.Text = 'Порты найдены, но нода не ответила. Выберите USB-устройство вручную.'
+           }
+       }
+       'AppVersion' {
             $data = ConvertFrom-Json $state.Text
             $published = [string]$data.published
             if ($published -cnotmatch '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$') { throw 'Некорректная версия в ответе.' }
@@ -2165,9 +2209,19 @@ $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 80
 $portTimer = New-Object Windows.Forms.Timer
 $portTimer.Interval = 1000
+$script:usbProbeKey = ''
+$script:usbForceProbe = $false
 $portTimer.Add_Tick({
-    if (-not $state.Process) { Refresh-Ports }
-    Poll-PortLabels
+   if ($state.Process) { return }
+   Refresh-Ports
+   Poll-PortLabels
+   if ($method.SelectedIndex -ne 0 -or (Uses-Uf2Drive) -or $address.DroppedDown) { return }
+   $key = $ports.Values -join ','
+   if (!$key) { $script:usbProbeKey = ''; return }
+   if (!$script:usbForceProbe -and ((Get-Target) -or $key -ceq $script:usbProbeKey)) { return }
+    $script:usbForceProbe = $false
+   $script:usbProbeKey = $key
+   Start-Engine 'UsbDiscovery' 'ota_app.py' @('--discover-usb')
 })
 
 function Receive-EngineLine([string]$stream, [string]$line) {

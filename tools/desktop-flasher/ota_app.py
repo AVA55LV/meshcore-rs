@@ -178,7 +178,7 @@ async def ota_status(link, tries=4):
 
 class SerialLink(StreamLink):
     @classmethod
-    async def open(cls, port):
+    async def open(cls, port, vid=None):
         import serial
         import serial.tools.list_ports
         import serial_asyncio_fast as serial_asyncio
@@ -186,7 +186,8 @@ class SerialLink(StreamLink):
         # Behind a CP210x bridge (Heltec V3, Wireless Paper) both go to the auto-reset circuit:
         # RTS pulls EN low and DTR GPIO0, and esptool's way into the bootloader is just a reset
         # released with DTR on, so there both stay off from the moment the port opens.
-        cp210x = any(p.device == port and p.vid == 0x10C4 for p in serial.tools.list_ports.comports())
+        cp210x = (vid == 0x10C4 if vid is not None else
+                  any(p.device == port and p.vid == 0x10C4 for p in serial.tools.list_ports.comports()))
         ser = serial.serial_for_url(port, baudrate=115200, do_not_open=True)
         ser.dtr = not cp210x
         ser.rts = False
@@ -200,8 +201,12 @@ class SerialLink(StreamLink):
         # one OVERLAPPED, so a write issued while the device is busy (erasing flash) and not taking
         # data cuts the end off the one still pending
         writer.transport.serial.write_timeout = 10
-        await asyncio.sleep(0.2)
-        return cls(reader, writer)
+        try:
+            await asyncio.sleep(0.2)
+            return cls(reader, writer)
+        except BaseException:
+            writer.close()
+            raise
 
 
 class TcpLink(StreamLink):
@@ -372,6 +377,42 @@ async def probe(args):
         await link.close()
 
 
+# Enumerate all serial ports, but do not send frames to built-in COM ports,
+# Bluetooth serial emulation, modems, or unidentified USB devices.
+USB_PROBE_IDS = {(0x303a, 0x1001), (0x10c4, 0xea60), (0x1a86, 0x7523),
+                 (0x1a86, 0x55d4), (0x0403, 0x6001)}
+USB_PROBE_VENDORS = {0x239a, 0x1915}  # Adafruit/Nordic USB CDC, never UF2 volumes.
+
+
+async def usb_nodes(ports):
+    sem = asyncio.Semaphore(8)
+
+    async def examine(port):
+        vid, pid = getattr(port, "vid", None), getattr(port, "pid", None)
+        if (vid,pid) not in USB_PROBE_IDS and vid not in USB_PROBE_VENDORS:
+            return None
+
+        async def handshake():
+            link = await SerialLink.open(port.device, vid)
+            try:
+                # Read only. No OTA begin, write, reboot, baud changes or bootloader entry.
+                device, _ = await read_device(link)
+                if not device["model"] or not device["version"] or device["role"] not in (1, 2):
+                    return None
+                return dict(port=port.device, device=device, vid=vid, pid=pid)
+            finally:
+                await link.close()
+
+        async with sem:
+            try:
+                return await asyncio.wait_for(handshake(), 2.8)
+            except (OSError, ValueError, RuntimeError, asyncio.TimeoutError):
+                return None
+
+    distinct = {port.device: port for port in ports}
+    return [result for result in await asyncio.gather(*(examine(p) for p in distinct.values())) if result]
+
+
 class OtaVerificationUnconfirmed(OSError):
     """The write was attempted, but the live firmware result was not proven."""
 
@@ -519,6 +560,7 @@ async def main(argv=None, *, progress=None):
     mode.add_argument("--scan-ble-combined", action="store_true", help="stream MeshCore and Nordic DFU discovery as JSON lines")
     mode.add_argument("--device-json", action="store_true", help="show the device information as JSON")
     mode.add_argument("--check-app-version", action="store_true")
+    mode.add_argument("--discover-usb", action="store_true", help="read-only identification of USB serial nodes")
     mode.add_argument("--discover-wifi", action="store_true", help="browse local MeshCore companion mDNS advertisements")
     mode.add_argument("--catalog", action="store_true", help="show releases for the selected device as JSON")
     mode.add_argument("--web-repeater-catalog", action="store_true",
@@ -533,6 +575,13 @@ async def main(argv=None, *, progress=None):
     ap.add_argument("--uf2-board", help="with --catalog: list UF2 files for this board")
     ap.add_argument("--uf2-role", choices=("companion", "repeater"))
     args = ap.parse_args(argv)
+    if args.discover_usb:
+        from serial.tools import list_ports
+        with contextlib.redirect_stdout(sys.stderr):
+            ports = list(list_ports.comports())
+            found = await usb_nodes(ports)
+        print(json.dumps({"ports":[p.device for p in ports], "nodes": found}, ensure_ascii=True))
+        return
     if args.check_app_version:
         try:
             print(json.dumps(await asyncio.to_thread(firmware_catalog.check_app_version), ensure_ascii=True))

@@ -214,6 +214,7 @@ class Flasher:
         self.events = queue.Queue()
         self.busy = False
         self.labels = {}
+        self.usb_names = {}
         self.port_generation = 0
         self.port_search = None
         self.port_show_result = False
@@ -644,6 +645,8 @@ class Flasher:
             return
         token = self.port_generation
         self.port_search = token
+        selection = self.target()
+        previously = frozenset(self.labels.values())
 
         def run():
             try:
@@ -652,14 +655,28 @@ class Flasher:
             except Exception as exc:
                 self.events.put(("ports", (token, None, str(exc) or type(exc).__name__)))
             else:
-                self.events.put(("ports", (token, labels, None)))
+                nodes = None
+                if show_result or (not selection and frozenset(labels.values()) != previously):
+                    try:
+                        from ota_app import usb_nodes
+                        nodes = asyncio.run(usb_nodes(ports))
+                        if nodes:
+                            def identity(p):
+                                return p.device, getattr(p,"vid",None), getattr(p,"pid",None), getattr(p,"serial_number",None)
+                            fresh = sorted(list_ports.comports())
+                            if list(map(identity,ports)) != list(map(identity,fresh)):
+                                nodes = []
+                                labels = {usb_port_label(port): port.device for port in fresh}
+                    except (OSError, RuntimeError, ImportError) as exc:
+                        self.events.put(("log", f"Проверка USB-ноды: {exc}\n"))
+                self.events.put(("ports", (token, labels, None, nodes)))
 
         try:
             threading.Thread(target=run, daemon=True).start()
         except RuntimeError as exc:
             self.ports_finished(token, None, str(exc))
 
-    def ports_finished(self, token, labels, error):
+    def ports_finished(self, token, labels, error, nodes=None):
         self.port_search = None
         if self.busy or self.disk or self.method.get() != USB:
             return
@@ -672,19 +689,34 @@ class Flasher:
                 self.status.set("Не удалось прочитать список USB-портов.")
                 self.save_operation_log("scan", self.status.get(), error)
             return
+        active = frozenset(labels.values())
+        found = [n for n in (nodes or ()) if n["port"] in active]
+        self.usb_names = {k:v for k,v in self.usb_names.items() if k in active}
+        if nodes is not None:
+            self.usb_names = {n["port"]: " ".join(n["device"]["model"].split()) for n in found}
+        labels = {(self.usb_names[port] + " · " + label if port in self.usb_names else label): port
+                  for label, port in labels.items()}
         # Do not restyle/revalidate the form while probing an unchanged list.
         current = self.labels.get(self.address.get(), self.address.get())
         if labels != self.labels or tuple(self.address["values"]) != tuple(labels):
             self.labels = labels
             self.address.configure(values=tuple(self.labels))
             selected = next((label for label, device in self.labels.items() if device == current), "")
-            if not selected and len(self.labels) == 1:
-                selected = next(iter(self.labels))
             if selected != self.address.get():
                 self.address.set(selected)
                 self.queue_device_check()
+        if not current and len(found) == 1 and not self.target():
+            row = found[0]
+            self.address.set(next(label for label, port in labels.items() if port == row["port"]))
+            self.checked = USB, row["port"], row["device"]
+            self.auto_checked = USB, row["port"]
+            self.controls()
+            self.status.set("USB-нода выбрана автоматически.")
+        elif not current and len(found) > 1:
+            self.status.set(f"Найдено USB-нод: {len(found)}. Выберите устройство.")
         if report and not self.busy:
-            self.status.set(f"Портов найдено: {len(self.labels)}")
+            if not found:
+                self.status.set(f"Портов найдено: {len(self.labels)}. Без ответа MeshCore нужен ручной выбор.")
             self.save_operation_log("scan", self.status.get(), "\n".join(self.labels))
 
     def target(self):
