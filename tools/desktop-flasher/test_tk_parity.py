@@ -101,6 +101,20 @@ class TkParityTest(unittest.TestCase):
         self.ui.file.set("")
         self.assertIn("disabled",self.ui.buttons["update"].state())
 
+    def test_device_firmware_and_journal_actions_have_button_surfaces(self):
+        self.ui.pick_mode(app.USB)
+        style = self.ui.appearance.style
+        for action in (self.ui.info, self.ui.usb_console, self.ui.disk_button, self.ui.clear,
+                       self.ui.github, self.ui.offline, self.ui.toggle, self.ui.buttons["recovery"]):
+            name = action.cget("style")
+            self.assertGreaterEqual(int(style.lookup(name, "borderwidth")), 1)
+            self.assertNotEqual(style.lookup(name, "bordercolor"), style.lookup(name, "background"))
+        name = self.ui.buttons["update"].cget("style")
+        self.assertEqual(style.lookup(name, "background", ("disabled",)), app.DISABLED)
+        self.assertEqual(style.lookup(name, "background"), app.ACCENT)
+        self.assertIsInstance(self.ui.details_label, app.ttk.Label)
+        self.assertEqual(style.lookup("Catalog.TRadiobutton", "foreground", ("selected",)), app.PANEL)
+
     def test_wifi_role_switch_uses_read_only_web_check(self):
         self.ui.pick_mode(app.TCP)
         self.root.update()

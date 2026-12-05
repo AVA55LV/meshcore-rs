@@ -26,11 +26,16 @@ final class FirmwareLibraryDialogs {
         List<FirmwareLibrary.Entry> files=data.files;
         LinearLayout content=new LinearLayout(app);
         content.setOrientation(LinearLayout.VERTICAL);
-        Button open=new Button(app, null, android.R.attr.borderlessButtonStyle);
+        int action=app.getResources().getIdentifier("Action","style",app.getPackageName());
+        Button open=new Button(app,null,0,action);
         open.setText("Открыть папку");
         open.setOnClickListener(v->app.openFirmwareDownloads(source));
-        content.addView(open,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams folderButton=new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        folderButton.setMarginStart(app.dp(22));
+        folderButton.setMarginEnd(app.dp(22));
+        folderButton.topMargin=app.dp(8);
+        content.addView(open,folderButton);
         if(files.isEmpty()){
             TextView empty=new TextView(app);
             empty.setPadding(app.dp(22),app.dp(10),app.dp(22),app.dp(18));

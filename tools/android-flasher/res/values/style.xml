@@ -81,10 +81,11 @@
         <item name="android:textStyle">bold</item>
         <item name="android:letterSpacing">0</item>
         <item name="android:textColor">@color/action_text</item>
+        <item name="android:background">@drawable/outline_action</item>
+        <item name="android:foreground">?android:attr/selectableItemBackground</item>
     </style>
     <style name="SoftAction" parent="Action">
         <item name="android:background">@drawable/action</item>
-        <item name="android:foreground">?android:attr/selectableItemBackground</item>
     </style>
     <style name="PrimaryAction" parent="SoftAction">
         <item name="android:backgroundTint">@color/primary_fill</item>

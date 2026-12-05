@@ -34,6 +34,8 @@ $palette = @{
     Field = [Drawing.ColorTranslator]::FromHtml('#F5F8FE')
     Accent = [Drawing.ColorTranslator]::FromHtml('#1856B0')
     AccentLight = [Drawing.ColorTranslator]::FromHtml('#E0ECFF')
+    ActionEdge = [Drawing.ColorTranslator]::FromHtml('#708FB8')
+    ActionHover = [Drawing.ColorTranslator]::FromHtml('#D0E3FF')
     Disabled = [Drawing.ColorTranslator]::FromHtml('#E8EFF8')
     Error = [Drawing.ColorTranslator]::FromHtml('#B3261E')
     ErrorLight = [Drawing.ColorTranslator]::FromHtml('#F9DEDC')
@@ -57,25 +59,64 @@ function Set-ButtonTheme($button, [string]$appearance = 'Soft') {
     $button.FlatStyle = 'Flat'
     $button.Font = $buttonFont
     $button.Cursor = [Windows.Forms.Cursors]::Hand
-    $button.FlatAppearance.BorderSize = 0
+    $button.FlatAppearance.BorderSize = 1
     $button.UseVisualStyleBackColor = $false
     $button.Tag = @{
         Fill = switch ($appearance) {
             'Primary' { $palette.Accent }
-            'Quiet' { $palette.Surface }
+            'Quiet' { $palette.Field }
             default { $palette.AccentLight }
         }
         Text = if ($appearance -eq 'Primary') { $palette.Surface } else { $palette.Accent }
+        Edge = if ($appearance -eq 'Primary') { $palette.Accent } else { $palette.ActionEdge }
         Disabled = $palette.Disabled
+        DisabledEdge = $palette.Stroke
         Muted = $palette.Muted
     }
     $button.BackColor = $button.Tag.Fill
     $button.ForeColor = $button.Tag.Text
-    $button.FlatAppearance.MouseOverBackColor = if ($appearance -eq 'Primary') { $palette.Brand } else { $palette.Stroke }
+    $button.FlatAppearance.BorderColor = $button.Tag.Edge
+    $button.FlatAppearance.MouseOverBackColor = if ($appearance -eq 'Primary') { $palette.Brand } else { $palette.ActionHover }
+    $button.FlatAppearance.MouseDownBackColor = $button.FlatAppearance.MouseOverBackColor
     $button.Add_EnabledChanged({
         param($sender, $eventArgs)
         $sender.BackColor = if ($sender.Enabled) { $sender.Tag.Fill } else { $sender.Tag.Disabled }
         $sender.ForeColor = if ($sender.Enabled) { $sender.Tag.Text } else { $sender.Tag.Muted }
+        $sender.FlatAppearance.BorderColor = if ($sender.Enabled) { $sender.Tag.Edge } else { $sender.Tag.DisabledEdge }
+        $sender.Cursor = if ($sender.Enabled) { [Windows.Forms.Cursors]::Hand } else { [Windows.Forms.Cursors]::Default }
+    })
+}
+
+# Keep native radio semantics while giving the role and release filters real button surfaces.
+function Set-FilterTheme([Windows.Forms.RadioButton]$choice) {
+    Set-ButtonTheme $choice 'Quiet'
+    $choice.Appearance = 'Button'
+    $choice.TextAlign = 'MiddleCenter'
+    $choice.FlatAppearance.CheckedBackColor = $palette.Accent
+    $choice.Tag.IdleFill = $palette.Field
+    $choice.Tag.IdleEdge = $palette.ActionEdge
+    $choice.Tag.IdleText = $palette.Accent
+    $choice.Tag.IdleHover = $palette.ActionHover
+    $choice.Tag.SelectedFill = $palette.Accent
+    $choice.Tag.SelectedText = $palette.Surface
+    $choice.Tag.SelectedHover = $palette.Brand
+    $choice.Add_EnabledChanged({
+        param($sender, $eventArgs)
+        $sender.FlatAppearance.CheckedBackColor = if ($sender.Enabled) { $sender.Tag.SelectedFill } else { $sender.Tag.Disabled }
+    })
+    $choice.Add_CheckedChanged({
+        param($sender, $eventArgs)
+        $colors = $sender.Tag
+        $colors.Fill = if ($sender.Checked) { $colors.SelectedFill } else { $colors.IdleFill }
+        $colors.Text = if ($sender.Checked) { $colors.SelectedText } else { $colors.IdleText }
+        $colors.Edge = if ($sender.Checked) { $colors.SelectedFill } else { $colors.IdleEdge }
+        $sender.FlatAppearance.MouseOverBackColor = if ($sender.Checked) { $colors.SelectedHover } else { $colors.IdleHover }
+        $sender.FlatAppearance.MouseDownBackColor = $sender.FlatAppearance.MouseOverBackColor
+        if ($sender.Enabled) {
+            $sender.BackColor = $colors.Fill
+            $sender.ForeColor = $colors.Text
+            $sender.FlatAppearance.BorderColor = $colors.Edge
+        }
     })
 }
 
@@ -592,8 +633,12 @@ function Set-Controls {
         $active = $tile.Tag.Mode -eq $method.SelectedIndex -or ($tile.Tag.Mode -eq 1 -and $dfu)
         $tile.Tag.Fill = if ($active) { $palette.Accent } else { $palette.AccentLight }
         $tile.Tag.Text = if ($active) { $palette.Surface } else { $palette.Accent }
+        $tile.Tag.Edge = if ($active) { $palette.Accent } else { $palette.ActionEdge }
         $tile.BackColor = if ($tile.Enabled) { $tile.Tag.Fill } else { $tile.Tag.Disabled }
         $tile.ForeColor = if ($tile.Enabled) { $tile.Tag.Text } else { $tile.Tag.Muted }
+        $tile.FlatAppearance.BorderColor = if ($tile.Enabled) { $tile.Tag.Edge } else { $tile.Tag.DisabledEdge }
+        $tile.FlatAppearance.MouseOverBackColor = if ($active) { $palette.Brand } else { $palette.ActionHover }
+        $tile.FlatAppearance.MouseDownBackColor = $tile.FlatAppearance.MouseOverBackColor
         $tile.AccessibleDescription = if ($active) { 'Выбранный способ подключения' } else { 'Выбрать способ подключения' }
     }
     $ble = $method.SelectedIndex -eq 1
@@ -1257,13 +1302,7 @@ function Show-Catalog($data,[switch]$WebRepeater) {
         $released = Add-Control RadioButton 'Релизные' 0 0 318 35 $channels
         $testing = Add-Control RadioButton 'Тестовые' 326 0 318 35 $channels
         foreach ($choice in @($released,$testing)) {
-            $choice.Appearance = 'Button'
-            $choice.TextAlign = 'MiddleCenter'
-            $choice.FlatStyle = 'Flat'
-            $choice.FlatAppearance.BorderSize = 0
-            $choice.FlatAppearance.CheckedBackColor = $palette.Accent
-            $choice.UseVisualStyleBackColor = $false
-            $choice.BackColor = $palette.AccentLight
+            Set-FilterTheme $choice
         }
         $released.Checked = $true
         $pick = @{ Asset = $null; Open = $false; Recommended = $null; Others = @(); Refreshing = $false }
@@ -1317,9 +1356,6 @@ function Show-Catalog($data,[switch]$WebRepeater) {
         $refreshChannel = {
             $pick.Refreshing = $true
             try {
-                foreach ($choice in @($released,$testing)) {
-                    $choice.ForeColor = if ($choice.Checked) { $palette.Surface } else { $palette.Accent }
-                }
                 $channelItems = @(Get-CatalogChannel $items $testing.Checked)
                 $recommended = $channelItems | Where-Object { !$_.issue } | Select-Object -First 1
                 $card.BackColor = $palette.Field
@@ -1752,14 +1788,7 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
         $released = Add-Control RadioButton 'Релизные' 0 0 140 32 $channelPanel
         $testing = Add-Control RadioButton 'Тестовые' 148 0 140 32 $channelPanel
         foreach ($choice in @($companion,$repeater,$room,$released,$testing)) {
-            $choice.Appearance = 'Button'
-            $choice.TextAlign = 'MiddleCenter'
-            $choice.FlatStyle = 'Flat'
-            $choice.FlatAppearance.CheckedBackColor = $palette.Accent
-            $choice.Add_CheckedChanged({
-                param($sender,$eventArgs)
-                $sender.ForeColor = if ($sender.Checked) { [Drawing.Color]::White } else { $palette.Ink }
-            })
+            Set-FilterTheme $choice
         }
         $model.SelectedIndex = 0
         $companion.Checked = $released.Checked = $true
@@ -1815,12 +1844,19 @@ function Show-UsbCatalog($data,[switch]$TestLayout) {
             if ($values.Rows.Count -ne 1 -or $values.Rows[0].name -ne 'comp.mcfw' -or !$download.Enabled) {
                 throw 'Default USB catalog should list only full companion release images.'
             }
+            if ($companion.BackColor -ne $palette.Accent -or $companion.ForeColor -ne $palette.Surface -or
+                $repeater.FlatAppearance.BorderColor -ne $palette.ActionEdge -or $repeater.ForeColor -ne $palette.Accent) {
+                throw 'Catalog must visibly distinguish selected and unselected filter buttons.'
+            }
             $repeater.Checked = $true
             if ($values.Rows.Count -ne 1 -or $values.Rows[0].name -ne 'rep.mcfw') { throw 'USB catalog repeater filter failed.' }
             $testing.Checked = $true
             if ($values.Rows.Count -ne 1 -or $values.Rows[0].name -ne 'test.mcfw') { throw 'USB catalog test channel filter failed.' }
             $model.SelectedIndex = 2
             if ($values.Rows.Count -or $download.Enabled) { throw 'USB catalog must disable download when the model does not match.' }
+            if ($download.BackColor -ne $palette.Disabled -or $download.FlatAppearance.BorderColor -ne $palette.Stroke) {
+                throw 'Unavailable catalog downloads must use the disabled button style.'
+            }
             return
         }
         $answer = $dialog.ShowDialog($form)
@@ -3253,6 +3289,11 @@ function Test-OperationProgress {
 try {
     if ($SmokeTest -or $PreviewPath) {
         if ($transportButtons.Count -ne 3 -or $form.Icon -eq $null) { throw 'Windows UI failed to initialize' }
+        foreach ($action in @($help,$info,$usbConsole,$usbFlash,$catalog,$offline,$clearFile,$journalToggle)) {
+            if ($action.FlatAppearance.BorderSize -lt 1 -or $action.FlatAppearance.BorderColor -eq $action.BackColor) {
+                throw 'An action lost its distinct button outline.'
+            }
+        }
         if ($usbFlash.Parent -ne $connection -or $usbFlash.Bottom -gt $connection.ClientSize.Height -or $eraseFlash.Checked) { throw 'Backup controls must fit the USB device card; erase defaults off.' }
         $releaseItems = @(@{ tag='r1'; prerelease=$false }, @{ tag='t2'; prerelease=$true })
         if (@(Get-CatalogChannel $releaseItems $false).tag -ne 'r1' -or
@@ -3302,9 +3343,10 @@ try {
             $previousMode = $method.SelectedIndex
             $method.SelectedIndex = 0
             Set-Firmware ''
-            if ($update.Enabled) { throw 'USB update must be disabled without firmware.' }
+            if ($update.Enabled -or $update.BackColor -ne $palette.Disabled -or
+                $update.FlatAppearance.BorderColor -ne $palette.Stroke) { throw 'USB update must look disabled without firmware.' }
             Set-Firmware 'test.mcfd'
-            if (!$update.Enabled) { throw 'A selected USB delta should enable Update.' }
+            if (!$update.Enabled -or $update.BackColor -ne $palette.Accent) { throw 'A selected USB delta should enable and highlight Update.' }
             Set-Firmware ''
             if ($update.Enabled) { throw 'Clearing firmware must disable Update.' }
             $method.SelectedIndex = 2

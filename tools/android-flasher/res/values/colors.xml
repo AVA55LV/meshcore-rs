@@ -6,6 +6,7 @@
     <color name="ink">#172B47</color>
     <color name="muted">#405777</color>
     <color name="stroke">#CBD9ED</color>
+    <color name="action_outline">#708FB8</color>
     <color name="field">#F5F8FE</color>
     <color name="accent">#1856B0</color>
     <color name="accent_light">#E0ECFF</color>

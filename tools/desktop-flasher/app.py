@@ -86,6 +86,8 @@ BORDER = "#cbd9ed"
 FIELD = "#f5f8fe"
 ACCENT = "#1856B0"
 ACCENT_LIGHT = "#e0ecff"
+ACTION_EDGE = "#708fb8"
+ACTION_HOVER = "#d0e3ff"
 DISABLED = "#e8eff8"
 DISABLED_INK = "#506784"
 
@@ -125,20 +127,25 @@ class Appearance:
         self.style.configure("Card.TFrame", background=PANEL, bordercolor=BORDER, borderwidth=1, relief="solid")
         self.style.configure("Recommendation.TFrame", background=ACCENT_LIGHT, bordercolor=ACCENT,
                              borderwidth=1, relief="solid")
-        self.button("Primary", ACCENT, BRAND, PANEL, disabled_fill=DISABLED)
-        self.button("Secondary", ACCENT_LIGHT, "#d0e3ff", ACCENT, disabled_fill=DISABLED)
-        self.button("Link", PANEL, FIELD, ACCENT, disabled_fill=PANEL)
-        self.button("Page", SCREEN, ACCENT_LIGHT, ACCENT, disabled_fill=SCREEN)
-        self.button("RecommendAction", ACCENT, BRAND, PANEL, disabled_fill=DISABLED)
+        self.button("", ACCENT_LIGHT, ACTION_HOVER, ACCENT)
+        self.button("Primary", ACCENT, BRAND, PANEL, edge=ACCENT)
+        self.button("Secondary", ACCENT_LIGHT, ACTION_HOVER, ACCENT)
+        self.button("Outline", FIELD, ACCENT_LIGHT, ACCENT, vertical=6)
+        self.button("Page", FIELD, ACCENT_LIGHT, ACCENT)
+        self.button("RecommendAction", ACCENT, BRAND, PANEL, edge=ACCENT)
 
         # Radio semantics without an extra indicator: keyboard accessible segmented filters.
         self.style.layout("Catalog.TRadiobutton", self.style.layout("TButton"))
-        self.style.configure("Catalog.TRadiobutton", background=FIELD, foreground=MUTED,
-                             font=self.strong, relief="flat", borderwidth=0,
+        self.style.configure("Catalog.TRadiobutton", background=FIELD, foreground=ACCENT,
+                             bordercolor=ACTION_EDGE, lightcolor=ACTION_EDGE, darkcolor=ACTION_EDGE,
+                             font=self.strong, relief="flat", borderwidth=1, focuscolor=ACCENT,
                              padding=(self.px(10), self.px(6)))
+        edges = [("disabled", BORDER), ("selected", ACCENT), ("focus", ACCENT)]
         self.style.map("Catalog.TRadiobutton",
-                       background=[("selected", ACCENT), ("active", ACCENT_LIGHT)],
-                       foreground=[("selected", PANEL)])
+                       background=[("disabled", DISABLED), ("selected", ACCENT), ("active", ACCENT_LIGHT)],
+                       foreground=[("disabled", DISABLED_INK), ("selected", PANEL)],
+                       focuscolor=[("selected", PANEL)],
+                       bordercolor=edges, lightcolor=edges, darkcolor=edges)
         for widget in ("TEntry", "TCombobox"):
             name = f"Mesh.{widget}"
             self.style.configure(name, foreground=INK, fieldbackground=FIELD, background=FIELD,
@@ -178,13 +185,15 @@ class Appearance:
     def px(self, value):
         return round(value * self.scale)
 
-    def button(self, name, fill, hover, foreground, disabled_fill):
-        style = f"{name}.TButton"
+    def button(self, name, fill, hover, foreground, edge=ACTION_EDGE, vertical=8):
+        style = f"{name}.TButton" if name else "TButton"
+        edges = [("disabled", BORDER), ("pressed", BRAND), ("focus", ACCENT), ("active", ACCENT)]
         self.style.configure(style, background=fill, foreground=foreground, font=self.strong,
-                             borderwidth=0, relief="flat", focuscolor=foreground,
-                             padding=(self.px(10), self.px(8)))
-        self.style.map(style, background=[("disabled", disabled_fill), ("pressed", hover), ("active", hover)],
-                       foreground=[("disabled", DISABLED_INK)], relief=[("pressed", "flat")])
+                             borderwidth=1, bordercolor=edge, lightcolor=edge, darkcolor=edge,
+                             relief="flat", focuscolor=foreground, padding=(self.px(10), self.px(vertical)))
+        self.style.map(style, background=[("disabled", DISABLED), ("pressed", hover), ("active", hover)],
+                       foreground=[("disabled", DISABLED_INK)], relief=[("pressed", "flat")],
+                       bordercolor=edges, lightcolor=edges, darkcolor=edges)
 
     def header(self, parent, title, subtitle, logo=False):
         header = ttk.Frame(parent, style="Brand.TFrame", padding=(self.px(20), self.px(10)))
@@ -338,17 +347,18 @@ class Flasher:
         actions.grid(row=9, column=0, sticky="ew", pady=(px(3), 0))
         actions.columnconfigure(0, weight=1)
         actions.columnconfigure(1, weight=2)
-        ttk.Button(actions, text="Справка", style="Link.TButton", command=self.help).grid(row=0, column=0, sticky="ew")
-        self.info = ttk.Button(actions, text="Проверить устройство", style="Link.TButton", command=lambda: self.start("info"))
+        ttk.Button(actions, text="Справка", style="Outline.TButton", command=self.help).grid(
+            row=0, column=0, sticky="ew", padx=(0, px(7)))
+        self.info = ttk.Button(actions, text="Проверить устройство", style="Outline.TButton", command=lambda: self.start("info"))
         self.info.grid(row=0, column=1, sticky="ew")
         self.restart_loader = ttk.Button(actions, text="Перезагрузить плату",
-                                         style="Link.TButton", command=self.confirm_dfu_reset)
+                                         style="Outline.TButton", command=self.confirm_dfu_reset)
         self.restart_loader.grid(row=0, column=1, sticky="ew")
         self.restart_loader.grid_remove()
-        self.disk_button = ttk.Button(connection, text="Диск UF2…", style="Link.TButton", command=self.pick_disk)
-        self.disk_button.grid(row=10, column=0, sticky="ew")
-        self.usb_console = ttk.Button(connection, text="USB-консоль…", style="Link.TButton", command=self.open_usb_console)
-        self.usb_console.grid(row=11, column=0, sticky="ew")
+        self.disk_button = ttk.Button(connection, text="Диск UF2…", style="Outline.TButton", command=self.pick_disk)
+        self.disk_button.grid(row=10, column=0, sticky="ew", pady=(px(6), 0))
+        self.usb_console = ttk.Button(connection, text="USB-консоль…", style="Outline.TButton", command=self.open_usb_console)
+        self.usb_console.grid(row=11, column=0, sticky="ew", pady=(px(6), 0))
 
         firmware = self.firmware
         ttk.Label(firmware, text="Прошивка", style="Section.TLabel").grid(row=0, column=0, sticky="w")
@@ -361,7 +371,7 @@ class Flasher:
         self.file = tk.StringVar()
         self.file_entry = ttk.Entry(file_line, textvariable=self.file, width=1, state="readonly", style="Mesh.TEntry")
         self.file_entry.grid(row=0, column=0, sticky="nsew")
-        self.clear = ttk.Button(file_line, text="Снять", style="Link.TButton", command=lambda: self.file.set(""))
+        self.clear = ttk.Button(file_line, text="Снять", style="Outline.TButton", command=lambda: self.file.set(""))
         self.clear.grid(row=0, column=1, padx=(px(4), 0))
         files = ttk.Frame(firmware, style="Surface.TFrame")
         files.grid(row=3, column=0, sticky="ew", pady=(px(10), px(10)))
@@ -402,9 +412,9 @@ class Flasher:
                 ("update", "Обновить прошивку", lambda: self.start("update")),
                 ("recovery", "Резервная копия / восстановление", self.open_recovery),
                 ("export", "Сохранить DFU ZIP", lambda: self.start("export")))):
-            button = ttk.Button(connection if name == "recovery" else firmware, text=label, style="Primary.TButton" if name == "update" else "Secondary.TButton" if name == "recovery" else "Link.TButton",
+            button = ttk.Button(connection if name == "recovery" else firmware, text=label, style="Primary.TButton" if name == "update" else "Secondary.TButton" if name == "recovery" else "Outline.TButton",
                                 command=action)
-            button.grid(row=12 if name == "recovery" else row + 7, column=0, sticky="ew", pady=(px(3), 0))
+            button.grid(row=12 if name == "recovery" else row + 7, column=0, sticky="ew", pady=(px(6), 0))
             self.buttons[name] = button
 
         self.status = tk.StringVar(value="Готово к работе")
@@ -430,7 +440,7 @@ class Flasher:
         journal_header.grid(row=2, column=0, sticky="ew")
         journal_header.columnconfigure(0, weight=1)
         ttk.Label(journal_header, text="Журнал", style="FieldTitle.TLabel").grid(row=0, column=0, sticky="w")
-        self.toggle = ttk.Button(journal_header, text="Развернуть", style="Link.TButton", command=self.toggle_journal)
+        self.toggle = ttk.Button(journal_header, text="Развернуть", style="Outline.TButton", command=self.toggle_journal)
         self.toggle.grid(row=0, column=2, sticky="e")
         self.save_logs = tk.BooleanVar(value=False)
         self.save_logs_check = ttk.Checkbutton(journal_header, text="Сохранять журнал в Загрузки",
@@ -2173,7 +2183,7 @@ class Flasher:
 
         use = ttk.Button(footer, text="Выбрать", style="Primary.TButton", command=choose, state="disabled")
         use.pack(side="right")
-        ttk.Button(footer, text="Закрыть", style="Link.TButton", command=dialog.destroy).pack(side="right", padx=px(6))
+        ttk.Button(footer, text="Закрыть", style="Outline.TButton", command=dialog.destroy).pack(side="right", padx=px(6))
         ttk.Button(footer, text="Скачать набор…", style="Secondary.TButton",
                    command=lambda: start("library-index", data["source"])).pack(side="left")
 
@@ -2277,7 +2287,7 @@ class Flasher:
         use.pack(side="right")
         ttk.Button(footer,text="Закрыть",command=dialog.destroy).pack(side="right",padx=px(8))
         if known.get("build") and known.get("role") in (1,2):
-            ttk.Button(footer,text="Подобрать для платы",command=recommend,style="Link.TButton").pack(side="left")
+            ttk.Button(footer,text="Подобрать для платы",command=recommend,style="Outline.TButton").pack(side="left")
 
         def refresh(_=None):
             picked = options[model.current()][0]
@@ -2354,7 +2364,7 @@ class Flasher:
 
         download = ttk.Button(footer, text="Скачать", style="Primary.TButton", command=download_set)
         download.pack(side="right")
-        ttk.Button(footer, text="Назад", style="Link.TButton",
+        ttk.Button(footer, text="Назад", style="Outline.TButton",
                    command=lambda: (dialog.destroy(), self.open_library(data["source"]))).pack(side="right", padx=px(6))
         for box in selectors:
             box.bind("<<ComboboxSelected>>", refresh)
