@@ -2,11 +2,14 @@ package ru.ommesh.otg;
 
 import android.app.AlertDialog;
 import android.view.View;
+import android.view.Gravity;
 import android.widget.AdapterView;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.RadioGroup;
+import android.widget.RadioButton;
 import android.widget.Spinner;
 import android.widget.TextView;
 import java.util.*;
@@ -134,6 +137,103 @@ final class FirmwareLibraryDialogs {
         model.setOnItemSelectedListener(listener);
         role.setOnItemSelectedListener(listener);
         update.run();
+    }
+
+    static void showUsbCatalog(MainActivity app,List<FirmwareLibrary.Version> versions,
+                               FirmwareReleases.Source source,Ota.Device device){
+        LinearLayout body=new LinearLayout(app);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(app.dp(20),app.dp(7),app.dp(20),app.dp(8));
+        TextView note=new TextView(app);
+        note.setText("Можно скачать без подключения платы. Выбор файла не запускает прошивку.");
+        body.addView(note);
+        TextView roleTitle=new TextView(app);
+        roleTitle.setText("Роль");
+        roleTitle.setPadding(0,app.dp(10),0,app.dp(5));
+        body.addView(roleTitle);
+        RadioGroup role=toggle(app,body,"Компаньон","Репитер");
+        if(device!=null&&device.role==FirmwareReleases.REPEATER)role.check(role.getChildAt(1).getId());
+        Spinner model=option(app,body,"Модель",Arrays.asList(FirmwareLibrary.MODELS));
+        int board=device==null?0:device.board;
+        if(device!=null&&device.textOnly){
+            if(Arrays.asList("Heltec V4","Heltec V4 OLED","Heltec V4.3 OLED").contains(device.model))board=1;
+            else {board=Arrays.asList(FirmwareLibrary.MODELS).indexOf(device.model);}
+        }
+        model.setSelection(Math.max(0,Math.min(board,FirmwareLibrary.MODELS.length-1)));
+        RadioGroup channel=toggle(app,body,"Релизные","Тестовые");
+        TextView summary=new TextView(app);
+        summary.setPadding(0,app.dp(5),0,app.dp(5));
+        body.addView(summary);
+        ListView files=new ListView(app);
+        files.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        body.addView(files,new LinearLayout.LayoutParams(-1,Math.min(app.dp(230),app.getResources().getDisplayMetrics().heightPixels/3)));
+        List<FirmwareReleases.Asset> shown=new ArrayList<>();
+        FirmwareReleases.Asset[] selected={null};
+        AlertDialog.Builder builder=new AlertDialog.Builder(app).setTitle(source.label+" · Прошивки из GitHub")
+            .setView(body).setNegativeButton("Закрыть",null)
+            .setPositiveButton("Скачать",(dialog,which)->{
+                if(selected[0]!=null&&app.factoryScreen())app.downloadRelease(selected[0]);
+            });
+        if(device!=null&&!device.textOnly&&device.build!=0)
+            builder.setNeutralButton("Для платы",(dialog,which)->app.recommendUsbRelease(source));
+        AlertDialog dialog=builder.show();
+        NotoText.apply(dialog.getWindow().getDecorView());
+        Button download=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Runnable refresh=()->{
+            shown.clear();
+            int wantBoard=Math.max(0,model.getSelectedItemPosition());
+            int wantRole=role.getCheckedRadioButtonId()==role.getChildAt(1).getId()?1:2;
+            boolean testing=channel.getCheckedRadioButtonId()==channel.getChildAt(1).getId();
+            List<String> labels=new ArrayList<>();
+            for(FirmwareLibrary.Version version:versions)if(version.prerelease==testing)
+                for(FirmwareReleases.Asset asset:version.select(wantBoard,wantRole))
+                    if(asset.format==FirmwareFormat.MCFW||asset.format==FirmwareFormat.UF2){
+                        shown.add(asset);
+                        labels.add(asset.tag+" · "+asset.name);
+                    }
+            files.clearChoices();
+            files.setAdapter(NotoText.adapter(app,android.R.layout.simple_list_item_single_choice,labels));
+            selected[0]=shown.isEmpty()?null:shown.get(0);
+            if(selected[0]!=null)files.setItemChecked(0,true);
+            download.setEnabled(selected[0]!=null);
+            summary.setText(shown.isEmpty()?(testing?"Нет тестовых файлов для выбранных фильтров.":
+                "Нет релизных файлов. Можно посмотреть вкладку «Тестовые»."):
+                "Файлов: "+shown.size()+" · Полные образы");
+        };
+        files.setOnItemClickListener((parent,view,at,id)->{
+            if(at>=0&&at<shown.size())selected[0]=shown.get(at);
+        });
+        role.setOnCheckedChangeListener((group,id)->refresh.run());
+        channel.setOnCheckedChangeListener((group,id)->refresh.run());
+        model.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int at,long id){refresh.run();}
+            public void onNothingSelected(AdapterView<?> parent){refresh.run();}
+        });
+        refresh.run();
+    }
+
+    private static RadioGroup toggle(MainActivity app,LinearLayout content,String first,String second){
+        RadioGroup group=new RadioGroup(app);
+        group.setOrientation(RadioGroup.HORIZONTAL);
+        for(String label:new String[]{first,second}){
+            RadioButton button=new RadioButton(app);
+            button.setId(View.generateViewId());
+            button.setText(label);
+            button.setButtonDrawable((android.graphics.drawable.Drawable)null);
+            button.setGravity(Gravity.CENTER);
+            button.setMinHeight(app.dp(42));
+            button.setAllCaps(false);
+            int shape=app.getResources().getIdentifier("connection_mode","drawable",app.getPackageName());
+            int text=app.getResources().getIdentifier("connection_mode_text","color",app.getPackageName());
+            button.setBackgroundResource(shape);
+            button.setTextColor(app.getColorStateList(text));
+            RadioGroup.LayoutParams inset=new RadioGroup.LayoutParams(0,-2,1);
+            if(group.getChildCount()>0)inset.setMarginStart(app.dp(6));
+            group.addView(button,inset);
+        }
+        group.check(group.getChildAt(0).getId());
+        content.addView(group);
+        return group;
     }
 
     private static Spinner option(MainActivity app,LinearLayout content,String caption,List<String> labels){
