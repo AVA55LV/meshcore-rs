@@ -1,0 +1,105 @@
+name: Android APK
+on:
+  push:
+    branches: [ota-app, meshcore-ota-clean]
+    paths:
+      - "tools/android-flasher/**"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'AVA55LV/meshcore-rs' && (github.ref == 'refs/heads/ota-app' || github.ref == 'refs/heads/meshcore-ota-clean')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.app.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Identify Android app version
+        id: app
+        run: |
+          version=$(sed -n 's/.*android:versionName="\([0-9][0-9.]*\)".*/\1/p' tools/android-flasher/AndroidManifest.xml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Get SDK and pinned compile dependencies
+        run: |
+          bash tools/android-flasher/install-ci-sdk.sh "$RUNNER_TEMP/ota-android-sdk" build
+          echo "ANDROID_HOME=$RUNNER_TEMP/ota-android-sdk" >> "$GITHUB_ENV"
+          deps="$RUNNER_TEMP/ota-deps"
+          mkdir -p "$deps"
+          git init -q "$deps/serial"
+          git -C "$deps/serial" fetch -q --depth=1 https://github.com/mik3y/usb-serial-for-android.git e1018ab31c118b7d2e15fc7c2e9c5b19f33eb1f1
+          git -C "$deps/serial" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$deps/serial" rev-parse HEAD)" = e1018ab31c118b7d2e15fc7c2e9c5b19f33eb1f1
+          curl -fsSL --retry 3 https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.9.1/annotation-jvm-1.9.1.jar -o "$deps/annotation.jar"
+          (cd "$deps"; echo '1e343917ebf27ba96fe4dc52b1cad7fd32b738fbc6355bb6cd5b3b305d7212d0  annotation.jar' | sha256sum -c -)
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$deps/json.jar"
+          (cd "$deps"; echo '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  json.jar' | sha256sum -c -)
+      - name: Test release, OTA and Bluetooth logic
+        run: |
+          deps="$RUNNER_TEMP/ota-deps"
+          bash tools/android-flasher/test/run-host-tests.sh "$deps/serial" "$deps/annotation.jar" "$deps/json.jar"
+      - name: Build unsigned APK
+        run: |
+          deps="$RUNNER_TEMP/ota-deps"
+          bash tools/android-flasher/build-release.sh "$deps/serial" "$deps/annotation.jar" "$RUNNER_TEMP/unsigned/ota-unsigned.apk"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-unsigned-not-for-install
+          path: ${{ runner.temp }}/unsigned/ota-unsigned.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  sign:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.ref == 'refs/heads/ota-app'
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: ota-android-release
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/android-flasher/install-ci-sdk.sh
+            tools/android-flasher/sign-release.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Get pinned signing tools
+        run: |
+          bash tools/android-flasher/install-ci-sdk.sh "$RUNNER_TEMP/ota-android-sdk" sign
+          echo "ANDROID_HOME=$RUNNER_TEMP/ota-android-sdk" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-unsigned-not-for-install
+          path: ${{ runner.temp }}/unsigned
+      - name: Sign APK and verify the release certificate
+        env:
+          OTA_ANDROID_SIGNING: ${{ secrets.OTA_ANDROID_SIGNING }}
+          OTA_ANDROID_CERT_SHA256: ${{ vars.OTA_ANDROID_CERT_SHA256 }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if [ -z "$OTA_ANDROID_SIGNING" ] || [ -z "$OTA_ANDROID_CERT_SHA256" ]; then
+            echo '::error::Configure ota-android-release signing secret and fingerprint, then rerun this job.'
+            exit 1
+          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          bash tools/android-flasher/sign-release.sh "$RUNNER_TEMP/unsigned/ota-unsigned.apk" "$RUNNER_TEMP/release/ota-app-$VERSION-Android.apk"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ota-app-${{ needs.build.outputs.version }}-Android-signed
+          path: ${{ runner.temp }}/release/ota-app-*-Android.apk
+          if-no-files-found: error

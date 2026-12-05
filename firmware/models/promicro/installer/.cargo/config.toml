@@ -1,6 +1,0 @@
-[build]
-target = "thumbv7em-none-eabihf"
-
-[target.thumbv7em-none-eabihf]
-# the compact SHA-256: three pages hold the installer
-rustflags = ["-C", "link-arg=--nmagic", "--cfg", 'sha2_backend_soft="compact"']

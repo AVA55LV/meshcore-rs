@@ -1,0 +1,50 @@
+# MeshCore RS 50e1f91bb420852ea1826f1fa8bd5ff79feb88de; repeater.rs, repeater/autoupdate.rs, companion/cmd.rs
+both	read	ver	ver	Версия и номер сборки.
+both	read	mcrs	mcrs	Идентификатор сборки MeshCore RS.
+both	read	board	board	Модель платы по данным прошивки.
+both	read	get name	get name	Имя ноды.
+both	read	get radio	get radio	Частота, полоса, SF и CR.
+both	read	get freq	get freq	Частота LoRa.
+both	read	get tx	get tx	Настроенная мощность передачи.
+both	read	get af	get af	Параметр airtime factor.
+both	read	get dutycycle	get dutycycle	Настройка ограничения эфирного времени.
+both	read	get rxdelay	get rxdelay	Настройка задержки приёма.
+both	read	get cad	get cad	Настройка проверки занятости канала.
+both	read	get radio.rxgain	get radio.rxgain	Настройка усиления приёмника.
+both	read	fw	fw	Состояние и возможности обновления.
+both	read	get fw.root	get fw.root	Отпечатки доверенных ключей обновления.
+both	read	get fw.owner	get fw.owner	Отпечатки ключей владельца.
+both	read	get fw.auto	get fw.auto	Режим автоматического обновления.
+both	read	get fw.channel	get fw.channel	Выбранный канал обновлений.
+both	read	get fw.source	get fw.source	Выбранный источник обновлений.
+both	read	get wifi.status	get wifi.status	Состояние Wi-Fi на плате с Wi-Fi.
+rep	read	neighbors	neighbors	Список известных соседей репитера.
+rep	read	clock	clock	Текущее время репитера.
+rep	read	stats-radio	stats-radio	Радиостатистика в USB-консоли репитера.
+rep	read	stats-packets	stats-packets	Статистика пакетов в USB-консоли.
+rep	read	stats-core	stats-core	Счётчики ядра сети в USB-консоли.
+rep	read	power	power	Показания питания, если доступны.
+rep	read	sensor list	sensor list	Список датчиков.
+rep	read	powersaving stats	powersaving stats	Последняя статистика энергосбережения.
+comp	read	get time.status	get time.status	Состояние синхронизации времени.
+comp	read	get time.sync	get time.sync	Настройка синхронизации времени.
+comp	read	get tz.offset	get tz.offset	Смещение локального времени.
+comp	read	get wifi.ip	get wifi.ip	IP-адрес на плате с Wi-Fi.
+comp	read	get screen	get screen	Режим экрана, если он есть.
+comp	read	get led	get led	Состояние светодиода, если он есть.
+comp	read	get rtpath	get rtpath	Настройка прямых путей.
+both	action	time sync	time sync	Запрашивает синхронизацию часов.
+both	action	fw check	fw check	Запрашивает проверку обновлений по сети.
+both	action	fw update	fw update	Запрашивает получение доступного обновления.
+both	action	fw install	fw install	Устанавливает подготовленное обновление, если поддерживается.
+both	action	fw rollback	fw rollback	Откатывает прошивку, если плата и сборка это поддерживают.
+both	action	set name	set name <имя>	Изменяет имя ноды.
+both	action	set radio	set radio <МГц>,<кГц>,<SF>,<CR>	Меняет настройки LoRa; нода может потерять связь с сетью.
+both	action	reboot	reboot	Перезагружает плату.
+rep	action	fw wifi	fw wifi	Открывает страницу обновления и выдаёт одноразовый код на платах с веб-OTA.
+rep	action	fw ble	fw ble	Открывает окно Bluetooth OTA на поддерживаемой плате.
+rep	action	advert	advert	Отправляет объявление в сеть.
+rep	action	advert.zerohop	advert.zerohop	Отправляет объявление только соседям в пределах одного перехода.
+rep	action	discover.neighbors	discover.neighbors	Отправляет сетевой запрос обнаружения соседей.
+rep	action	clear stats	clear stats	Сбрасывает счётчики статистики.
+comp	action	set time.sync	set time.sync <режим>	Меняет режим синхронизации часов.

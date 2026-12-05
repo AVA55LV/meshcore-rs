@@ -1,0 +1,309 @@
+package ru.ommesh.otg;
+
+import android.app.AlertDialog;
+import android.view.View;
+import android.view.Gravity;
+import android.widget.AdapterView;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.RadioGroup;
+import android.widget.RadioButton;
+import android.widget.Spinner;
+import android.widget.TextView;
+import java.util.*;
+
+final class FirmwareLibraryDialogs {
+    static void showSaved(MainActivity app,FirmwareLibrary.Saved data,FirmwareReleases.Source source){
+        String project=source.label;
+        AlertDialog.Builder builder=new AlertDialog.Builder(app)
+            .setTitle(project+" · офлайн · "+data.total)
+            .setNegativeButton("Закрыть",null);
+        if(app.factoryScreen())builder.setNeutralButton("Репитер / Компаньон…",
+            (dialog,which)->app.chooseFactoryModel(false));
+        if(!app.isWifiWeb())builder.setNeutralButton("Скачать набор…",(dialog,button)->app.loadLibraryVersions(source));
+        List<FirmwareLibrary.Entry> files=data.files;
+        LinearLayout content=new LinearLayout(app);
+        content.setOrientation(LinearLayout.VERTICAL);
+        Button open=new Button(app, null, android.R.attr.borderlessButtonStyle);
+        open.setText("Открыть папку");
+        open.setOnClickListener(v->app.openFirmwareDownloads(source));
+        content.addView(open,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        if(files.isEmpty()){
+            TextView empty=new TextView(app);
+            empty.setPadding(app.dp(22),app.dp(10),app.dp(22),app.dp(18));
+            empty.setText(data.total==0?
+                "Скачайте набор заранее, чтобы прошивать без интернета.":
+                "Нет сохранённых прошивок для выбранной платы или способа подключения.");
+            content.addView(empty);
+            AlertDialog dialog=builder.setView(content).show();
+            NotoText.apply(dialog.getWindow().getDecorView());
+            return;
+        }
+        List<FirmwareLibrary.Entry> deltas=new ArrayList<>();
+        for(FirmwareLibrary.Entry entry:files)if(entry.format==FirmwareFormat.MCFD)deltas.add(entry);
+
+        CheckBox onlyDelta=new CheckBox(app);
+        onlyDelta.setText("Только дельты .mcfd ("+deltas.size()+")");
+        onlyDelta.setEnabled(!deltas.isEmpty());
+        onlyDelta.setPadding(app.dp(16),0,app.dp(16),0);
+        if(!deltas.isEmpty())content.addView(onlyDelta);
+        ListView list=new ListView(app);
+        list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        int rows=Math.min(5,Math.max(1,files.size()));
+        int height=Math.max(app.dp(60),Math.min(app.dp(66*rows),app.getResources().getDisplayMetrics().heightPixels/3));
+        content.addView(list,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,height));
+
+        FirmwareLibrary.Entry[] selected={files.get(0)};
+        AlertDialog dialog=builder.setView(content).setPositiveButton("Выбрать",(window,button)->
+            app.chooseSavedFirmware(selected[0])).show();
+        NotoText.apply(dialog.getWindow().getDecorView());
+        Button use=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        list.setOnItemClickListener((parent,view,position,id)->{
+            List<FirmwareLibrary.Entry> shown=onlyDelta.isChecked()?deltas:files;
+            selected[0]=shown.get(position);
+            use.setEnabled(selected[0].enabled);
+            use.setText(selected[0].exportOnly?"Экспортировать":"Выбрать");
+        });
+        Runnable refresh=()->{
+            List<FirmwareLibrary.Entry> shown=onlyDelta.isChecked()?deltas:files;
+            List<String> labels=new ArrayList<>();
+            for(FirmwareLibrary.Entry entry:shown){
+                String label=entry.label();
+                if(!entry.issue.isEmpty())label+="\n"+(entry.enabled&&!entry.exportOnly?"Только через USB-загрузчик · ":"")+entry.issue;
+                labels.add(label);
+            }
+            int index=Math.max(0,shown.indexOf(selected[0]));
+            selected[0]=shown.get(index);
+            list.clearChoices();
+            list.setAdapter(NotoText.adapter(app,android.R.layout.simple_list_item_single_choice,labels));
+            list.setItemChecked(index,true);
+            list.setSelection(index);
+            use.setEnabled(selected[0].enabled);
+            use.setText(selected[0].exportOnly?"Экспортировать":"Выбрать");
+        };
+        onlyDelta.setOnCheckedChangeListener((button,checked)->refresh.run());
+        refresh.run();
+    }
+
+    static void showVersions(MainActivity app,List<FirmwareLibrary.Version> versions,FirmwareReleases.Source source){
+        String project=source.label;
+        if(versions.isEmpty()){
+            new AlertDialog.Builder(app).setTitle(project+" · скачать набор")
+                .setMessage("В выпусках GitHub нет файлов для офлайн-набора.")
+                .setNegativeButton("Назад",(dialog,button)->app.openLibrary(source)).show();
+            return;
+        }
+        LinearLayout content=new LinearLayout(app);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(app.dp(22),app.dp(8),app.dp(22),app.dp(8));
+        List<String> labels=new ArrayList<>();
+        for(FirmwareLibrary.Version release:versions)
+            labels.add(release.tag+(release.prerelease?" · предварительный":""));
+        Spinner release=option(app,content,"Выпуск",labels);
+        Spinner model=option(app,content,"Модель",Arrays.asList(FirmwareLibrary.MODELS));
+        Spinner role=option(app,content,"Роль",Arrays.asList("Обе роли","Компаньон","Репитер"));
+        int[] roles={0,FirmwareReleases.COMPANION,FirmwareReleases.REPEATER};
+        TextView summary=new TextView(app);
+        summary.setPadding(0,app.dp(10),0,app.dp(6));
+        content.addView(summary);
+        AlertDialog dialog=new AlertDialog.Builder(app)
+            .setTitle(project+" · скачать набор")
+            .setView(content)
+            .setNegativeButton("Назад",(window,button)->app.openLibrary(source))
+            .setPositiveButton("Скачать",(window,button)->{
+                FirmwareLibrary.Version selected=versions.get(release.getSelectedItemPosition());
+                app.downloadLibrary(selected.select(model.getSelectedItemPosition(),roles[role.getSelectedItemPosition()]),source);
+            }).show();
+        NotoText.apply(dialog.getWindow().getDecorView());
+        Button download=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Runnable update=()->{
+            int versionIndex=release.getSelectedItemPosition(), boardIndex=model.getSelectedItemPosition(), roleIndex=role.getSelectedItemPosition();
+            if(versionIndex<0||boardIndex<0||roleIndex<0){download.setEnabled(false);return;}
+            List<FirmwareReleases.Asset> plan=versions.get(versionIndex).select(boardIndex,roles[roleIndex]);
+            long bytes=0;
+            for(FirmwareReleases.Asset item:plan)bytes+=item.size;
+            summary.setText(plan.isEmpty()?"Для выбранной модели и роли файлов нет.":
+                String.format(Locale.getDefault(),"Файлов: %d · %.1f МиБ",plan.size(),bytes/1048576.0));
+            download.setEnabled(!plan.isEmpty());
+        };
+        AdapterView.OnItemSelectedListener listener=new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int position,long id){update.run();}
+            public void onNothingSelected(AdapterView<?> parent){download.setEnabled(false);}
+        };
+        release.setOnItemSelectedListener(listener);
+        model.setOnItemSelectedListener(listener);
+        role.setOnItemSelectedListener(listener);
+        update.run();
+    }
+
+    static void showUsbCatalog(MainActivity app,List<FirmwareLibrary.Version> versions,
+                               FirmwareReleases.Source source,Ota.Device device){
+        LinearLayout body=new LinearLayout(app);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(app.dp(20),app.dp(7),app.dp(20),app.dp(8));
+        TextView note=new TextView(app);
+        note.setText("Можно скачать без подключения платы. Выбор файла не запускает прошивку.");
+        body.addView(note);
+        TextView roleTitle=new TextView(app);
+        roleTitle.setText("Роль");
+        roleTitle.setPadding(0,app.dp(10),0,app.dp(5));
+        body.addView(roleTitle);
+        RadioGroup role=toggle(app,body,"Компаньон","Репитер");
+        if(device!=null&&device.role==FirmwareReleases.REPEATER)role.check(role.getChildAt(1).getId());
+        Spinner model=option(app,body,"Модель",Arrays.asList(FirmwareLibrary.MODELS));
+        int board=device==null?0:device.board;
+        if(device!=null&&device.textOnly){
+            if(Arrays.asList("Heltec V4","Heltec V4 OLED","Heltec V4.3 OLED").contains(device.model))board=1;
+            else {board=Arrays.asList(FirmwareLibrary.MODELS).indexOf(device.model);}
+        }
+        model.setSelection(Math.max(0,Math.min(board,FirmwareLibrary.MODELS.length-1)));
+        RadioGroup channel=toggle(app,body,"Релизные","Тестовые");
+        TextView summary=new TextView(app);
+        summary.setPadding(0,app.dp(5),0,app.dp(5));
+        body.addView(summary);
+        ListView files=new ListView(app);
+        files.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        body.addView(files,new LinearLayout.LayoutParams(-1,Math.min(app.dp(230),app.getResources().getDisplayMetrics().heightPixels/3)));
+        List<FirmwareReleases.Asset> shown=new ArrayList<>();
+        FirmwareReleases.Asset[] selected={null};
+        AlertDialog.Builder builder=new AlertDialog.Builder(app).setTitle(source.label+" · Прошивки из GitHub")
+            .setView(body).setNegativeButton("Закрыть",null)
+            .setPositiveButton("Скачать",(dialog,which)->{
+                if(selected[0]!=null&&app.factoryScreen())app.downloadRelease(selected[0]);
+            });
+        if(device!=null&&!device.textOnly&&device.build!=0)
+            builder.setNeutralButton("Для платы",(dialog,which)->app.recommendUsbRelease(source));
+        AlertDialog dialog=builder.show();
+        NotoText.apply(dialog.getWindow().getDecorView());
+        Button download=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Runnable refresh=()->{
+            shown.clear();
+            int wantBoard=Math.max(0,model.getSelectedItemPosition());
+            int wantRole=role.getCheckedRadioButtonId()==role.getChildAt(1).getId()?1:2;
+            boolean testing=channel.getCheckedRadioButtonId()==channel.getChildAt(1).getId();
+            List<String> labels=new ArrayList<>();
+            for(FirmwareLibrary.Version version:versions)if(version.prerelease==testing)
+                for(FirmwareReleases.Asset asset:version.select(wantBoard,wantRole))
+                    if(asset.format==FirmwareFormat.MCFW||asset.format==FirmwareFormat.UF2){
+                        shown.add(asset);
+                        labels.add(asset.tag+" · "+asset.name);
+                    }
+            files.clearChoices();
+            files.setAdapter(NotoText.adapter(app,android.R.layout.simple_list_item_single_choice,labels));
+            selected[0]=shown.isEmpty()?null:shown.get(0);
+            if(selected[0]!=null)files.setItemChecked(0,true);
+            download.setEnabled(selected[0]!=null);
+            summary.setText(shown.isEmpty()?(testing?"Нет тестовых файлов для выбранных фильтров.":
+                "Нет релизных файлов. Можно посмотреть вкладку «Тестовые»."):
+                "Файлов: "+shown.size()+" · Полные образы");
+        };
+        files.setOnItemClickListener((parent,view,at,id)->{
+            if(at>=0&&at<shown.size())selected[0]=shown.get(at);
+        });
+        role.setOnCheckedChangeListener((group,id)->refresh.run());
+        channel.setOnCheckedChangeListener((group,id)->refresh.run());
+        model.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int at,long id){refresh.run();}
+            public void onNothingSelected(AdapterView<?> parent){refresh.run();}
+        });
+        refresh.run();
+    }
+
+    static void showExternal(MainActivity app,List<ExternalFirmware.FileEntry> entries,FirmwareReleases.Source source){
+        LinearLayout body=new LinearLayout(app);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(app.dp(20),app.dp(7),app.dp(20),app.dp(8));
+        TextView note=new TextView(app);
+        note.setText("Только скачивание. Эти файлы не устанавливаются через MeshCore-RS OTA.");
+        body.addView(note);
+        List<String> roles=source==FirmwareReleases.Source.YAZI?Collections.singletonList("SmartUI"):
+            Arrays.asList("Компаньон","Репитер","Сервер комнат");
+        Spinner role=option(app,body,"Роль",roles);
+        int[] roleIds={2,1,3};
+        Set<String> names=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for(ExternalFirmware.FileEntry a:entries)names.add(a.model);
+        List<String> models=new ArrayList<>();
+        models.add("Все модели");models.addAll(names);
+        Spinner model=option(app,body,"Модель",models);
+        RadioGroup channel=toggle(app,body,"Релизные","Тестовые");
+        TextView status=new TextView(app);
+        body.addView(status);
+        ListView list=new ListView(app);
+        list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        body.addView(list,new LinearLayout.LayoutParams(-1,Math.min(app.dp(193),app.getResources().getDisplayMetrics().heightPixels/4)));
+        List<ExternalFirmware.FileEntry> visible=new ArrayList<>();
+        ExternalFirmware.FileEntry[] chosen={null};
+        AlertDialog dialog=new AlertDialog.Builder(app).setTitle(source.label).setView(body)
+            .setNegativeButton("Закрыть",null).setPositiveButton("Скачать",(w,b)->{
+                if(chosen[0]!=null&&app.factoryScreen())app.downloadExternal(chosen[0]);
+            }).show();
+        NotoText.apply(dialog.getWindow().getDecorView());
+        Button download=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Runnable refresh=()->{
+            int wanted=roleIds[Math.max(0,role.getSelectedItemPosition())];
+            int board=Math.max(0,model.getSelectedItemPosition());
+            boolean testing=channel.getCheckedRadioButtonId()==channel.getChildAt(1).getId();
+            visible.clear();
+            List<String> labels=new ArrayList<>();
+            for(ExternalFirmware.FileEntry file:entries)
+                if(file.role==wanted&&file.test==testing&&(board==0||models.get(board).equalsIgnoreCase(file.model))){
+                    visible.add(file);labels.add(file.tag+" · "+file.name);
+                }
+            list.clearChoices();
+            list.setAdapter(NotoText.adapter(app,android.R.layout.simple_list_item_single_choice,labels));
+            chosen[0]=visible.isEmpty()?null:visible.get(0);
+            if(chosen[0]!=null)list.setItemChecked(0,true);
+            download.setEnabled(chosen[0]!=null);
+            status.setText(visible.isEmpty()?"Для выбранных фильтров нет файлов с SHA-256.":"Файлов: "+visible.size());
+        };
+        list.setOnItemClickListener((parent,view,at,id)->{if(at>=0&&at<visible.size())chosen[0]=visible.get(at);});
+        AdapterView.OnItemSelectedListener listen=new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int at,long id){refresh.run();}
+            public void onNothingSelected(AdapterView<?> parent){refresh.run();}
+        };
+        role.setOnItemSelectedListener(listen);model.setOnItemSelectedListener(listen);
+        channel.setOnCheckedChangeListener((group,id)->refresh.run());
+        refresh.run();
+    }
+
+    private static RadioGroup toggle(MainActivity app,LinearLayout content,String first,String second){
+        RadioGroup group=new RadioGroup(app);
+        group.setOrientation(RadioGroup.HORIZONTAL);
+        for(String label:new String[]{first,second}){
+            RadioButton button=new RadioButton(app);
+            button.setId(View.generateViewId());
+            button.setText(label);
+            button.setButtonDrawable((android.graphics.drawable.Drawable)null);
+            button.setGravity(Gravity.CENTER);
+            button.setMinHeight(app.dp(42));
+            button.setAllCaps(false);
+            int shape=app.getResources().getIdentifier("connection_mode","drawable",app.getPackageName());
+            int text=app.getResources().getIdentifier("connection_mode_text","color",app.getPackageName());
+            button.setBackgroundResource(shape);
+            button.setTextColor(app.getColorStateList(text));
+            RadioGroup.LayoutParams inset=new RadioGroup.LayoutParams(0,-2,1);
+            if(group.getChildCount()>0)inset.setMarginStart(app.dp(6));
+            group.addView(button,inset);
+        }
+        group.check(group.getChildAt(0).getId());
+        content.addView(group);
+        return group;
+    }
+
+    private static Spinner option(MainActivity app,LinearLayout content,String caption,List<String> labels){
+        TextView title=new TextView(app);
+        title.setText(caption);
+        title.setPadding(0,app.dp(8),0,0);
+        content.addView(title);
+        Spinner selector=new Spinner(app);
+        selector.setAdapter(app.choices(labels));
+        selector.setContentDescription(caption);
+        selector.setMinimumHeight(app.dp(48));
+        content.addView(selector,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        return selector;
+    }
+}
