@@ -16,6 +16,10 @@ public class WifiOtaPageTest {
         for(String tcp:new String[]{"192.168.1.37", "192.168.1.37:5000", "[fd00::1]:5000", "mesh.local"}) {
             if(WifiOtaPage.validated(tcp)!=null || WifiOtaPage.looksLikeWeb(tcp))throw new AssertionError(tcp);
         }
+        String url="http://10.0.2.2/update",tcp="10.0.2.2:5000";
+        if(!WifiOtaPage.Mode.AUTO.usesWeb(url)||WifiOtaPage.Mode.AUTO.usesWeb(tcp)||
+           WifiOtaPage.Mode.COMPANION.usesWeb(url)||!WifiOtaPage.Mode.REPEATER.usesWeb(tcp))
+            throw new AssertionError("Wi-Fi mode selection");
         System.out.println("Wi-Fi web URL checks passed");
     }
 }

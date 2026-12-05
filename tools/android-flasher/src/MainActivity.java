@@ -67,11 +67,18 @@ public class MainActivity extends Activity {
     UsbDevice pending;
     String requested="info";
     boolean busy, scanning;
-    private static final String[] MODE_LABELS={"USB OTG","Wi-Fi / TCP",BLUETOOTH_UPDATE_MODE,NRF52_BOOTLOADER_MODE};
+    private static final String[] MODE_LABELS={"USB OTG","Wi-Fi",BLUETOOTH_UPDATE_MODE,NRF52_BOOTLOADER_MODE};
     private int activeMode;
     private RadioButton[] modeTiles;
     Spinner dfuModel;
     EditText host;
+    private RadioGroup wifiRouteGroup;
+    private RadioButton wifiCompanion,wifiRepeater;
+    private TextView wifiAddressLabel;
+    private WifiOtaPage.Mode wifiRoute=WifiOtaPage.Mode.AUTO;
+    private String companionAddress="",repeaterAddress="";
+    private String checkedWebEndpoint;
+
     ProgressBar progress;
     View operationProgress;
     TextView progressStage, progressPercent;
@@ -186,6 +193,12 @@ public class MainActivity extends Activity {
         if(saved!=null){
             int restored=saved.getInt("mode",0);
             if(restored>=0&&restored<MODE_LABELS.length)activeMode=Math.min(restored,2);
+            wifiRoute=WifiOtaPage.Mode.values()[Math.max(0,Math.min(WifiOtaPage.Mode.values().length-1,saved.getInt("wifi_route")))];
+            companionAddress=saved.getString("companion_address",companionAddress);
+            repeaterAddress=saved.getString("repeater_address","");
+            boolean savedWeb=wifiRoute==WifiOtaPage.Mode.REPEATER||
+                wifiRoute==WifiOtaPage.Mode.AUTO&&saved.getBoolean("wifi_was_web");
+            host.setText(savedWeb?repeaterAddress:companionAddress);
             String uri=saved.getString("file");
             if(uri!=null)file=Uri.parse(uri);
         }
@@ -252,11 +265,22 @@ public class MainActivity extends Activity {
                 requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, LOG_STORAGE_PERMISSION);
             }
         });
+        wifiRouteGroup=view("wifi_route_group");
+        wifiCompanion=view("wifi_companion");
+        wifiRepeater=view("wifi_repeater");
+        wifiAddressLabel=view("wifi_address_label");
+        wifiCompanion.setOnClickListener(v->selectWifiRoute(WifiOtaPage.Mode.COMPANION));
+        wifiRepeater.setOnClickListener(v->selectWifiRoute(WifiOtaPage.Mode.REPEATER));
         host=view("host");
-        host.setText(getPreferences(0).getString("host",""));
+        companionAddress=getPreferences(0).getString("host","");
+        host.setText(companionAddress);
         host.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
-            public void onTextChanged(CharSequence s,int start,int before,int count){controls();}
+            public void onTextChanged(CharSequence s,int start,int before,int count){
+                host.setError(null);
+                checkedWebEndpoint=null;
+                controls();
+            }
             public void afterTextChanged(Editable text){}
         });
         host.setOnEditorActionListener((field, action, event) -> {
@@ -343,6 +367,8 @@ public class MainActivity extends Activity {
         deviceLabel.setVisibility(m==1?View.GONE:View.VISIBLE);
         modelLabel.setVisibility(m==3?View.VISIBLE:View.GONE);
         dfuModel.setVisibility(m==3?View.VISIBLE:View.GONE);
+        wifiRouteGroup.setVisibility(m==1?View.VISIBLE:View.GONE);
+        wifiAddressLabel.setVisibility(m==1?View.VISIBLE:View.GONE);
         host.setVisibility(m==1?View.VISIBLE:View.GONE);devices.setVisibility(m==1?View.GONE:View.VISIBLE);scan.setVisibility(m==1?View.GONE:View.VISIBLE);
         info.setVisibility(m==3?View.GONE:View.VISIBLE);
         scan.setText(m>=2?"Найти Bluetooth-устройства":"Найти USB-устройства");
@@ -372,6 +398,7 @@ public class MainActivity extends Activity {
     void controls(){
         int m=mode();
         boolean web=isWifiWeb();
+        if(m==1)renderWifiRoute(web);
         boolean dfu=m==3;
         boolean uf2=isUf2();
         boolean usbUf2=m==0&&uf2;
@@ -419,8 +446,8 @@ public class MainActivity extends Activity {
         fileHint.setVisibility(mismatch.isEmpty() && warning.isEmpty() ? View.GONE : View.VISIBLE);
         boolean ready=!busy&&connected&&file!=null&&FirmwareFormat.allowed(displayName,m);
         boolean retryVerification=canRetryVerification();
-        info.setVisibility(web||dfu?View.GONE:View.VISIBLE);
-        info.setText(retryVerification?"Проверить снова":"Проверить устройство");
+        info.setVisibility(dfu?View.GONE:View.VISIBLE);
+        info.setText(web?"Проверить веб-страницу":retryVerification?"Проверить снова":"Проверить устройство");
         info.setEnabled(!busy&&(retryVerification||connected||checkDrive));
         update.setText(web?"Прошить репитер по Wi-Fi":dfu?"Установить UF2 по Bluetooth":usbUf2?"Установить UF2 по USB":
             m==0?"Обновить и сохранить настройки":"Обновить прошивку");
@@ -457,7 +484,7 @@ public class MainActivity extends Activity {
     }
 
     String endpoint(){
-        if(mode()==1)return "tcp:"+host.getText().toString().trim();
+        if(mode()==1)return (isWifiWeb()?"web:":"tcp:")+host.getText().toString().trim();
         UsbDevice usbDevice=selectedUsbDevice();
         if(usbDevice!=null)return "usb:"+usbDevice.getDeviceName();
         BleTarget ble=selectedBleTarget();
@@ -471,7 +498,8 @@ public class MainActivity extends Activity {
     void showDeviceDetails(){
         String details="";
         Ota.Device detected = checkedDeviceForSelection();
-        if(usesUf2Drive()&&uf2Drive!=null)details=uf2Drive.info.summary();
+        if(isWifiWeb()&&Objects.equals(checkedWebEndpoint,endpoint()))details=WifiOtaUpload.PAGE_AVAILABLE;
+        else if(usesUf2Drive()&&uf2Drive!=null)details=uf2Drive.info.summary();
         else if(detected!=null)details=detected.summary();
         deviceDetails.setText(details);
         deviceDetails.setVisibility(details.isEmpty()?View.GONE:View.VISIBLE);
@@ -670,6 +698,14 @@ public class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle b){
         super.onSaveInstanceState(b);
         b.putInt("mode",mode());
+        b.putInt("wifi_route",wifiRoute.ordinal());
+        boolean savedWeb=wifiRoute.usesWeb(host.getText().toString());
+        b.putBoolean("wifi_was_web",savedWeb);
+        String currentTcp=savedWeb?companionAddress:host.getText().toString();
+        b.putString("companion_address",WifiOtaPage.looksLikeWeb(currentTcp)?"":currentTcp);
+        String currentWeb=savedWeb?host.getText().toString():repeaterAddress;
+        String validWeb=WifiOtaPage.validated(currentWeb);
+        b.putString("repeater_address",validWeb==null?"":validWeb); // Never retain a pasted code.
         if(file!=null)b.putString("file",file.toString());
     }
 
@@ -939,7 +975,70 @@ public class MainActivity extends Activity {
         if(req==42&&mode()>=2){for(String p:blePermissions())if(checkSelfPermission(p)!=PackageManager.PERMISSION_GRANTED){line("Для поиска требуется разрешение Bluetooth (на старых Android — местоположение).");return;}scanBle();}
     }
     private boolean isWifiWeb(){
-        return host!=null && mode()==1 && WifiOtaPage.looksLikeWeb(host.getText().toString());
+        return host!=null && mode()==1 && wifiRoute.usesWeb(host.getText().toString());
+    }
+
+    private void renderWifiRoute(boolean web){
+        wifiRouteGroup.check((web?wifiRepeater:wifiCompanion).getId());
+        wifiCompanion.setEnabled(!busy);
+        wifiRepeater.setEnabled(!busy);
+        wifiAddressLabel.setText(web?"Ссылка из команды fw wifi":"Адрес платы и порт TCP");
+        host.setHint(web?"http://192.168.1.50/update":"192.168.1.50:5000");
+        guide.setText(web?"Проверка покажет только доступность страницы, без модели и версии платы.":
+            "Для подключения к сервису MeshCore укажите адрес платы. Порт по умолчанию: 5000.");
+    }
+
+    private void selectWifiRoute(WifiOtaPage.Mode next){
+        if(busy||mode()!=1){renderWifiRoute(isWifiWeb());return;}
+        boolean wasWeb=isWifiWeb();
+        String address=host.getText().toString();
+        if(wasWeb)repeaterAddress=address;
+        else companionAddress=address;
+        wifiRoute=next;
+        boolean nowWeb=next==WifiOtaPage.Mode.REPEATER;
+        if(wasWeb!=nowWeb){
+            handler.removeCallbacks(autoCheck);
+            autoCheckedEndpoint=null;
+            pendingWirelessUpdate=null;
+            pendingVerification=null;
+            checkedEndpoint=null;
+            checkedDevice=null;
+            checkedWebEndpoint=null;
+            String restore=nowWeb?repeaterAddress:companionAddress;
+            if(!nowWeb&&WifiOtaPage.looksLikeWeb(restore))restore="";
+            host.setText(restore);
+            resetStatus();
+        }
+        controls();
+    }
+
+    private void checkWifiOtaPage(){
+        final String address=WifiOtaPage.validated(host.getText().toString());
+        if(address==null){
+            host.setError("Вставьте локальный адрес http://…/update из команды fw wifi, без кода.");
+            return;
+        }
+        checkedWebEndpoint=null;
+        busy=true;
+        controls();
+        startReport("Проверка веб-страницы репитера…");
+        new Thread(()->{
+            String report;
+            boolean found;
+            try{report=WifiOtaUpload.checkPage(address);found=true;}
+            catch(IOException e){report=e.getMessage();found=false;}
+            final String result=report;
+            final boolean ok=found;
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                if(ok&&isWifiWeb()&&address.equals(WifiOtaPage.validated(host.getText().toString())))
+                    checkedWebEndpoint=endpoint();
+                line(result);
+                idle();
+                new AlertDialog.Builder(this).setTitle(ok?"Веб-страница доступна":"Веб-страница не подтверждена")
+                    .setMessage(result).setPositiveButton("Закрыть",null).show();
+            });
+        },"Heltec Wi-Fi check").start();
     }
 
     private void askWifiOtaUpload(){
@@ -1020,7 +1119,8 @@ public class MainActivity extends Activity {
     private void ask(String op,CatalogSelection selection){
         if(busy)return;
         if(isWifiWeb()){
-            if(op.equals("info") || op.equals("update"))askWifiOtaUpload();
+            if(op.equals("info"))checkWifiOtaPage();
+            else if(op.equals("update"))askWifiOtaUpload();
             return;
         }
         boolean flashing=!(op.equals("info")||op.equals("catalog"));
@@ -1052,7 +1152,9 @@ public class MainActivity extends Activity {
             BleTarget target=selectedBleTarget();
             BluetoothDevice ble=target==null||target.kind!=BleDiscovery.Kind.MESHCORE?null:target.device;
             String addr=host.getText().toString().trim();
-            if(mode()==1&&addr.isEmpty()){host.setError("Укажите адрес платы");return;}
+            if(mode()==1&&(addr.isEmpty()||WifiOtaPage.looksLikeWeb(addr))){
+                host.setError("Укажите адрес платы и порт (не веб-ссылку).");return;
+            }
             if(mode()==2&&ble==null)return;
             Runnable start=()->{
                 BleTarget chosen=selectedBleTarget();

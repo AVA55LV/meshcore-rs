@@ -42,7 +42,7 @@
                     <RadioButton android:id="@+id/mode_usb" style="@style/ConnectionMode"
                         android:layout_marginEnd="6dp" android:text="USB" />
                     <RadioButton android:id="@+id/mode_tcp" style="@style/ConnectionMode"
-                        android:layout_marginEnd="6dp" android:text="Wi-Fi / TCP" />
+                        android:layout_marginEnd="6dp" android:text="Wi-Fi" />
                     <RadioButton android:id="@+id/mode_ble" style="@style/ConnectionMode"
                         android:text="Bluetooth" />
                 </RadioGroup>
@@ -63,11 +63,24 @@
                     android:layout_marginTop="8dp" android:text="Перезагрузить плату"
                     android:visibility="gone" />
 
+                <RadioGroup android:id="@+id/wifi_route_group"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="vertical" android:visibility="gone" android:saveEnabled="false">
+                    <RadioButton android:id="@+id/wifi_companion"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:minHeight="44dp" android:text="Компаньон (TCP)" />
+                    <RadioButton android:id="@+id/wifi_repeater"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:minHeight="44dp" android:text="Репитер (веб)" />
+                </RadioGroup>
+                <TextView android:id="@+id/wifi_address_label" style="@style/FieldLabel"
+                    android:layout_marginTop="6dp" android:labelFor="@id/host"
+                    android:visibility="gone" />
                 <EditText android:id="@+id/host"
                     android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:minHeight="48dp" android:background="@drawable/field"
                     android:paddingStart="12dp" android:paddingEnd="12dp"
-                    android:singleLine="true" android:inputType="textUri"
+                    android:singleLine="true" android:inputType="textUri" android:saveEnabled="false"
                     android:imeOptions="actionDone" android:hint="192.168.1.50:5000"
                     android:textColor="@color/ink" android:textColorHint="@color/muted"
                     android:textSize="15sp" android:visibility="gone" />

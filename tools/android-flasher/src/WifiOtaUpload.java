@@ -46,14 +46,28 @@ final class WifiOtaUpload {
         return uploadAt(address.substring(7,address.length()-7),80,code,file,progress);
     }
 
-    // Package-private endpoint injection for loopback tests. UI only uses validated RFC1918 addresses.
-    static String uploadAt(String host,int port,String code,byte[] file,Progress progress)throws IOException {
-        validate(file);
-        require(codeValid(code),"Введите шестизначный код из свежего ответа fw wifi.");
+    static final String PAGE_AVAILABLE = "Веб-страница репитера доступна. Она не сообщает модель и версию платы; запись не выполнялась.";
+
+    static String checkPage(String rawUrl)throws IOException{
+        String address=WifiOtaPage.validated(rawUrl);
+        require(address!=null,"Нужен локальный адрес http://…/update из команды fw wifi.");
+        return checkPageAt(address.substring(7,address.length()-7),80);
+    }
+
+    // Same exact read-only request as upload preflight, without the POST path.
+    static String checkPageAt(String host,int port)throws IOException{
         Response check;
         try { check=exchange(host,port,"GET","/update",null,null); }
         catch(IOException error){throw new IOException(NOT_READY);}
         require(check.status==200 && check.body.contains(PAGE) && check.body.contains("/update?code="),NOT_READY);
+        return PAGE_AVAILABLE;
+    }
+
+    // Package-private endpoint injection for loopback tests. UI only uses validated RFC1918 addresses.
+    static String uploadAt(String host,int port,String code,byte[] file,Progress progress)throws IOException {
+        validate(file);
+        require(codeValid(code),"Введите шестизначный код из свежего ответа fw wifi.");
+        checkPageAt(host,port);
         Response response;
         try { response=exchange(host,port,"POST","/update?code="+code,file,progress); }
         catch(IOException error){throw new IOException(UNKNOWN);}

@@ -9,6 +9,14 @@ final class WifiOtaPage {
     private static final Pattern URL = Pattern.compile("http://" + OCTET + "\\." + OCTET + "\\." +
         OCTET + "\\." + OCTET + "/update");
 
+    enum Mode {
+        AUTO, COMPANION, REPEATER;
+
+        boolean usesWeb(String text){
+            return this==REPEATER||this==AUTO&&looksLikeWeb(text);
+        }
+    }
+
     static boolean looksLikeWeb(String text) {
         return text.indexOf('/') >= 0 || text.indexOf('\\') >= 0 ||
             text.indexOf('?') >= 0 || text.indexOf('#') >= 0 || text.indexOf('@') >= 0;
