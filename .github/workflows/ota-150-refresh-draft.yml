@@ -1,4 +1,4 @@
-name: Verify exact backup menu builds and refresh only the existing private draft
+name: Verify exact fast USB backup builds and refresh only the existing private draft
 on:
   push:
     branches: [ota-app-v150]
@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify_and_stage:
-    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == 'a8a4f940a98db4a1916f5e9dd959773414f978ac'
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == '99acf7dab1395d8b7857c934908406e2257779e1'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -23,14 +23,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Wait for the exact desktop, Android and screenshot runs
+      - name: Wait for the exact desktop and Android runs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           for i in $(seq 1 160); do
             ok=1
-            for id in 47532752961 47532742296 47532752930; do
+            for id in 47542435331 47542771159; do
               read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '[.status,.conclusion // "pending"]|join(" ")')
               echo "$id: $status $conclusion"
               if [[ "$status" != completed ]]; then ok=0
@@ -49,7 +49,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 tools/ota-app/finalize_backup_groups.py \
-            47532752961 178c25c1f1df72a2ae0bf26f52ce5372d2e7a6c0 \
-            47532742296 2cfe77f907d8a1a32240237402ce224d73eb2a6d \
-            tools/ota-app/RELEASE-1.5.0-BACKUP.md "$OTA_VERIFY_TOOLS"
+          python3 tools/ota-app/finalize_fast_backup.py \
+            47542435331 c205d4f7de571bb87ce686eae8adb357f6d1944d \
+            47542771159 ad43a519ab97198cee404e4d338d96434138b6fb \
+            tools/ota-app/RELEASE-1.5.0-FAST.md "$OTA_VERIFY_TOOLS"
