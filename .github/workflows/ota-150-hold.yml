@@ -1,0 +1,24 @@
+name: Stop superseded OTA 1.5.0 draft update
+on:
+  push:
+    branches: [ota-app-v150]
+    paths: ['.github/workflows/ota-150-hold.yml']
+permissions: {}
+jobs:
+  cancel_superseded:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == '1c0e6e699159404138be35bc5dffee6a5060e907'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/47513059179"
+          meta=$(gh api "$endpoint")
+          jq -e --arg sha "1c0e6e699159404138be35bc5dffee6a5060e907" '.head_sha == $sha and .head_branch == "ota-app-v150"' <<< "$meta"
+          if [[ "$(jq -r '.status' <<< "$meta")" != completed ]]; then
+            gh api -X POST "$endpoint/cancel" --silent
+          fi
