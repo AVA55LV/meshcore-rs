@@ -384,8 +384,25 @@ public class MainActivity extends Activity {
         CharSequence message=selected==2?TextUtils.concat(risk,"\n\n",guideText,"\n\n",bootloaderHelp,
             "\n\n",formats,"\n\n",journal):TextUtils.concat(risk,"\n\n",guideText,"\n\n",formats,"\n\n",journal);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(selected>=2?"Bluetooth":MODE_LABELS[selected])
-            .setMessage(message).setPositiveButton("Закрыть",null).show();
+            .setMessage(message).setPositiveButton("Закрыть",null)
+            .setNeutralButton("Проверить версию приложения",(window,which)->checkAppVersion()).show();
         NotoText.apply(dialog.getWindow().getDecorView());
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(!busy);
+    }
+
+    private void checkAppVersion(){
+        if(busy)return;
+        libraryWork("Проверка версии ota-app…",false,
+            ()->AppVersion.check(getPackageManager().getPackageInfo(getPackageName(),0).versionName),
+            result->{
+                AlertDialog.Builder info=new AlertDialog.Builder(this).setTitle("Версия ota-app")
+                    .setMessage(result.message()).setPositiveButton("Закрыть",null);
+                if(result.relation>0)info.setNeutralButton("Открыть GitHub",(dialog,which)->{
+                    try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(result.url())));}
+                    catch(android.content.ActivityNotFoundException e){noticeFirmware(result.url());}
+                });
+                info.show();
+            });
     }
 
     private String writeWarning(String details){

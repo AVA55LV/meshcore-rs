@@ -17,6 +17,8 @@ final class FirmwareLibraryDialogs {
         AlertDialog.Builder builder=new AlertDialog.Builder(app)
             .setTitle(project+" · офлайн · "+data.total)
             .setNegativeButton("Закрыть",null);
+        if(app.factoryScreen())builder.setNeutralButton("Репитер / Компаньон…",
+            (dialog,which)->app.chooseFactoryModel(false));
         if(!app.isWifiWeb())builder.setNeutralButton("Скачать набор…",(dialog,button)->app.loadLibraryVersions(source));
         List<FirmwareLibrary.Entry> files=data.files;
         LinearLayout content=new LinearLayout(app);
