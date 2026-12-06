@@ -73,6 +73,43 @@ class OmcasmCatalogTest(unittest.TestCase):
         self.assertEqual(catalog.asset_url(previous), revised["browser_download_url"])
         self.assertEqual(library.library_dir("/tmp", catalog.OMCASM).name, "library-omcasm")
 
+    def test_esp_bin_selection_independent_of_running_board_role(self):
+        from app import Flasher, USB, BLE
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        # The same library records feed the Windows and Tk selectors.
+        esp = dict(source=catalog.OMCASM, name="heltec-v4-repeater.bin", board=1, role=1,
+                   format=".bin", kind="esp-app", build=0, base=0, prerelease=True, tag="latest-test",
+                   digest="sha256:" + "a" * 64, path="/test/image.bin")
+        with tempfile.TemporaryDirectory() as directory, patch.object(library, "records", return_value=[esp]):
+            for probe in (None, dict(board=1, role=2, summary="V4 companion"),
+                          dict(board=2, role=1, summary="V3 repeater")):
+                entry, = library.saved(dict(usb=True, formats=(".bin",), source=catalog.OMCASM,
+                                            device=probe, board=2, role=2), directory, legacy=directory)["files"]
+                self.assertTrue(entry["enabled"])
+                self.assertFalse(entry["export_only"])
+            exported, = library.saved(dict(usb=False, formats=(".uf2",), source=catalog.OMCASM),
+                                       directory, legacy=directory)["files"]
+            self.assertTrue(exported["export_only"])
+
+        current = ("same selection",)
+        ui = SimpleNamespace(download_context=lambda: current, method=SimpleNamespace(get=lambda: USB),
+                             is_wifi_web=lambda: False, disk=None, file=Mock())
+        with patch("app.usb_bin_kind", return_value="application"):
+            Flasher.attach_download(ui, esp["name"], esp, current)
+            ui.file.set.assert_called_once_with(esp["name"])
+            ui.file.reset_mock()
+            Flasher.attach_download(ui, esp["name"], esp, ("changed port",))
+            Flasher.attach_download(ui, esp["name"], esp, current, False)
+            Flasher.attach_download(ui, esp["name"], dict(esp, kind="nrf-bin", export_only=True), current)
+            ui.method.get = lambda: BLE
+            Flasher.attach_download(ui, esp["name"], esp, current)
+            ui.file.set.assert_not_called()
+        ui.method.get = lambda: USB
+        with patch("app.usb_bin_kind", return_value=""):
+            Flasher.attach_download(ui, esp["name"], esp, current)
+            ui.file.set.assert_not_called()
+
     def test_standard_ota_catalog_for_running_board(self):
         tag = "v1-r12"
         device = dict(self.target, uf2=False, build=10, capacity=8192, running_size=4096,

@@ -1489,6 +1489,11 @@ class Flasher:
             return
         if asset.get("issue") or asset.get("export_only") or (suffix == ".bin" and (transport != USB or self.disk)):
             return
+        if suffix == ".bin" and asset.get("source") == firmware_catalog.OMCASM:
+            if firmware_library.selectable_omcasm_esp_bin(dict(asset, format=".bin"), transport == USB and not self.disk) \
+                    and usb_bin_kind(path) == "application":
+                self.file.set(path)
+            return
         device = self.selected_device() or {}
         if suffix == ".bin" and (not device or device.get("text_only")) and not usb_bin_kind(path):
             return
@@ -1944,7 +1949,8 @@ class Flasher:
                     message += ("\n\nПри переходе с MeshCore-RS старые настройки могут мешать работе. "
                                 "Сначала сохраните ключ и настройки, затем включите «Очистить память перед прошивкой».")
             elif bin_kind=="application":
-                message += "\n\nЭто BIN приложения. Загрузчик и таблица разделов сохраняются."
+                message += ("\n\nЭто BIN приложения. Загрузчик и таблица разделов сохраняются. "
+                            "Сверьте маркировку платы и роль прошивки.")
                 if op == "usb-reset-data":
                     message += ("\n\nСброс удалит ключ ноды, настройки, каналы, контакты и сопряжения. "
                                 "Сначала сделайте резервную копию. При неизвестной разметке записи не будет.")
@@ -1992,7 +1998,7 @@ class Flasher:
         self.update_preview()
         disk = self.disk[0] if self.disk else None
         args = (op, transport, target, path, board, disk)
-        if op in ("download", "library-external"):
+        if op in ("download", "library-external", "library-check"):
             args += (self.download_context(),)
         threading.Thread(target=self.worker, args=args, daemon=True).start()
 
@@ -2092,8 +2098,13 @@ class Flasher:
                     url, code, board = target
                     print(wifi_ota_page.upload(url, code, path, progress, board=board))
                 elif op == "library-check":
+                    usb_before = self.download_usb_identity(download_context)
                     verified = firmware_library.verify(target["path"], target["digest"], source=target["source"])
-                    self.events.put(("file", str(verified)))
+                    if target["source"] == firmware_catalog.OMCASM and target["format"] == ".bin":
+                        self.events.put(("downloaded", (str(verified), target, download_context,
+                                                        self.download_target_present(download_context, usb_before))))
+                    else:
+                        self.events.put(("file", str(verified)))
                 elif op == "export":
                     import nrf_flash
                     nrf_flash.export_dfu_zip(path, target)

@@ -565,6 +565,13 @@ def file_label(asset):
     return f"{recommendation}{kind} · {asset['model']} · {asset['role_title']}"
 
 
+def selectable_omcasm_esp_bin(asset, usb):
+    """Select a catalog application BIN without using the running firmware identity."""
+    return (usb and asset.get("source") == OMCASM and asset.get("format") == ".bin"
+            and asset.get("kind") == "esp-app" and asset.get("board") in (1, 2, 3, 6, 8)
+            and asset.get("role") in (1, 2) and not asset.get("export_only"))
+
+
 def saved(context, directory=None, *, legacy=None):
     old = legacy_root(directory, legacy)
     directory = new_root(directory)
@@ -596,7 +603,7 @@ def saved(context, directory=None, *, legacy=None):
         matches_role = matches_role and (not device or asset["format"]==".uf2" or asset["role"]==device["role"])
         fits = asset["format"] in formats and matches_board and matches_role
         if source==OMCASM and asset["format"]==".bin":
-            fits = bool(context.get("usb")) and matches_board and matches_role and asset.get("kind")=="esp-app"
+            fits = selectable_omcasm_esp_bin(asset, bool(context.get("usb")))
         archive = bool(asset.get("export_only") or not fits)
         if archive and not (source==OMCASM or source in EXTERNAL_FOLDERS or context.get("browse_all")):
             continue
