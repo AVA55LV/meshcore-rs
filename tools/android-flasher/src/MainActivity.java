@@ -2351,11 +2351,11 @@ public class MainActivity extends Activity {
             Ota.Device detected=null;
             OtaVerification.Expected expected=null;
             OtaVerification.Probe verify=null;
-            final long deadline=BleDiscovery.autoCheckDeadline(automatic,bonded,System.nanoTime());
+            final long autoDeadline=BleDiscovery.autoCheckDeadline(automatic,bonded,System.nanoTime());
             try{
                 byte[] image=flashing?readOtaFirmware(selected,format):null;
                 Ota.Port transport=dev==null?new TcpPort(address):automatic?
-                    BlePort.openForAutoCheck(this,dev,this::line,deadline):BlePort.open(this,dev,false,this::line);
+                    BlePort.openForAutoCheck(this,dev,this::line,autoDeadline):BlePort.open(this,dev,false,this::line);
                 try(Closeable session=(Closeable)transport){
                     Ota ota=new Ota(transport,this::line);
                     if(flashing){
@@ -2376,7 +2376,7 @@ public class MainActivity extends Activity {
                             };
                         }
                         expected=ota.transfer(image,format==FirmwareFormat.MCFD,reportProgress(),true);
-                    }else detected=ota.info(deadline);
+                    }else detected=ota.info(autoDeadline);
                 }
             }catch(Exception e){
                 if(expected==null){
