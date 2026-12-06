@@ -359,7 +359,12 @@ async def open_link(args):
     return await TcpLink.open(args.tcp)
 
 
-async def read_device(link):
+def read_self_name(payload):
+    # Link.request removes RESP_SELF_INFO: the v3 name begins at byte 57.
+    return payload[57:89].split(b"\0", 1)[0].decode("utf-8", errors="replace").strip()
+
+
+async def read_device(link, *, include_node_name=False):
     dev = await link.request(bytes([CMD_DEVICE_QUERY, 3]))
     model = dev[19:59].split(b"\0")[0].decode(errors="replace")
     version = dev[59:79].split(b"\0")[0].decode(errors="replace")
@@ -368,13 +373,19 @@ async def read_device(link):
         raise ValueError("Плата вернула неполные сведения об обновлении.")
     capacity = struct.unpack_from("<I", info, 1)[0] if info[0] else 0
     _, _, running = info[5:].partition(b"\0")
-    return firmware_catalog.device_summary(model, version, capacity, running), running
+    device = firmware_catalog.device_summary(model, version, capacity, running)
+    if include_node_name and device["role"] in (1, 2):
+        try:
+            device["node_name"] = read_self_name(await link.request(bytes([1, 3, 0, 0, 0, 0, 0, 0]), timeout=0.4))
+        except (DeviceNoReply, asyncio.TimeoutError, OSError):
+            pass
+    return device, running
 
 
 async def probe(args):
     link = await open_link(args)
     try:
-        device, _ = await read_device(link)
+        device, _ = await read_device(link, include_node_name=bool(args.port))
         if args.tcp:
             device["tcp"] = True
         return device
@@ -426,7 +437,7 @@ async def usb_nodes(ports):
             link = await SerialLink.open(port.device, vid)
             try:
                 # Read only. No OTA begin, write, reboot, baud changes or bootloader entry.
-                device, _ = await read_device(link)
+                device, _ = await read_device(link, include_node_name=True)
                 if not device["model"] or not device["version"] or device["role"] not in (1, 2):
                     return None
                 return dict(port=port.device, device=device, vid=vid, pid=pid)

@@ -70,6 +70,16 @@ def device_summary(model, version, capacity, running):
                 running_size=size, base_hash=base_hash, roots=roots, summary=" · ".join(parts))
 
 
+def backup_file_stem(device, scope, stamp):
+    """Portable suggested filename; never reuse it as a board/revision label."""
+    clean = lambda v, n: re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", str(v or ""))[:n].strip(" .")
+    name = clean(device.get("node_name"), 50) or clean(device.get("model"), 50) or "esp"
+    version = clean(device.get("version"), 30)
+    build = device.get("build")
+    return "-".join(x for x in (name, version, f"build{build}" if build else "",
+                    scope if scope in ("key-only", "settings-only") else "full", stamp) if x)
+
+
 def uf2_target(board_slug, role_name):
     board = next((n for n in UF2_BOARDS if BOARDS[n] == board_slug), 0)
     role = next((n for n, name in ROLES.items() if name == role_name), 0)

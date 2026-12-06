@@ -980,11 +980,13 @@ class Flasher:
                       "Сверьте её с маркировкой, а не только с чипом.")
         else:
             path = filedialog.asksaveasfilename(parent=self.root, defaultextension=".mcobak",
-                         initialdir=where, initialfile=time.strftime("esp-%Y%m%d-%H%M%S.mcobak"), filetypes=files)
+                         initialdir=where, initialfile=firmware_catalog.backup_file_stem(
+                             detected, scope, time.strftime("%Y%m%d-%H%M%S")) + ".mcobak", filetypes=files)
             if not path:
                 return
             prompt = "Введите модель и ревизию платы по маркировке."
-        board = simpledialog.askstring("Модель и ревизия ESP", prompt, parent=self.root)
+        board = simpledialog.askstring("Модель и ревизия ESP", prompt, parent=self.root,
+                                       initialvalue="" if restore else (detected.get("model") or ""))
         if not board:
             return
         separate = scope in ("settings-only", "key-only")

@@ -3313,6 +3313,27 @@ function Select-EspBackupRole {
     } finally { $dialog.Dispose() }
 }
 
+function Get-BackupNamePart($value, [int]$limit) {
+    $part = ([string]$value -replace '[<>:"/\\|?*\x00-\x1f\x7f]', '_').Trim(' ','.')
+    if ($part.Length -gt $limit) {
+        $part = $part.Substring(0,$limit).TrimEnd(' ','.')
+        if ($part.Length -and [char]::IsHighSurrogate($part[$part.Length-1])) {
+            $part = $part.Substring(0,$part.Length-1)
+        }
+    }
+    return $part
+}
+
+function Get-EspBackupSuggestedName($device,[string]$scope) {
+    $name = Get-BackupNamePart $device.node_name 50
+    if (!$name) { $name = Get-BackupNamePart $device.model 50 }
+    if (!$name) { $name = 'esp' }
+    $version = Get-BackupNamePart $device.version 30
+    $build = if ($device.build) { 'build' + $device.build } else { '' }
+    if (!$scope) { $scope = 'full' }
+    return (@($name,$version,$build,$scope,(Get-Date -Format 'yyyyMMdd-HHmmss')) | Where-Object { $_ }) -join '-'
+}
+
 function Show-EspBackup([switch]$Restore,[switch]$Full,[ValidateSet('','settings-only','key-only')][string]$Separate = '') {
     if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive)) { return }
     $target = Get-Target
@@ -3332,24 +3353,20 @@ function Show-EspBackup([switch]$Restore,[switch]$Full,[ValidateSet('','settings
             if (!$roleOption) { return }
         }
     }
-    $picker = if ($Restore) { New-Object Windows.Forms.OpenFileDialog } else { New-Object Windows.Forms.SaveFileDialog }
-    try {
-        $picker.Filter = 'Копия MeshCore OTA (*.mcobak)|*.mcobak'
-        $picker.DefaultExt = 'mcobak'
-        $folder = Join-Path (Get-WindowsDownloads) 'ota-app\Backups'
-        if (!$Restore) {
-            try { $null = [IO.Directory]::CreateDirectory($folder) } catch { Show-Notice 'Не удалось создать папку копий в «Загрузках». Выберите другое расположение.' }
-            $suffix = if ($Separate) { "$Separate-" } else { '' }
-            $picker.FileName = ('esp-' + $suffix + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.mcobak')
-        }
-        if ([IO.Directory]::Exists($folder)) { $picker.InitialDirectory = $folder }
-        if ($picker.ShowDialog($form) -ne 'OK') { return }
-        $file = $picker.FileName
-    } finally { $picker.Dispose() }
+    $folder = Join-Path (Get-WindowsDownloads) 'ota-app\Backups'
+    if ($Restore) {
+        $picker = New-Object Windows.Forms.OpenFileDialog
+        try {
+            $picker.Filter = 'Копия MeshCore OTA (*.mcobak)|*.mcobak'
+            if ([IO.Directory]::Exists($folder)) { $picker.InitialDirectory = $folder }
+            if ($picker.ShowDialog($form) -ne 'OK') { return }
+            $file = $picker.FileName
+        } finally { $picker.Dispose() }
+    }
     $record = if ($isKey) { 'ключ ноды' } else { 'настройки без ключа' }
     $title = if ($Separate) { $(if ($Restore) { "Перенести $record" } else { "Сохранить $record" }) }
         elseif ($Restore -and !$Full) { 'Перенести ключ и настройки' } elseif ($Restore) { 'Восстановить ESP полностью' } else { 'Сохранить полную копию ESP' }
-    $dialog = New-LibraryDialog $title 565 258
+    $dialog = New-LibraryDialog $title 565 $(if ($Restore) { 258 } else { 314 })
     try {
         $text = if ($Separate -and $Restore) {
             if ($isKey) { "На $target будет заменён только ключ ноды. Прошивка и настройки не меняются. Нужна точно такая же активная прошивка. Отключите исходную ноду." }
@@ -3367,18 +3384,46 @@ function Show-EspBackup([switch]$Restore,[switch]$Full,[ValidateSet('','settings
         }
         $null = Add-Control Label $text 16 53 531 64 $dialog
         $null = Add-Control Label 'Модель и ревизия по маркировке платы' 16 119 531 25 $dialog
-        $board = Add-Control TextBox '' 16 144 531 27 $dialog
+        $board = Add-Control TextBox $(if (!$Restore -and $device) { [string]$device.model } else { '' }) 16 144 531 27 $dialog
         $board.MaxLength = 100
-        $ok = Add-Control Button $(if ($Separate -and $Restore) { 'Подтвердить перенос' } elseif ($Restore -and !$Full) { 'Записать настройки' } elseif ($Restore) { 'Перезаписать плату' } else { 'Сохранить копию' }) 331 199 216 37 $dialog
+        $buttonTop = 199
+        if (!$Restore) {
+            $null = Add-Control Label 'Имя файла копии (можно дополнить)' 16 178 531 23 $dialog
+            $backupName = Add-Control TextBox (Get-EspBackupSuggestedName $device $Separate) 16 203 531 27 $dialog
+            $backupName.MaxLength = 135
+            $buttonTop = 255
+        }
+        $ok = Add-Control Button $(if ($Separate -and $Restore) { 'Подтвердить перенос' } elseif ($Restore -and !$Full) { 'Записать настройки' } elseif ($Restore) { 'Перезаписать плату' } else { 'Сохранить копию' }) 331 $buttonTop 216 37 $dialog
         $ok.DialogResult = 'OK'
-        $ok.Enabled = $false
+        $ok.Enabled = $board.Text.Trim().Length -ge 3
         $board.Add_TextChanged({ $ok.Enabled = $board.Text.Trim().Length -ge 3 })
-        $cancel = Add-Control Button 'Отмена' 198 199 123 37 $dialog 'Quiet'
+        $cancel = Add-Control Button 'Отмена' 198 $buttonTop 123 37 $dialog 'Quiet'
         $cancel.DialogResult = 'Cancel'
         $dialog.CancelButton = $cancel
+        if (!$Restore -and $ok.Enabled) {
+            $dialog.ActiveControl = $backupName
+            $backupName.SelectionStart = $backupName.Text.Length
+        }
         if ($dialog.ShowDialog($form) -ne 'OK' -or !$ok.Enabled) { return }
         $label = $board.Text.Trim()
+        if (!$Restore) {
+            $stem = Get-BackupNamePart ($backupName.Text -replace '(?i)\.mcobak$', '') 135
+            if (!$stem) { $stem = Get-EspBackupSuggestedName $device $Separate }
+            if ($stem -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)') { $stem = '_' + $stem }
+        }
     } finally { $dialog.Dispose() }
+    if (!$Restore) {
+        $picker = New-Object Windows.Forms.SaveFileDialog
+        try {
+            $picker.Filter = 'Копия MeshCore OTA (*.mcobak)|*.mcobak'
+            $picker.DefaultExt = 'mcobak'
+            $picker.FileName = $stem + '.mcobak'
+            try { $null = [IO.Directory]::CreateDirectory($folder) } catch { Show-Notice 'Не удалось создать папку копий в «Загрузках». Выберите другое расположение.' }
+            if ([IO.Directory]::Exists($folder)) { $picker.InitialDirectory = $folder }
+            if ($picker.ShowDialog($form) -ne 'OK') { return }
+            $file = $picker.FileName
+        } finally { $picker.Dispose() }
+    }
     if ($state.Process -or $method.SelectedIndex -ne 0 -or (Uses-Uf2Drive) -or $target -cne (Get-Target)) {
         Show-Notice 'USB-порт изменился. Начните заново.'
         return
