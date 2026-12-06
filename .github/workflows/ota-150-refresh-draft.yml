@@ -1,4 +1,4 @@
-name: Verify exact backup-name builds and refresh only the existing private draft
+name: Verify exact ESP app reset builds and refresh only the existing private draft
 on:
   push:
     branches: [ota-app-v150]
@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify_and_stage:
-    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == '815eaf5d8c88a6c589fd38f151f29673d1d52422'
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == 'fe53c03bace5578496bbfae9c506d58a98725efd'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 160); do
             ok=1
-            for id in 47627567916 47627555596; do
+            for id in 47630556751 47630512351; do
               read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '[.status,.conclusion // "pending"]|join(" ")')
               echo "$id: $status $conclusion"
               if [[ "$status" != completed ]]; then ok=0
@@ -49,7 +49,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 tools/ota-app/finalize_backup_name.py \
-            47627567916 930b2477e93bfe55fabb191480aceb634c8f3d48 \
-            47627555596 8966a86af22d28ebd32ed78b7dab388ce456e283 \
-            tools/ota-app/RELEASE-1.5.0-BACKUP-NAME.md "$OTA_VERIFY_TOOLS"
+          python3 tools/ota-app/finalize_esp_app_reset.py \
+            47630556751 43ae78212819bc2a346fe236ded0885349fc03e0 \
+            47630512351 5f313c14689a2b93400d0494f43b8b5211ef19fb \
+            tools/ota-app/RELEASE-1.5.0-ESP-APP-RESET.md "$OTA_VERIFY_TOOLS"
