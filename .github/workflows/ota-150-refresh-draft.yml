@@ -1,4 +1,4 @@
-name: Verify exact clean-switch builds and refresh only the existing private draft
+name: Verify exact backup-name builds and refresh only the existing private draft
 on:
   push:
     branches: [ota-app-v150]
@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify_and_stage:
-    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == '4d4372c22386f52efc29f8ba898d03edbbae578c'
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == '815eaf5d8c88a6c589fd38f151f29673d1d52422'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 160); do
             ok=1
-            for id in 47551552327 47551529165; do
+            for id in 47627567916 47627555596; do
               read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '[.status,.conclusion // "pending"]|join(" ")')
               echo "$id: $status $conclusion"
               if [[ "$status" != completed ]]; then ok=0
@@ -49,7 +49,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 tools/ota-app/finalize_clean_switch.py \
-            47551552327 cdca1b4f865b0aa768e8300ba72d415b9475444b \
-            47551529165 6ac4cd8baa34ab86c4cd5c96d186060d95cb2e8a \
-            tools/ota-app/RELEASE-1.5.0-CLEAN.md "$OTA_VERIFY_TOOLS"
+          python3 tools/ota-app/finalize_backup_name.py \
+            47627567916 930b2477e93bfe55fabb191480aceb634c8f3d48 \
+            47627555596 8966a86af22d28ebd32ed78b7dab388ce456e283 \
+            tools/ota-app/RELEASE-1.5.0-BACKUP-NAME.md "$OTA_VERIFY_TOOLS"
