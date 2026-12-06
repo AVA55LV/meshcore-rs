@@ -54,6 +54,15 @@ public final class OmcasmOfflineTest {
             "both source choosers must use the same short labels");
         must(!OM.api().equals(RS.api()),"display labels must not affect source URLs");
         must(FirmwareLibrary.parse("[]",OM).isEmpty(),"empty OMCASM releases");
+        must(OM.api().equals("https://api.github.com/repos/cm4ker/ommesh-fw/releases?per_page=20"),"canonical renamed repository");
+        String v4="heltec-v4-companion.bin";
+        String rolling="latest-test";
+        FirmwareReleases.Asset legacy=FirmwareReleases.releaseAsset(asset("cm4ker/omcasm",rolling,v4,194864),rolling,true,OM);
+        FirmwareReleases.Asset renamed=FirmwareReleases.releaseAsset(asset("cm4ker/ommesh-fw",rolling,v4,194864),rolling,true,OM);
+        must(legacy!=null&&renamed!=null&&FirmwareReleases.canonicalAssetUrl(legacy).equals(renamed.url),
+             "old metadata normalized; new test BIN visible");
+        must(FirmwareReleases.releaseAsset(asset("someone/ommesh-fw",rolling,v4,194864),rolling,true,OM)==null,
+             "other owner's same repository name must be refused");
         JSONArray assets=new JSONArray()
             .put(asset(OM.repo,"v1.0","t114-companion.uf2",512))
             .put(asset(OM.repo,"v1.0","heltec-v4-companion.bin",48))

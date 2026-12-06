@@ -12,7 +12,7 @@ final class FirmwareReleases {
     static final String[] BOARDS={"", "heltec-v4", "heltec-v3", "xiao-c6",
         "t-echo", "promicro", "heltec-paper", "heltec-t114", "t3s3", "heltec-t096", "heltec-mesh-pocket"};
     enum Source {
-        MESHCORE_RS("cm4ker/meshcore-rs","MeshCore-RS"), OMCASM("cm4ker/omcasm","OMCASM"),
+        MESHCORE_RS("cm4ker/meshcore-rs","MeshCore-RS"), OMCASM("cm4ker/ommesh-fw","OMCASM"),
         YAZI("YaziAranea/MeshCore","MeshCore · YaziAranea"),
         OFFICIAL("meshcore-dev/MeshCore","MeshCore · meshcore-dev (официальный)");
 
@@ -322,16 +322,21 @@ final class FirmwareReleases {
         }
         throw new IOException("Слишком много перенаправлений.");
     }
+    static String canonicalAssetUrl(Asset asset){
+        return "https://github.com/"+asset.source.repo+"/releases/download/"+asset.tag+"/"+asset.name;
+    }
+
     static boolean validAssetUrl(Asset asset){
         return RELEASE_TAG.matcher(asset.tag).matches()&&FILENAME.matcher(asset.name).matches()&&
             (asset.source!=Source.OMCASM||assetNameMatches(asset.source,asset.name,asset.board,asset.role,asset.format))&&
-            asset.url.equals("https://github.com/"+asset.source.repo+"/releases/download/"+asset.tag+"/"+asset.name);
+            (asset.url.equals(canonicalAssetUrl(asset))||asset.source==Source.OMCASM&&
+                asset.url.equals("https://github.com/cm4ker/omcasm/releases/download/"+asset.tag+"/"+asset.name));
     }
 
     static byte[] downloadBytes(Asset asset,Ota.Progress progress)throws Exception {
         Ota.need(validAssetUrl(asset),"Неверный адрес файла выпуска.");
         Ota.need(asset.size>0 && asset.size<=MAX_IMAGE,"Недопустимый размер файла выпуска.");
-        byte[] bytes=fetch(asset.url,MAX_IMAGE,asset.size,progress);
+        byte[] bytes=fetch(canonicalAssetUrl(asset),MAX_IMAGE,asset.size,progress);
         Ota.need(bytes.length==asset.size,"Файл загружен не полностью.");
         progress.update("Проверка загруженного файла",bytes.length,asset.size);
         if(!asset.digest.isEmpty())
