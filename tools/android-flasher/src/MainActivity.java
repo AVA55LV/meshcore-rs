@@ -426,7 +426,7 @@ public class MainActivity extends Activity {
         });
         update=view("update");update.setOnClickListener(v->{
             Ota.Device node=checkedDeviceForSelection();
-            if(eraseSelected(selectedUsbDevice()))ask("reset");
+            if(eraseSelected(selectedUsbDevice()))ask(inspectedBin==EspInstall.BinKind.APP?"reset-app-data":"reset");
             else if(mode()==0&&EspInstall.isDirectName(displayName))ask("flash");
             else if(mode()==0&&node!=null&&node.textOnly)openManualUsb();
             else ask("update");
@@ -663,6 +663,7 @@ public class MainActivity extends Activity {
         inspectedBin=null;inspectedBinHash=null;inspectedBinIssue="";
         final String name=displayName;
         final boolean bin=FirmwareFormat.fromName(name)==FirmwareFormat.BIN;
+        clearEraseChoice();
         if(candidate==null||(!bin&&FirmwareFormat.fromName(name)!=FirmwareFormat.MCFW))return;
         new Thread(()->{
             boolean supported=false;
@@ -673,7 +674,7 @@ public class MainActivity extends Activity {
                 if(bin){
                     byte[] data=readFile(candidate,16);
                     kind=EspInstall.inspectBin(name,data);
-                    supported=kind==EspInstall.BinKind.MERGED;
+                    supported=kind==EspInstall.BinKind.MERGED||kind==EspInstall.BinKind.APP;
                     binaryHash=Ota.digest(data);
                 }else try(InputStream input=getContentResolver().openInputStream(candidate)){
                     if(input!=null){
@@ -755,12 +756,14 @@ public class MainActivity extends Activity {
         boolean erase=eraseSelected(serial);
         eraseBeforeFlash.setVisibility(m==0&&!checkDrive?View.VISIBLE:View.GONE);
         eraseBeforeFlash.setEnabled(!busy&&eraseEligible);
+        boolean appReset=inspectedBin==EspInstall.BinKind.APP;
+        eraseBeforeFlash.setText(appReset?"Сбросить настройки и ключ":"Очистить память перед прошивкой");
         if (loaderImage && mismatch.isEmpty()){
             mismatch=inspectedBinIssue;
             warning=inspectedBin==null?"Проверка содержимого BIN…":
                 inspectedBin==EspInstall.BinKind.MERGED?"Переход с MeshCore-RS? Сделайте резервную копию и прошейте полный BIN с очисткой.":
                 inspectedBin==EspInstall.BinKind.SMARTUI_APP?"SmartUI для Heltec V4.3 OLED · только приложение. Для смены прошивки с очисткой нужен полный BIN.":
-                "BIN приложения ESP · без очистки. Для смены прошивки с очисткой нужен полный BIN.";
+                "BIN приложения ESP. Полное стирание недоступно. Сброс данных возможен на известной разметке.";
         }
         fileHint.setText(mismatch.isEmpty() ? warning : mismatch);
         fileHint.setTextColor(getColor(getResources().getIdentifier(mismatch.isEmpty()?"muted":"danger","color",getPackageName())));
@@ -771,7 +774,7 @@ public class MainActivity extends Activity {
         info.setText(web?"Проверить веб-страницу":retryVerification?"Проверить снова":"Проверить устройство");
         info.setEnabled(!busy&&(retryVerification||connected||checkDrive));
         update.setText(web?"Прошить репитер по Wi-Fi":dfu?"Установить UF2 по Bluetooth":usbUf2?"Установить UF2 по USB":
-            erase?"Очистить и прошить":
+            erase?(appReset?"Прошить со сбросом данных":"Очистить и прошить"):
             m==0?"Прошить":"Обновить прошивку");
         update.setEnabled(web ? readyForWebUpdate() : usbUf2 ? !busy && file!=null && mismatch.isEmpty() : ready && mismatch.isEmpty()
             && (!loaderImage || inspectedBin!=null) && (!dfu || board != null) && (!wireless || inspectedImage != null));
@@ -2003,8 +2006,9 @@ public class MainActivity extends Activity {
             return;
         }
         boolean reset = op.equals("reset");
-        if(reset&&!eraseSelected(target)){
-            line("Выберите совместимый полный образ ESP и подтвердите очистку галочкой.");return;
+        boolean appReset=op.equals("reset-app-data");
+        if((reset||appReset)&&(!eraseSelected(target)||appReset!=(inspectedBin==EspInstall.BinKind.APP))){
+            line("Выберите совместимый образ ESP и подтвердите выбранное действие галочкой.");return;
         }
         final Uri selected=file;
         String message = displayName + "\n" + devices.getSelectedItem()
@@ -2025,9 +2029,9 @@ public class MainActivity extends Activity {
                 +"\n\nПри переходе с MeshCore-RS на другую прошивку старые настройки могут мешать работе. "
                 +"Рекомендуем сначала сохранить ключ и настройки, затем включить «Очистить память перед прошивкой».";
         } else if(direct){
-            message += "\n\nЭто BIN приложения. Будет записан раздел приложения без полной очистки."
-                +" BIN не подтверждает модель платы и роль. После смены прошивки настройки могут оказаться несовместимы."
-                +" Для перехода с MeshCore-RS с очисткой сначала сделайте резервную копию и выберите полный BIN с загрузчиком.";
+            message += "\n\nЭто BIN приложения. Загрузчик и таблица разделов сохраняются. Сверьте модель платы и роль.";
+            if(appReset)message += "\n\nБудут удалены ключ ноды, настройки, каналы, контакты и сопряжения."
+                +" Сначала сделайте резервную копию. При неизвестной разметке записи не будет.";
         }
         if(reset){
             message = (format==FirmwareFormat.MCFW||merged
@@ -2035,20 +2039,20 @@ public class MainActivity extends Activity {
                 : "Разделы с данными ноды будут очищены.")
                 +" Ключ ноды, настройки, каналы, контакты и сопряжения будут удалены.\n\n"+message;
         }
-        String title = reset ? "Стереть данные ноды?" : op.equals("flash")
+        String title = appReset?"Сбросить настройки и ключ?":reset ? "Стереть данные ноды?" : op.equals("flash")
             ? "Записать через загрузчик USB?" : "Обновить и сохранить настройки?";
         AlertDialog confirm = new AlertDialog.Builder(this).setTitle(title).setMessage(writeWarning(message))
             .setNegativeButton("Отмена", null)
-            .setPositiveButton(reset?"Стереть и установить":"Прошить", (d,w)->{
+            .setPositiveButton(appReset?"Сбросить и прошить":reset?"Стереть и установить":"Прошить", (d,w)->{
                 if(!sameUsbTarget(target,selected)||!allowCatalogWrite(selection)||(direct&&!checkAttachedExternalUsb()))return;
-                if(reset&&!eraseSelected(target)){
+                if((reset||appReset)&&(!eraseSelected(target)||appReset!=(inspectedBin==EspInstall.BinKind.APP))){
                     line("Плата, файл или выбор очистки изменились. Подтвердите заново.");
                     return;
                 }
                 clearEraseChoice();
                 permission(target,op);
             }).show();
-        if(reset)confirm.getButton(AlertDialog.BUTTON_POSITIVE)
+        if(reset||appReset)confirm.getButton(AlertDialog.BUTTON_POSITIVE)
             .setTextColor(getColor(getResources().getIdentifier("danger","color",getPackageName())));
     }
     private void askDfuReset(){
@@ -2384,7 +2388,8 @@ public class MainActivity extends Activity {
             discardEspBackup();idle();noticeFirmware("Устройство сменилось. Выберите действие заново.");return;
         }
         final boolean manual = op.startsWith("flash-manual:");
-        final boolean bootloader = op.equals("flash") || op.equals("reset") || manual || backupJob!=null;
+        final boolean appReset=op.equals("reset-app-data");
+        final boolean bootloader = op.equals("flash") || op.equals("reset") || appReset || manual || backupJob!=null;
         final boolean reset = op.equals("reset");
         final boolean direct = backupJob==null && !manual && bootloader && format==FirmwareFormat.BIN;
         final String selectedName=displayName;
@@ -2400,6 +2405,7 @@ public class MainActivity extends Activity {
                 Ota.need(!op.equals("esp-backup")||(backupJob!=null
                     &&(backupJob.uri!=null||!backupJob.restore&&backupJob.useDefaultDownloads)),"Копирование отменено.");
                 byte[] bytes=flashing&&backupJob==null?(direct?readFile(selected,16):readOtaFirmware(selected,format)):null;
+                Ota.need(!appReset||direct,"Сброс настроек доступен только для отдельного BIN приложения ESP.");
                 if(direct)Ota.need(confirmedBinHash!=null&&Arrays.equals(confirmedBinHash,Ota.digest(bytes)),
                     "Содержимое BIN изменилось. Выберите и подтвердите файл заново.");
                 UsbSerialDriver driver=UsbSerialProber.getDefaultProber().probeDevice(target);
@@ -2431,7 +2437,7 @@ public class MainActivity extends Activity {
                             if(format!=FirmwareFormat.MCFW)throw new IOException("Ручной режим принимает только .mcfw.");
                             installer.installManual(bytes,Integer.parseInt(choice[1]),Integer.parseInt(choice[2]),progress);
                         } else if (reset && format == FirmwareFormat.MCFW) installer.installFactory(bytes, progress);
-                        else if (direct) installer.installBin(selectedName,bytes,reset,progress);
+                        else if (direct) installer.installBin(selectedName,bytes,reset,appReset,progress);
                         else {
                             Ota.Device device;
                             try { device = session.info(); }

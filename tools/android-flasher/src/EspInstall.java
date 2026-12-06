@@ -502,11 +502,16 @@ class EspInstall {
     }
 
     void installBin(String name,byte[] file,boolean erase,Progress progress)throws Exception{
+        installBin(name,file,erase,false,progress);
+    }
+
+    void installBin(String name,byte[] file,boolean erase,boolean resetAppData,Progress progress)throws Exception{
         BinKind kind=inspectBin(name,file);
+        need(!resetAppData||(!erase&&kind==BinKind.APP),"Сброс настроек доступен только для отдельного BIN ESP на известной разметке.");
         need(!erase||kind==BinKind.MERGED,"Этот BIN содержит только приложение. Для очистки нужен полный образ.");
         switch(kind){
             case MERGED:installMerged(file,erase,progress);break;
-            case APP:installAppBin(file,progress);break;
+            case APP:installAppBin(file,resetAppData,progress);break;
             case SMARTUI_APP:installSmartUi(file,progress);break;
         }
     }
@@ -570,7 +575,48 @@ class EspInstall {
         return new AppBinTarget(target[0],meta==null?0:meta[0],confirmed);
     }
 
+    private static final String[] RESET_APP_PARTITIONS={"nvs","meshcore","companion"};
+
+    Map<String,int[]> planAppDataReset(byte[] table,int chip,int capacity)throws Exception{
+        String message="Сброс настроек и ключа доступен только на известной разметке MeshCore ESP. Прошивка и данные не изменены.";
+        for(Board board:Board.values())if(board.chip==chip){
+            Map<String,int[]> parts;
+            try{parts=layout(table,board.slug);}catch(IOException mismatch){continue;}
+            List<int[]> entries=new ArrayList<>(parts.values());
+            Collections.sort(entries,(a,b)->Integer.compare(a[0],b[0]));
+            long end=PARTITION_TABLE+SECTOR_SIZE;
+            for(int[] part:entries){
+                long next=(long)part[0]+part[1];
+                need(part[0]>=end&&part[1]>0&&part[0]%SECTOR_SIZE==0&&part[1]%SECTOR_SIZE==0&&next<=capacity,message);
+                end=next;
+            }
+            return parts;
+        }
+        throw new IOException(message);
+    }
+
+    void resetAppData(Map<String,int[]> parts,Progress progress)throws Exception{
+        for(int i=0;i<RESET_APP_PARTITIONS.length;i++){
+            String name=RESET_APP_PARTITIONS[i];
+            int[] p=parts.get(name);
+            log.show("Сброс данных ноды: "+name+"…");
+            progress.update("Сброс настроек и ключа",i,RESET_APP_PARTITIONS.length);
+            try{
+                command(0xd1,ints(p[0],p[1]),0,60000);
+                byte[] blank=new byte[p[1]];Arrays.fill(blank,(byte)0xff);verify(p[0],blank);
+            }catch(Exception fail){
+                throw new IOException("Сброс прерван в разделе "+name+
+                    "; часть данных могла быть удалена. Установка не подтверждена. Проверьте устройство и резервную копию.",fail);
+            }
+        }
+        progress.update("Сброс настроек и ключа",RESET_APP_PARTITIONS.length,RESET_APP_PARTITIONS.length);
+    }
+
     void installAppBin(byte[] file,Progress progress)throws Exception{
+        installAppBin(file,false,progress);
+    }
+
+    void installAppBin(byte[] file,boolean resetAppData,Progress progress)throws Exception{
         int chip=u16(file,12);
         need((chip==9||chip==13)&&embeddedImageEnd(file,0,file.length,chip,true)==file.length,
             "Повреждён BIN приложения ESP.");
@@ -578,13 +624,15 @@ class EspInstall {
             enterBoot(chip,chip==9?"ESP32-S3":"ESP32-C6",progress,file.length);
             int capacity=flashCapacity(chip);
             configureFlash(capacity);
-            Map<String,int[]> parts=partitions(read(PARTITION_TABLE,SECTOR_SIZE));
+            byte[] table=read(PARTITION_TABLE,SECTOR_SIZE);
+            Map<String,int[]> parts=resetAppData?planAppDataReset(table,chip,capacity):partitions(table);
             int[] meta=findPartition(parts,1,0);
             need(meta==null||(meta[0]>=PARTITION_TABLE+SECTOR_SIZE&&meta[1]>=2*SECTOR_SIZE&&
                 (long)meta[0]+meta[1]<=capacity),"Некорректный раздел выбора слота.");
             AppBinTarget target=planAppBin(parts,capacity,file.length,meta==null?null:read(meta[0],2*SECTOR_SIZE));
             log.show(String.format(Locale.ROOT,"Запись приложения ESP в раздел 0x%X.",target.address));
             write(target.address,file,progress);
+            if(resetAppData)resetAppData(parts,progress);
             if(target.slot!=null)selectSlot(target.meta,target.slot);
         }finally{restart();}
         log.show("BIN записан и проверен. Запуск проверьте после перезагрузки.");
