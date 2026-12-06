@@ -32,14 +32,15 @@ public class MainActivity extends Activity {
     private static final int ESP_BACKUP_FILE = 8;
     private static final class EspBackupJob {
         final UsbDevice target; final String board; final boolean restore;
+        final String backupName;
         Uri uri;
         boolean useDefaultDownloads;
         final String selectiveScope;
         String role;
         File staged;
-        EspBackupJob(UsbDevice target,String board,boolean restore,String selectiveScope,String role){
+        EspBackupJob(UsbDevice target,String board,boolean restore,String selectiveScope,String role,String backupName){
             this.target=target;this.board=board;this.restore=restore;
-            this.selectiveScope=selectiveScope;this.role=role;
+            this.selectiveScope=selectiveScope;this.role=role;this.backupName=backupName;
         }
         synchronized File takeStage(){
             File old=staged;staged=null;return old;
@@ -615,7 +616,7 @@ public class MainActivity extends Activity {
                     public int read(byte[] data,int timeout)throws IOException{return port.read(data,timeout);}
                 },message->{});
                 try {
-                    Ota.Device device=session.info(System.nanoTime()+2100000000L);
+                    Ota.Device device=session.usbInfoWithName(System.nanoTime()+2100000000L);
                     return !device.model.isEmpty()&&!device.version.isEmpty()&&(device.role==1||device.role==2)?device:null;
                 }catch(java.net.SocketTimeoutException e){
                     return usbTextModel(target,port);
@@ -991,6 +992,30 @@ public class MainActivity extends Activity {
         text.setSingleLine(true);
         text.setHint("Модель и ревизия по маркировке");
         text.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(100)});
+        final EditText backupName=new EditText(this);
+        final String suggested=restore?"":EspBackup.suggestedName(checked,scope,
+            new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date()),
+            UUID.randomUUID().toString().substring(0,8));
+        View fields=text;
+        if(!restore){
+            if(checked!=null)text.setText(checked.model);
+            LinearLayout lines=new LinearLayout(this);
+            lines.setOrientation(LinearLayout.VERTICAL);
+            lines.setPadding(dp(20),0,dp(20),0);
+            TextView boardTitle=new TextView(this);
+            boardTitle.setText("Модель и ревизия по маркировке платы");
+            lines.addView(boardTitle);
+            lines.addView(text);
+            TextView fileTitle=new TextView(this);
+            fileTitle.setText("Имя файла копии (можно дополнить)");
+            lines.addView(fileTitle);
+            backupName.setSingleLine(true);
+            backupName.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(135)});
+            backupName.setText(suggested);
+            backupName.setSelection(backupName.length());
+            lines.addView(backupName);
+            fields=lines;
+        }
         String title=restore?(EspSelectiveBackup.KEY.equals(scope)?"Восстановление ключа ноды":
             EspSelectiveBackup.SETTINGS.equals(scope)?"Восстановление настроек":"Полное восстановление ESP"):
             EspSelectiveBackup.KEY.equals(scope)?"Копия ключа ноды":
@@ -1000,11 +1025,11 @@ public class MainActivity extends Activity {
             EspSelectiveBackup.SETTINGS.equals(scope)?"Будут сохранены настройки MeshCore RS без ключа ноды и Bluetooth-сопряжений. Файл не зашифрован и может содержать секретные настройки.":
             "Укажите модель и ревизию. Будет только чтение основной флеш-памяти; нода перезапустится в загрузчик. Копия без пароля может содержать секретные данные.";
         new AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .setView(text).setNegativeButton("Отмена",null)
+            .setView(fields).setNegativeButton("Отмена",null)
             .setPositiveButton(restore?"Выбрать копию":"Сохранить копию",(d,n)->{
                 try{
                     String role=scope==null?null:detectedEspRole(checkedDeviceForSelection());
-                    EspBackupJob job=new EspBackupJob(target,EspBackup.label(text.getText().toString()),restore,scope,role);
+                    EspBackupJob job=new EspBackupJob(target,EspBackup.label(text.getText().toString()),restore,scope,role,EspBackup.fileName(backupName.getText().toString(),suggested));
                     if(busy||!sameEspBackupTarget(job))return;
                     if(!restore&&scope!=null&&role==null){
                         new AlertDialog.Builder(this).setTitle("Роль MeshCore RS на плате").setItems(
@@ -1035,12 +1060,6 @@ public class MainActivity extends Activity {
         }else launchEspBackupPicker(job);
     }
 
-    private static String espBackupName(EspBackupJob job){
-        String stamp=new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date());
-        String type=job.selectiveScope==null?"full":job.selectiveScope;
-        return "meshcore-esp-"+type+"-"+stamp+"-"+UUID.randomUUID().toString().substring(0,8)+".mcobak";
-    }
-
     private void discardEspBackup(){
         EspBackupJob job=pendingEspBackup;pendingEspBackup=null;
         if(job!=null){
@@ -1055,7 +1074,7 @@ public class MainActivity extends Activity {
             Intent picker=new Intent(job.restore?Intent.ACTION_OPEN_DOCUMENT:Intent.ACTION_CREATE_DOCUMENT)
                 .setType(job.restore?"*/*":"application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE)
                 .putExtra(Intent.EXTRA_LOCAL_ONLY,true);
-            if(!job.restore)picker.putExtra(Intent.EXTRA_TITLE,espBackupName(job));
+            if(!job.restore)picker.putExtra(Intent.EXTRA_TITLE,job.backupName);
             if(Build.VERSION.SDK_INT>=26){
                 picker.putExtra(DocumentsContract.EXTRA_INITIAL_URI,DocumentsContract.buildDocumentUri(
                     "com.android.externalstorage.documents","primary:Download/ota-app/Backups"));
@@ -1147,7 +1166,7 @@ public class MainActivity extends Activity {
         }
         Ota.need(Build.VERSION.SDK_INT>=29,"На этой версии Android выберите папку вручную.");
         ContentValues values=new ContentValues();
-        values.put(MediaStore.MediaColumns.DISPLAY_NAME,espBackupName(job));
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME,job.backupName);
         values.put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream");
         values.put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/ota-app/Backups");
         values.put(MediaStore.MediaColumns.IS_PENDING,1);
@@ -2427,7 +2446,7 @@ public class MainActivity extends Activity {
                         verify=deadline->observeUsb(target,serial,deadline);
                         expected=session.transfer(bytes,format==FirmwareFormat.MCFD,reportProgress(),false);
                     }else if(op.equals("info")){
-                        try { detected=session.info(System.nanoTime()+2600000000L); }
+                        try { detected=session.usbInfoWithName(System.nanoTime()+2600000000L); }
                         catch(java.net.SocketTimeoutException e){
                             detected=usbTextModel(target,p);
                             if(detected==null)throw new IOException("Плата не ответила на USB-опрос. Модель можно выбрать вручную.",e);

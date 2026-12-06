@@ -52,7 +52,7 @@ final class Ota {
     }
     static final class Device {
         int runningSize, capacity, board=-1,role=-1,build,roots; byte[] hash;
-        String model="",version="";
+        String model="",version="",nodeName="";
         boolean textOnly;
 
         String summary() {
@@ -81,6 +81,18 @@ final class Ota {
         if(a.length-k>=12){d.runningSize=i32(a,k);d.hash=Arrays.copyOfRange(a,k+4,k+12);}
         if(a.length-k>=19){d.board=a[k+12]&255;d.role=a[k+13]&255;d.build=i32(a,k+14);d.roots=a[k+18]&255;log.show("Сборка №"+d.build+" · слот "+d.capacity/1024+" КиБ");}
         return d;
+    }
+    static String selfName(byte[] payload) {
+        // The v3 SELF_INFO response code was removed by request().
+        return field(payload,57,89).trim();
+    }
+    Device usbInfoWithName(long deadline)throws IOException {
+        Device device=info(deadline);
+        if(device.role==1||device.role==2){
+            try{device.nodeName=selfName(request(1,new byte[]{3,0,0,0,0,0,0},budget(deadline,400)));}
+            catch(IOException unsupported){/* Optional: older nodes may not support SELF_INFO. */}
+        }
+        return device;
     }
     static int budget(long deadline, int maximum) throws IOException {
         if (deadline == Long.MAX_VALUE) return maximum;

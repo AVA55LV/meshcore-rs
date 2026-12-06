@@ -8,6 +8,28 @@ import org.json.JSONObject;
 
 /** Portable local ESP flash archives, compatible with the desktop .mcobak reader. */
 final class EspBackup {
+    private static String filePart(String value,int limit){
+        String part=value==null?"":value.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1f\\x7f]","_").replaceAll("^[ .]+|[ .]+$","");
+        if(part.length()>limit){
+            int end=limit-(Character.isHighSurrogate(part.charAt(limit-1))?1:0);
+            part=part.substring(0,end).replaceAll("[ .]+$","");
+        }
+        return part;
+    }
+    static String suggestedName(Ota.Device d,String scope,String stamp,String id){
+        String name=filePart(d==null?null:d.nodeName,50);
+        if(name.isEmpty())name=filePart(d==null?null:d.model,50);
+        if(name.isEmpty())name="esp";
+        String version=filePart(d==null?null:d.version,30);
+        String build=d==null||d.build==0?"":"-build"+(d.build&0xffffffffL);
+        return name+(version.isEmpty()?"":"-"+version)+build+"-"+(scope==null?"full":scope)+"-"+stamp+"-"+id;
+    }
+    static String fileName(String manual,String fallback){
+        String name=filePart(manual.trim().replaceFirst("(?i)\\.mcobak$",""),135);
+        if(name.isEmpty())name=fallback;
+        if(name.matches("(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\..*)?$")) name="_"+name;
+        return name+".mcobak";
+    }
     static final int CHUNK=65536, LIMIT=256*1024*1024;
     static final String FORMAT="meshcore-esp-backup-1";
     static boolean capacity(int n){return n>=256*1024&&n<=LIMIT&&(n&(n-1))==0;}
