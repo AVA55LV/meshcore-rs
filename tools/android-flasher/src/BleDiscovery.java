@@ -52,11 +52,9 @@ final class BleDiscovery {
         }
     }
 
-    /** Only the fresh advertised OTA name qualifies; never a cached or DFU name. */
-    static boolean repeaterOtaWindow(Kind kind,String advertisedName){
-        String prefix="meshcore-ota-";
-        return kind==Kind.MESHCORE&&advertisedName!=null&&advertisedName.length()>prefix.length()
-            &&advertisedName.regionMatches(true,0,prefix,0,prefix.length());
+    static long autoCheckDeadline(boolean automatic,boolean alreadyBonded,long now){
+        // Never start a short timeout while the user may have to enter the system PIN.
+        return automatic&&alreadyBonded?now+8_000_000_000L:Long.MAX_VALUE;
     }
 
     /** MeshCore UART itself is common to nRF52 and ESP; only a protocol board ID identifies the chip. */

@@ -52,12 +52,21 @@ final class BlePort extends BluetoothGattCallback implements Ota.Port, Closeable
     }
 
     static BlePort open(Context context, BluetoothDevice device, boolean dfu, Ota.Log log, long deadline) throws IOException {
+        return open(context,device,dfu,log,deadline,false);
+    }
+
+    static BlePort openForAutoCheck(Context context,BluetoothDevice device,Ota.Log log,long deadline)throws IOException{
+        return open(context,device,false,log,deadline,true);
+    }
+
+    private static BlePort open(Context context,BluetoothDevice device,boolean dfu,Ota.Log log,long deadline,
+                                boolean earlyPriority)throws IOException{
         for (int attempt = 0; ; attempt++) {
             Ota.budget(deadline, 1);
             BlePort port = new BlePort(deadline);
             boolean ready = false;
             try {
-                port.connect(context, device, dfu);
+                port.connect(context, device, dfu, earlyPriority);
                 ready = true;
                 return port;
             } catch (GattFailure failure) {
@@ -82,10 +91,13 @@ final class BlePort extends BluetoothGattCallback implements Ota.Port, Closeable
         }
     }
 
-    private void connect(Context context, BluetoothDevice device, boolean dfu) throws IOException {
+    private void connect(Context context, BluetoothDevice device, boolean dfu,boolean earlyPriority) throws IOException {
         gatt = device.connectGatt(context, false, this, BluetoothDevice.TRANSPORT_LE);
         if (gatt == null) throw new IOException("Не удалось открыть Bluetooth.");
         await("connect", 25000);
+        // Request shorter BLE connection intervals while service discovery is starting.
+        // Android may decline the request; keep the normal negotiation in that case.
+        boolean priorityRequested=earlyPriority&&gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
         if (!gatt.discoverServices()) throw new IOException("Не удалось запросить службы BLE.");
         await("services", 15000);
         BluetoothGattService service = gatt.getService(dfu ? DFU : SERVICE);
@@ -99,7 +111,7 @@ final class BlePort extends BluetoothGattCallback implements Ota.Port, Closeable
         if (rx == null || tx == null) throw new IOException("Недоступен канал BLE.");
         if (!dfu && gatt.requestMtu(247)) await("mtu", 12000);
         enableUpdates(context, device, tx, dfu);
-        gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
+        if(!priorityRequested)gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
     }
 
     private void refreshServiceCache() {

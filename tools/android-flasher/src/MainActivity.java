@@ -138,8 +138,14 @@ public class MainActivity extends Activity {
         if (busy || isFinishing() || mode() == 3 || usesUf2Drive() || isWifiWeb()) return;
         String target = endpoint();
         if (target == null || target.equals("tcp:") || target.equals(autoCheckedEndpoint)) return;
-        autoCheckedEndpoint = target;
-        ask("info");
+        if(mode()==2){
+            BleTarget selected=selectedBleTarget();
+            if(selected==null||selected.kind!=BleDiscovery.Kind.MESHCORE)return;
+            wireless(selected.device,"","auto-info");
+        }else{
+            autoCheckedEndpoint=target;
+            ask("info");
+        }
     };
     final ArrayList<BleTarget> found=new ArrayList<>();
     final DfuBoard[] dfuBoards=DfuBoard.values();
@@ -771,10 +777,7 @@ public class MainActivity extends Activity {
         boolean ready=!busy&&connected&&file!=null&&FirmwareFormat.allowed(displayName,m);
         boolean retryVerification=canRetryVerification();
         info.setVisibility(dfu?View.GONE:View.VISIBLE);
-        boolean askBlePin=m==2&&target!=null&&BleDiscovery.repeaterOtaWindow(target.kind,target.advertisedName)
-            &&target.device.getBondState()!=BluetoothDevice.BOND_BONDED;
-        info.setText(web?"Проверить веб-страницу":retryVerification?"Проверить снова":
-            askBlePin?"Ввести PIN Bluetooth":"Проверить устройство");
+        info.setText(web?"Проверить веб-страницу":retryVerification?"Проверить снова":"Проверить устройство");
         info.setEnabled(!busy&&(retryVerification||connected||checkDrive));
         update.setText(web?"Прошить репитер по Wi-Fi":dfu?"Установить UF2 по Bluetooth":usbUf2?"Установить UF2 по USB":
             erase?(appReset?"Прошить со сбросом данных":"Очистить и прошить"):
@@ -2330,21 +2333,16 @@ public class MainActivity extends Activity {
         if (busy) return;
         boolean flashing=op.equals("update");
         if(flashing)pendingVerification=null;
-        final BleTarget target=dev==null?null:selectedBleTarget();
-        final boolean pairFirst=!flashing&&target!=null&&dev.equals(target.device)
-            &&BleDiscovery.repeaterOtaWindow(target.kind,target.advertisedName)
-            &&dev.getBondState()!=BluetoothDevice.BOND_BONDED;
         final String targetEndpoint=dev==null?"tcp:"+address:"ble:"+dev.getAddress();
-        if (op.equals("info")) {
+        boolean automatic=dev!=null&&op.equals("auto-info");
+        if (automatic || op.equals("info")) {
             autoCheckedEndpoint = targetEndpoint;
             checkedDevice = null;
         }
-        // Reading the selected MeshCore device must not interrupt discovery of other nodes.
-        if (dev == null || !op.equals("info")) stopScan();
-        busy=true;controls();
-        startReport(pairFirst?"Введите PIN репитера в запросе Android. Если окно не видно, проверьте уведомления.":
-            flashing?"Подключение к плате…":"Проверка устройства…");
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Keep discovery running during both automatic and manual BLE reads.
+        if (dev == null || (!automatic&&!op.equals("info"))) stopScan();
+        final boolean bonded=automatic&&dev.getBondState()==BluetoothDevice.BOND_BONDED;
+        busy=true;controls();startReport(flashing?"Подключение к плате…":"Проверка устройства…");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(flashing)beginProgress("Подключение к плате");
         if(dev==null)getPreferences(0).edit().putString("host",address).apply();
         final Uri selected=file;
@@ -2353,15 +2351,11 @@ public class MainActivity extends Activity {
             Ota.Device detected=null;
             OtaVerification.Expected expected=null;
             OtaVerification.Probe verify=null;
+            final long deadline=BleDiscovery.autoCheckDeadline(automatic,bonded,System.nanoTime());
             try{
                 byte[] image=flashing?readOtaFirmware(selected,format):null;
-                // Request the Android PIN before service discovery and CCCD writes could time out.
-                // Keep discovery of other nodes running; the selected device is captured above.
-                if(pairFirst){
-                    BlePort.waitForBond(this,dev);
-                    line("Сопряжение завершено. Проверяем модель и параметры обновления…");
-                }
-                Ota.Port transport=dev==null?new TcpPort(address):BlePort.open(this,dev,false,this::line);
+                Ota.Port transport=dev==null?new TcpPort(address):automatic?
+                    BlePort.openForAutoCheck(this,dev,this::line,deadline):BlePort.open(this,dev,false,this::line);
                 try(Closeable session=(Closeable)transport){
                     Ota ota=new Ota(transport,this::line);
                     if(flashing){
@@ -2382,10 +2376,13 @@ public class MainActivity extends Activity {
                             };
                         }
                         expected=ota.transfer(image,format==FirmwareFormat.MCFD,reportProgress(),true);
-                    }else detected=ota.info();
+                    }else detected=ota.info(deadline);
                 }
             }catch(Exception e){
-                if(expected==null)line("Ошибка: "+e.getMessage());
+                if(expected==null){
+                    if(bonded)line("Быстрая проверка не завершилась. Нажмите «Проверить устройство» для обычной проверки.");
+                    line("Ошибка: "+e.getMessage());
+                }
             }finally{
                 if(expected!=null)verifyOta(new PendingVerification(selected,expected,verify,targetEndpoint,""));
                 else finishOperation(targetEndpoint,detected,op.equals("catalog"),null);
