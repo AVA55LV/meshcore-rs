@@ -10,6 +10,14 @@ public final class BleDiscoveryTest {
     }
 
     public static void main(String[] args) {
+        if(!BleDiscovery.repeaterOtaWindow(BleDiscovery.Kind.MESHCORE,"MeshCore-OTA-ava5")||
+            BleDiscovery.repeaterOtaWindow(BleDiscovery.Kind.MESHCORE,null)||
+            BleDiscovery.repeaterOtaWindow(BleDiscovery.Kind.MESHCORE,"MeshCore-OTA-")||
+            BleDiscovery.repeaterOtaWindow(BleDiscovery.Kind.MESHCORE,"MeshCore-ava5")||
+            BleDiscovery.repeaterOtaWindow(BleDiscovery.Kind.DFU,"MeshCore-OTA-ava5")||
+            BleDiscovery.repeaterOtaWindow(BleDiscovery.Kind.AMBIGUOUS,"MeshCore-OTA-ava5"))
+            throw new AssertionError("Only a current MeshCore repeater OTA advert triggers early PIN");
+
         BleDiscovery.Evidence running=evidence(true,false,"MeshCore-T114");
         BleDiscovery.Evidence loader=evidence(false,true,null);
         BleDiscovery.Evidence board=evidence(false,false,"T114-DFU");

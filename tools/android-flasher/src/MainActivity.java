@@ -771,7 +771,10 @@ public class MainActivity extends Activity {
         boolean ready=!busy&&connected&&file!=null&&FirmwareFormat.allowed(displayName,m);
         boolean retryVerification=canRetryVerification();
         info.setVisibility(dfu?View.GONE:View.VISIBLE);
-        info.setText(web?"Проверить веб-страницу":retryVerification?"Проверить снова":"Проверить устройство");
+        boolean askBlePin=m==2&&target!=null&&BleDiscovery.repeaterOtaWindow(target.kind,target.advertisedName)
+            &&target.device.getBondState()!=BluetoothDevice.BOND_BONDED;
+        info.setText(web?"Проверить веб-страницу":retryVerification?"Проверить снова":
+            askBlePin?"Ввести PIN Bluetooth":"Проверить устройство");
         info.setEnabled(!busy&&(retryVerification||connected||checkDrive));
         update.setText(web?"Прошить репитер по Wi-Fi":dfu?"Установить UF2 по Bluetooth":usbUf2?"Установить UF2 по USB":
             erase?(appReset?"Прошить со сбросом данных":"Очистить и прошить"):
@@ -2327,6 +2330,10 @@ public class MainActivity extends Activity {
         if (busy) return;
         boolean flashing=op.equals("update");
         if(flashing)pendingVerification=null;
+        final BleTarget target=dev==null?null:selectedBleTarget();
+        final boolean pairFirst=!flashing&&target!=null&&dev.equals(target.device)
+            &&BleDiscovery.repeaterOtaWindow(target.kind,target.advertisedName)
+            &&dev.getBondState()!=BluetoothDevice.BOND_BONDED;
         final String targetEndpoint=dev==null?"tcp:"+address:"ble:"+dev.getAddress();
         if (op.equals("info")) {
             autoCheckedEndpoint = targetEndpoint;
@@ -2334,7 +2341,10 @@ public class MainActivity extends Activity {
         }
         // Reading the selected MeshCore device must not interrupt discovery of other nodes.
         if (dev == null || !op.equals("info")) stopScan();
-        busy=true;controls();startReport(flashing?"Подключение к плате…":"Проверка устройства…");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        busy=true;controls();
+        startReport(pairFirst?"Введите PIN репитера в запросе Android. Если окно не видно, проверьте уведомления.":
+            flashing?"Подключение к плате…":"Проверка устройства…");
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(flashing)beginProgress("Подключение к плате");
         if(dev==null)getPreferences(0).edit().putString("host",address).apply();
         final Uri selected=file;
@@ -2345,6 +2355,12 @@ public class MainActivity extends Activity {
             OtaVerification.Probe verify=null;
             try{
                 byte[] image=flashing?readOtaFirmware(selected,format):null;
+                // Request the Android PIN before service discovery and CCCD writes could time out.
+                // Keep discovery of other nodes running; the selected device is captured above.
+                if(pairFirst){
+                    BlePort.waitForBond(this,dev);
+                    line("Сопряжение завершено. Проверяем модель и параметры обновления…");
+                }
                 Ota.Port transport=dev==null?new TcpPort(address):BlePort.open(this,dev,false,this::line);
                 try(Closeable session=(Closeable)transport){
                     Ota ota=new Ota(transport,this::line);
