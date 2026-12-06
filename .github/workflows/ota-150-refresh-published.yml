@@ -1,0 +1,278 @@
+name: Refresh published MeshCore OTA 1.5.0 for USB BIN parity
+on:
+  push:
+    branches: [ota-app-v150]
+    paths: ['.github/workflows/ota-150-refresh-published.yml']
+permissions: {}
+concurrency:
+  group: ota-app-draft-470165945
+  cancel-in-progress: false
+jobs:
+  verify_and_replace:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == '44ed7f4b64d9e0a209d4a6761ef263c4c2ad921b'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/android-flasher/install-ci-sdk.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Wait for exact verified Android and desktop builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 160); do
+            ok=1
+            for id in 47638234697 47637137896; do
+              read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '[.status,.conclusion // "pending"]|join(" ")')
+              echo "$id: $status $conclusion"
+              if [[ "$status" != completed ]]; then ok=0
+              elif [[ "$conclusion" != success ]]; then exit 1
+              fi
+            done
+            [[ "$ok" != 1 ]] || exit 0
+            sleep 12
+          done
+          exit 1
+      - name: Get pinned Android signature verification tools
+        run: |
+          bash tools/android-flasher/install-ci-sdk.sh "$RUNNER_TEMP/ota-android-sdk" sign
+          echo "OTA_VERIFY_TOOLS=$RUNNER_TEMP/ota-android-sdk/build-tools/35.0.0" >> "$GITHUB_ENV"
+      - name: Verify and replace all assets of the approved public release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - 47638234697 6b874268b21f8f55d8a50a4bf87f42020aa5c555 47637137896 6a3c1aa000b5d07e37d3aab30f7509b345ec2ce3 "$OTA_VERIFY_TOOLS" <<'PY'
+          import hashlib
+          import io
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+          import zipfile
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+          
+          REPO = "AVA55LV/meshcore-rs"
+          RID = 470165945
+          BASE = f"/repos/{REPO}"
+          RELEASE = f"{BASE}/releases/{RID}"
+          NEW_TAG = "ota-app-v1.5.0"
+          KNOWN_OLD_TARGETS = {"43ae78212819bc2a346fe236ded0885349fc03e0"}
+          CERT = "57b53ec2a76a707a2b05da02efd2d90f859827b444035d9965b3191c1d02d018"
+          ANDROID_INNER = "ota-app-1.5.0-Android.apk"
+          ANDROID = "meshcore-ota-1.5.0-Android.apk"
+          WINDOWS_INNER = "ota-app-1.5.0-Windows-x86-x64.exe"
+          WINDOWS = "meshcore-ota-1.5.0-Windows-x86-x64.exe"
+          DESKTOP = {
+              "downloads-windows-unified": (WINDOWS_INNER, WINDOWS),
+              "downloads-desktop-universal2": ("MeshCore-macOS-Apple-Silicon.zip", "meshcore-ota-1.5.0-macOS-Apple-Silicon.zip"),
+              "downloads-desktop-x86_64": ("MeshCore-Linux-PC-x86_64.tar.gz", "meshcore-ota-1.5.0-Linux-PC-x86_64.tar.gz"),
+              "downloads-desktop-aarch64": ("MeshCore-Linux-Raspberry-Pi-ARM64.tar.gz", "meshcore-ota-1.5.0-Linux-Raspberry-Pi-ARM64.tar.gz"),
+              "downloads-desktop-armv7l": ("MeshCore-Linux-Raspberry-Pi-ARMv7-32bit.tar.gz", "meshcore-ota-1.5.0-Linux-Raspberry-Pi-ARMv7-32bit.tar.gz"),
+          }
+          NEW_FILES = {spec[1] for spec in DESKTOP.values()} | {ANDROID, "SHA256SUMS.txt"}
+          
+          
+          def gh(path, method="GET", body=None, raw=False, file=None):
+              cmd = ["gh","api","--method",method,path]
+              if body is not None:
+                  cmd += ["--input","-"]
+              if file is not None:
+                  assert method == "POST" and path.startswith(f"https://uploads.github.com{RELEASE}/assets?name=")
+                  token = os.environ["GH_TOKEN"]
+                  if not re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", token):
+                      raise RuntimeError("Unexpected token format")
+                  payload = file.read_bytes()
+                  req = Request(path, data=payload, method="POST",
+                                headers={"Authorization":"Bearer "+token,
+                                         "Content-Type":"application/octet-stream"})
+                  class NoRedirect(HTTPRedirectHandler):
+                      def redirect_request(self, *args, **kwargs):
+                          return None
+                  with build_opener(NoRedirect).open(req, timeout=120) as response:
+                      return json.load(response)
+              result = subprocess.check_output(cmd,input=None if body is None else json.dumps(body).encode())
+              return result if raw else (json.loads(result) if result else None)
+          
+          
+          def digest(content):
+              return "sha256:"+hashlib.sha256(content).hexdigest()
+          
+          
+          def assets(release):
+              by_name = {asset["name"]:asset for asset in release["assets"]}
+              assert len(by_name) == len(release["assets"])
+              return by_name
+          
+          
+          def asset_key(asset):
+              return asset["id"],asset["size"],asset["state"],asset["digest"]
+          
+          
+          
+          PREVIOUS = {
+              "SHA256SUMS.txt": "e035d4199a0a524de7d2e787ed854934f55d7aa5d70e48fc343629ea6e3b83b9",
+              ANDROID: "65923f39ccfe0753643ffc0a808495d4f652dfaf11dda4c3765ffdbc62c91659",
+              WINDOWS: "47fd6c15de5963613b01e41efdba363a7e86044c6532605ba958d07827f5be27",
+              "meshcore-ota-1.5.0-Linux-PC-x86_64.tar.gz": "403c5f3716de6f2b8d0998d3b0d83859aea5cf6bb3e80c596b9c920aa8103628",
+              "meshcore-ota-1.5.0-Linux-Raspberry-Pi-ARM64.tar.gz": "2148062a4f2d77c403f470364e3a60325f483ba5d5f2b4611c5aa372f9459e9e",
+              "meshcore-ota-1.5.0-Linux-Raspberry-Pi-ARMv7-32bit.tar.gz": "a667d00947d688f1d0b3518489b6911c3d0c85055183718cc54ad0ea190d80f9",
+              "meshcore-ota-1.5.0-macOS-Apple-Silicon.zip": "1887451bdb1a5efebcc18dbb4a39406c606593ca9f5f0cdaa4c01a5f4a4b855d",
+          }
+          PREVIOUS = {name: "sha256:"+h for name,h in PREVIOUS.items()}
+          APK_SHA = "sha256:09e08e2fec2a0e2e24a01fcc07162e53821eb0a7820048e8806a5b0dd31cf18e"
+          STAGE = ".usb-bin-parity-pending"
+          BACKUP = ".usb-bin-parity-previous"
+          
+          
+          def public_release():
+              release = gh(RELEASE)
+              assert release["id"] == RID and release["draft"] is False and release["prerelease"] is False
+              assert release["tag_name"] == NEW_TAG and release["name"] == "MeshCore OTA 1.5.0"
+              assert release["published_at"] == "2026-12-06T10:01:00Z"
+              assert not release.get("immutable",False), "Release is immutable; no modification attempted"
+              return release
+          
+          
+          def verified_run(run_id, expected_sha, branch, expected_jobs, entries, out):
+              run = gh(f"{BASE}/actions/runs/{run_id}")
+              assert run["id"] == run_id and run["head_sha"] == expected_sha and run["head_branch"] == branch
+              assert run["status"] == "completed" and run["conclusion"] == "success"
+              jobs = gh(f"{BASE}/actions/runs/{run_id}/jobs?per_page=50")["jobs"]
+              assert len(jobs) == expected_jobs and all(job["conclusion"] == "success" for job in jobs), [(j["name"],j["conclusion"]) for j in jobs]
+              entries_by_name = {a["name"]:a for a in gh(f"{BASE}/actions/runs/{run_id}/artifacts?per_page=50")["artifacts"]}
+              for key,(inner,final) in entries.items():
+                  artifact = entries_by_name[key]
+                  assert not artifact["expired"] and re.fullmatch(r"sha256:[0-9a-f]{64}",artifact["digest"]), key
+                  raw = gh(f"{BASE}/actions/artifacts/{artifact['id']}/zip",raw=True)
+                  assert digest(raw) == artifact["digest"], key
+                  with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                      assert inner in z.namelist() and 1000 < z.getinfo(inner).file_size < 200_000_000, key
+                      content = z.read(inner)
+                      if final == WINDOWS:
+                          receipt = z.read("verified.sha256").decode("utf-8-sig").strip()
+                          assert receipt == digest(content).split(":")[1]
+                      (out/final).write_bytes(content)
+          
+          
+          
+          def replace(out, approved):
+              order = sorted(NEW_FILES, key=lambda n: (n == "SHA256SUMS.txt", n))
+              assert set(approved)==set(PREVIOUS)==NEW_FILES
+          
+              def snapshot():
+                  return assets(public_release())
+          
+              def has_digest(entry, checksum):
+                  return bool(entry and entry["state"] == "uploaded" and entry["size"] > 0 and entry["digest"] == checksum)
+          
+              def is_new(entry, name):
+                  return has_digest(entry, approved[name][1]) and entry["size"] == approved[name][0]
+          
+              def rename(entry, name):
+                  changed = gh(f"{BASE}/releases/assets/{entry['id']}","PATCH",{"name":name})
+                  assert changed["name"] == name and asset_key(changed) == asset_key(entry)
+          
+              state = snapshot()
+              allowed = NEW_FILES | {name+s for name in NEW_FILES for s in (STAGE,BACKUP)}
+              assert set(state) <= allowed
+              for name in order:
+                  canonical, pending, backup = (state.get(name+s) for s in ("", STAGE, BACKUP))
+                  if pending:
+                      assert is_new(pending,name)
+                  if backup:
+                      assert has_digest(backup,PREVIOUS[name])
+                  if not canonical:
+                      assert pending and backup, f"Missing canonical asset {name}"
+                  else:
+                      assert has_digest(canonical,PREVIOUS[name]) or is_new(canonical,name), name
+                      assert not (backup and pending), name
+              # Stage and validate all replacement uploads before renaming any old assets.
+              for name in order:
+                  if is_new(state.get(name),name) or state.get(name+STAGE):
+                      continue
+                  entry = gh(f"https://uploads.github.com{RELEASE}/assets?name={name+STAGE}", "POST",file=out/name)
+                  assert entry["name"] == name+STAGE and is_new(entry,name), name
+              state = snapshot()
+              assert all(is_new(state.get(n),n) or is_new(state.get(n+STAGE),n) for n in order)
+              try:
+                  for name in order:
+                      state = snapshot()
+                      if is_new(state.get(name),name):
+                          continue
+                      assert is_new(state.get(name+STAGE),name)
+                      if name in state:
+                          assert has_digest(state[name],PREVIOUS[name]) and name+BACKUP not in state
+                          rename(state[name],name+BACKUP)
+                      else:
+                          assert has_digest(state.get(name+BACKUP),PREVIOUS[name])
+                      rename(state[name+STAGE],name)
+                  state = snapshot()
+                  assert all(is_new(state.get(n),n) for n in order)
+              except Exception:
+                  for name in reversed(order):
+                      state = snapshot()
+                      if not has_digest(state.get(name+BACKUP),PREVIOUS[name]):
+                          continue
+                      if is_new(state.get(name),name):
+                          rename(state[name],name+STAGE)
+                      else:
+                          assert name not in state
+                      rename(state[name+BACKUP],name)
+                  raise
+              # Preserve the old downloads until all canonical assets are verified.
+              for name in order:
+                  old = state.get(name+BACKUP)
+                  if old:
+                      assert has_digest(old,PREVIOUS[name])
+                      gh(f"{BASE}/releases/assets/{old['id']}","DELETE")
+              final = public_release()
+              current = assets(final)
+              assert set(current) == NEW_FILES and all(is_new(current[n],n) for n in order)
+              print("VERIFIED OTA 1.5.0 USB BIN PARITY PUBLIC",json.dumps({
+                  "url":final["html_url"],"draft":final["draft"],"id":final["id"],
+                  "assets":{n:current[n]["digest"] for n in order}}))
+          
+          
+          def main():
+              d_run, d_sha, a_run, a_sha, apk_tools = sys.argv[1:]
+              assert all(re.fullmatch(r"[a-f0-9]{40}",s) for s in (d_sha,a_sha))
+              assert os.environ["GITHUB_REPOSITORY"] == REPO
+              d_run,a_run=int(d_run),int(a_run)
+              out = Path("verified-ota-150")
+              out.mkdir()
+              verified_run(d_run,d_sha,"meshcore-esp-backup",7,DESKTOP,out)
+              verified_run(a_run,a_sha,"ota-app",3,{"ota-app-1.5.0-Android-signed":(ANDROID_INNER,ANDROID)},out)
+              apk = out/ANDROID
+              badging = subprocess.check_output([str(Path(apk_tools)/"aapt2"),"dump","badging",str(apk)],text=True)
+              assert "package: name='ru.ommesh.otg' versionCode='31' versionName='1.5.0'" in badging
+              assert "application-label:'MeshCore OTA'" in badging
+              signer = subprocess.check_output([str(Path(apk_tools)/"apksigner"),"verify","--print-certs",str(apk)],text=True)
+              assert re.findall(r"^Signer #[0-9]+ certificate SHA-256 digest: ([0-9a-f]{64})$",signer,re.M) == [CERT]
+              approved = {name: (len((out/name).read_bytes()), digest((out/name).read_bytes())) for name in sorted(NEW_FILES-{"SHA256SUMS.txt"})}
+              checkfile=out/"SHA256SUMS.txt"
+              checkfile.write_text("".join(f"{h[7:]}  {name}\n" for name,(_,h) in approved.items()),encoding="ascii")
+              approved[checkfile.name]=(checkfile.stat().st_size,digest(checkfile.read_bytes()))
+          
+              def match(entry,name):
+                  return entry["state"] == "uploaded" and (entry["size"],entry["digest"]) == approved[name]
+          
+              assert approved[ANDROID][1] == APK_SHA
+              replace(out,approved)
+          
+          
+          if __name__ == "__main__":
+              main()
+          PY
