@@ -1,0 +1,63 @@
+name: Publish verified MeshCore OTA 1.5.0
+on:
+  push:
+    branches: [ota-app-v150]
+    paths: ['.github/workflows/ota-150-publish-verified.yml']
+permissions: {}
+concurrency:
+  group: ota-app-draft-470165945
+  cancel-in-progress: false
+jobs:
+  publish_verified:
+    if: github.repository == 'AVA55LV/meshcore-rs' && github.event.before == '27ba9a315d6b4a36476cfc4db21700d01ba367b7'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Verify the exact existing draft and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, hashlib, subprocess
+          repo = "AVA55LV/meshcore-rs"
+          tag = "ota-app-v1.5.0"
+          sha = "d0b0e79a4c06b367d4dd3a9e7557a1363bd090c9"
+          endpoint = f"repos/{repo}/releases/470165945"
+          assets = {"SHA256SUMS.txt":"sha256:e035d4199a0a524de7d2e787ed854934f55d7aa5d70e48fc343629ea6e3b83b9","meshcore-ota-1.5.0-Android.apk":"sha256:65923f39ccfe0753643ffc0a808495d4f652dfaf11dda4c3765ffdbc62c91659","meshcore-ota-1.5.0-Linux-PC-x86_64.tar.gz":"sha256:403c5f3716de6f2b8d0998d3b0d83859aea5cf6bb3e80c596b9c920aa8103628","meshcore-ota-1.5.0-Linux-Raspberry-Pi-ARM64.tar.gz":"sha256:2148062a4f2d77c403f470364e3a60325f483ba5d5f2b4611c5aa372f9459e9e","meshcore-ota-1.5.0-Linux-Raspberry-Pi-ARMv7-32bit.tar.gz":"sha256:a667d00947d688f1d0b3518489b6911c3d0c85055183718cc54ad0ea190d80f9","meshcore-ota-1.5.0-Windows-x86-x64.exe":"sha256:47fd6c15de5963613b01e41efdba363a7e86044c6532605ba958d07827f5be27","meshcore-ota-1.5.0-macOS-Apple-Silicon.zip":"sha256:1887451bdb1a5efebcc18dbb4a39406c606593ca9f5f0cdaa4c01a5f4a4b855d"}
+          def api(path, body=None):
+              cmd = ["gh","api",path]
+              inp = None
+              if body is not None:
+                  cmd += ["--method","PATCH","--input","-"]
+                  inp = json.dumps(body).encode()
+              return json.loads(subprocess.check_output(cmd,input=inp))
+          def verify(r):
+              assert r["id"] == 470165945
+              assert r["name"] == "MeshCore OTA 1.5.0" and not r["prerelease"]
+              assert r["target_commitish"] == sha
+              assert hashlib.sha256(r["body"].encode()).hexdigest() == "0ac3eb0afb2f1478d1360ec67a4c3d52572f8c496314960cac28abf2045df3d1"
+              assert len(r["assets"]) == len(assets)
+              assert all(a["state"] == "uploaded" and a["size"] > 0 for a in r["assets"])
+              assert {a["name"]:a["digest"] for a in r["assets"]} == assets
+          draft = api(endpoint)
+          verify(draft)
+          if draft["draft"]:
+              assert draft["tag_name"] in {tag, "untagged-6ff841b72087c9a605e0"}
+              refs = api(f"repos/{repo}/git/matching-refs/tags/{tag}")
+              for ref in refs:
+                  if ref["ref"] == f"refs/tags/{tag}":
+                      target = ref["object"]
+                      for _ in range(5):
+                          if target["type"] != "tag":
+                              break
+                          target = api(f"repos/{repo}/git/tags/{target['sha']}")["object"]
+                      assert target["type"] == "commit" and target["sha"] == sha
+              api(endpoint, {"tag_name":tag, "target_commitish":sha, "draft":False,"make_latest":"true"})
+          public = api(f"repos/{repo}/releases/tags/{tag}")
+          verify(public)
+          assert public["tag_name"] == tag and public["draft"] is False and public["published_at"]
+          print("VERIFIED OTA 1.5.0 PUBLISHED",public["html_url"],len(public["assets"]),public["published_at"])
+          PY
