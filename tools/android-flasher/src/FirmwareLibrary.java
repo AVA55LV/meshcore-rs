@@ -181,9 +181,15 @@ final class FirmwareLibrary {
         for(Entry item:entries(directory,source)){
             String key=item.key();
             all.add(key);
-            if(source.external()||source==FirmwareReleases.Source.OMCASM&&(item.format==FirmwareFormat.BIN&&
-                !(mode==0&&!uf2Only&&!web&&FirmwareReleases.omcasmEspChip(item.board)!=0&&
-                    (target==null||target.role==item.role&&selectedBoard==item.board))||
+            // Like Windows, let users prepare an ESP application BIN even if
+            // the installed firmware reports a different board/role or no port is selected.
+            // Selection never grants permission to flash.
+            if(isOmcasmEspBin(source,item.format,item.board)){
+                item.exportOnly=!canSelectOmcasmEspBin(source,item.format,item.board,mode,uf2Only,web);
+                selected.putIfAbsent(key,item);
+                continue;
+            }
+            if(source.external()||source==FirmwareReleases.Source.OMCASM&&(item.format==FirmwareFormat.BIN||
                 item.format==FirmwareFormat.UF2&&!canUseOmcasmUf2(item,mode,board)||
                 web&&!WifiOtaPage.supportsBoard(board))){
                 item.exportOnly=true;
@@ -222,6 +228,16 @@ final class FirmwareLibrary {
             if(entry.board==board&&entry.role==role&&entry.format==FirmwareFormat.MCFW&&!entry.exportOnly)
                 complete.add(entry);
         return new Saved(complete,saved.total);
+    }
+
+    static boolean isOmcasmEspBin(FirmwareReleases.Source source,FirmwareFormat format,int board){
+        return source==FirmwareReleases.Source.OMCASM&&format==FirmwareFormat.BIN
+            &&FirmwareReleases.omcasmEspChip(board)!=0;
+    }
+
+    static boolean canSelectOmcasmEspBin(FirmwareReleases.Source source,FirmwareFormat format,int board,
+                                         int mode,boolean uf2Only,boolean web){
+        return mode==0&&!uf2Only&&!web&&isOmcasmEspBin(source,format,board);
     }
 
     static boolean canUseOmcasmUf2(Entry entry,int mode,int loaderBoard){

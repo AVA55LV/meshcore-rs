@@ -125,6 +125,25 @@ public final class OmcasmOfflineTest {
                 must(entry.exportOnly==(entry.format==FirmwareFormat.BIN),"only matching UF2 selectable");
                 FirmwareLibrary.verify(entry,root);
             }
+            for(int[] probe : new int[][]{{1,2},{1,1},{2,2},{0,0}}){
+                Ota.Device usb=null;
+                if(probe[0]!=0){usb=new Ota.Device();usb.board=probe[0];usb.role=probe[1];}
+                FirmwareLibrary.Entry selectedBin=FirmwareLibrary.saved(root,0,false,0,usb,OM).files.stream()
+                    .filter(entry->entry.format==FirmwareFormat.BIN).findFirst().get();
+                must(selectedBin.enabled&&!selectedBin.exportOnly,
+                    "USB ESP BIN stays selectable for matching, mismatched and unknown running firmware");
+                FirmwareLibrary.verify(selectedBin,root);
+            }
+            must(FirmwareLibrary.canSelectOmcasmEspBin(OM,FirmwareFormat.BIN,1,0,false,false),
+                "GitHub ESP BIN can be prepared in USB without a connected device");
+            must(!FirmwareLibrary.canSelectOmcasmEspBin(OM,FirmwareFormat.BIN,7,0,false,false),
+                "raw nRF BIN is never attached as ESP");
+            must(!FirmwareLibrary.canSelectOmcasmEspBin(OM,FirmwareFormat.BIN,1,0,true,false),
+                "BIN remains unavailable in USB UF2 disk mode");
+            must(!FirmwareLibrary.canSelectOmcasmEspBin(OM,FirmwareFormat.BIN,1,1,false,true),
+                "BIN cannot be selected in Wi-Fi web update");
+            must(!FirmwareLibrary.canSelectOmcasmEspBin(RS,FirmwareFormat.MCFW,1,0,false,false),
+                "MeshCore RS full images must keep their own checks");
             must(FirmwareLibrary.saved(root,2,false,0,null,OM).files.stream().allMatch(e->e.exportOnly),"running BLE is export-only");
             must(FirmwareLibrary.saved(root,3,true,5,null,OM).files.stream().allMatch(e->e.exportOnly),"other board is export-only");
             must(FirmwareLibrary.saved(root,3,true,7,null).files.size()==1,"old source remains separate");

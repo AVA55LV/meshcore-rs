@@ -2972,7 +2972,8 @@ public class MainActivity extends Activity {
         final DfuBoard loader=transport==3?selectedDfuBoard():uf2Drive==null?null:uf2Drive.info.board;
         final String endpoint=MainActivity.this.endpoint();
         final String usbPort=usbSelectionKey(selectedUsbDevice());
-        final Uf2Drive disk=transport==0&&usesUf2Drive()?uf2Drive:null;
+        final boolean uf2Mode=transport==0&&usesUf2Drive();
+        final Uf2Drive disk=uf2Mode?uf2Drive:null;
         final int bleEpoch=bleDiscoveryEpoch;
         final BleTarget bleLoader=transport==3?selectedBleTarget():null;
 
@@ -2994,7 +2995,8 @@ public class MainActivity extends Activity {
 
         boolean current(){
             return transport==mode()&&web==isWifiWeb()&&(!web||webBoard()==board)&&
-                (transport!=0||generation==usbDiskGeneration&&Objects.equals(usbPort,usbSelectionKey(selectedUsbDevice())))&&
+                (transport!=0||uf2Mode==usesUf2Drive()&&generation==usbDiskGeneration&&
+                    Objects.equals(usbPort,usbSelectionKey(selectedUsbDevice())))&&
                 (disk==null||usesUf2Drive()&&uf2Drive!=null&&disk.tree.equals(uf2Drive.tree)&&disk.info.sameAs(uf2Drive.info))&&
                 (transport!=3||loader==selectedDfuBoard()&&bleEpoch==bleDiscoveryEpoch&&sameBleLoader())&&Objects.equals(endpoint,MainActivity.this.endpoint())&&
                 (active==null||sameFirmware(active));
@@ -3010,12 +3012,9 @@ public class MainActivity extends Activity {
     private ReadyForDevice checkDownloadedAttachment(FirmwareReleases.Asset asset,CatalogDownload context,File downloaded)throws Exception{
         FirmwareReleases.Target target=context.expected;
         if(asset.source==FirmwareReleases.Source.OMCASM&&asset.format==FirmwareFormat.BIN){
-            Ota.Device usb=context.usbDetected;
-            Ota.need(context.transport==0&&context.usbPort!=null&&context.disk==null&&
-                FirmwareReleases.omcasmEspChip(asset.board)!=0,
-                "Файл сохранён. BIN приложения ESP можно выбрать только в USB.");
-            Ota.need(usb==null||usb.textOnly||usb.board==asset.board&&usb.role==asset.role,
-                "Файл сохранён; определённая плата или роль отличается.");
+            Ota.need(FirmwareLibrary.canSelectOmcasmEspBin(asset.source,asset.format,asset.board,
+                context.transport,context.uf2Mode,context.web),
+                "BIN приложения ESP можно выбрать только в USB, не в режиме диска UF2.");
             EspInstall.inspectBin(asset.name,readFile(Uri.fromFile(downloaded),16));
             return new ReadyForDevice(downloaded,null,asset.tag);
         }
@@ -3076,6 +3075,8 @@ public class MainActivity extends Activity {
                         }
                         showFile();
                         line("Файл выбран для текущего режима. Запись не выполнялась.");
+                        if(FirmwareLibrary.isOmcasmEspBin(asset.source,asset.format,asset.board))
+                            warnCatalogBinMismatch(context.usbDetected,asset.board,asset.role);
                     }
                     idle();
                 });
@@ -3220,6 +3221,13 @@ public class MainActivity extends Activity {
         }));
     }
 
+    private void warnCatalogBinMismatch(Ota.Device detected,int board,int role){
+        if(detected!=null&&!detected.textOnly&&
+            (detected.board>0&&detected.board!=board||
+             (detected.role==FirmwareReleases.REPEATER||detected.role==FirmwareReleases.COMPANION)&&detected.role!=role))
+            line("Опрос показал другую модель или роль. Перед прошивкой сверьте маркировку платы и выбранный файл.");
+    }
+
     void chooseSavedFirmware(FirmwareLibrary.Entry entry){
         if(!entry.enabled||busy)return;
         if(!entry.exportOnly&&isWifiWeb()&&(!WifiOtaPage.supportsBoard(webBoard())||entry.format!=FirmwareFormat.MCFW||
@@ -3236,7 +3244,14 @@ public class MainActivity extends Activity {
             catch(RuntimeException error){pendingOfflineExport=null;line("Не удалось открыть выбор места сохранения.");idle();}
             return;
         }
+        final CatalogDownload espBin=FirmwareLibrary.isOmcasmEspBin(entry.source,entry.format,entry.board)?
+            new CatalogDownload(null):null;
         libraryWork("Проверка сохранённого файла…",false,()->FirmwareLibrary.verify(entry,firmwareDirectory()),saved->{
+            if(espBin!=null&&(!espBin.current()||!FirmwareLibrary.canSelectOmcasmEspBin(entry.source,entry.format,
+                entry.board,espBin.transport,espBin.uf2Mode,espBin.web))){
+                noticeFirmware("Порт или режим изменились. Откройте библиотеку заново.");
+                return;
+            }
             if(entry.source==FirmwareReleases.Source.OMCASM&&entry.format==FirmwareFormat.UF2
                 &&!FirmwareLibrary.canUseOmcasmUf2(entry,mode(),libraryLoaderBoard())){
                 noticeFirmware("Загрузчик изменился. Откройте библиотеку заново, чтобы выбрать или экспортировать файл.");
@@ -3244,6 +3259,7 @@ public class MainActivity extends Activity {
             }
             file=Uri.fromFile(saved);showFile();controls();
             line("Выбрана сохранённая прошивка "+entry.file.getName()+".");
+            if(espBin!=null)warnCatalogBinMismatch(espBin.usbDetected,entry.board,entry.role);
         });
     }
 
