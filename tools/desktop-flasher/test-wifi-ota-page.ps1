@@ -12,9 +12,9 @@ foreach ($path in $Paths) {
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
             $node.Name -in @('Test-WifiWeb','Get-WifiOtaPage','Test-WifiCode','Get-WifiWebBoard','Test-WifiCatalogAsset',
                 'Get-WifiDiscoveryRows','Get-Target','Get-ContextKey','Start-Ota','Queue-DeviceCheck','Finish-Engine',
-                'Test-FullEspBin','Test-EspAppBin','Get-SelectedCatalogEspBin','Can-EraseEspFlash')
+                'Test-FullEspBin','Test-EspAppBin','Get-SelectedCatalogEspBin','Can-EraseEspFlash','Can-ResetEspAppData')
     }, $false)
-    if ($functions.Count -ne 15) { throw "Missing Wi-Fi routing functions in $path" }
+    if ($functions.Count -ne 16) { throw "Missing Wi-Fi routing functions in $path" }
     foreach ($fn in $functions) { . ([scriptblock]::Create($fn.Extent.Text)) }
     $method = @{ SelectedIndex = 2 }
     $wifiProfile = @{ SelectedIndex = 0 }
@@ -54,6 +54,7 @@ foreach ($path in $Paths) {
     }
     function Confirm-Flash([string]$message,[switch]$Warning) {
         $script:confirmCount++
+        $script:lastQuestion=$message
         if ($message -like '*654321*' -or !$Warning -or
             ($method.SelectedIndex -eq 0 -and $message -notlike '*через загрузчик ESP*') -or
             ($method.SelectedIndex -ne 0 -and $message -notlike "*$($webBoard.Text) (репитер)*")) { throw 'Code leaked to confirmation or wrong model/role' }
@@ -232,8 +233,17 @@ foreach ($path in $Paths) {
         }
         $script:sent = $null
         $eraseFlash.Checked = $true
+        $script:confirmAnswer = $false
         Start-Ota 'Update'
-        if ($script:sent -or $eraseFlash.Checked) { throw 'App-only flash must not dispatch erase.' }
+        if ($script:sent -or $eraseFlash.Checked -or $script:lastQuestion -notlike '*удалены ключ ноды*') {
+            throw 'App-only reset requires explicit confirmation of key loss.'
+        }
+        $eraseFlash.Checked = $true
+        $script:confirmAnswer = $true
+        Start-Ota 'Update'
+        if (($script:sent -join '|') -cne "USBFlash|usb_flash.py|--port|COM7|$tempBin|--reset-app-data" -or $eraseFlash.Checked) {
+            throw 'App-only reset must use the scoped flag and clear the checkbox.'
+        }
         $full = New-Object byte[] 65572
         $full[0] = 0xe9; $full[0x8000] = 0xaa; $full[0x8001] = 0x50
         [Array]::Copy($app,0,$full,0x10000,$app.Length)

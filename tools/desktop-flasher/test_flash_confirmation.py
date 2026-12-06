@@ -79,3 +79,20 @@ class FirmwareConfirmationTest(unittest.TestCase):
             app.Flasher.start(incompatible, "update")
         confirm.assert_not_called()
         incompatible.launch.assert_not_called()
+
+    def test_app_bin_reset_is_separate_and_confirms_key_loss(self):
+        ui=self.make_ui(app.USB,"heltec-v4-companion.bin")
+        with patch("app.usb_bin_kind",return_value="application"), patch("app.messagebox.askyesno",return_value=True):
+            app.Flasher.start(ui,"update")
+            self.assertEqual(ui.launch.call_args.args[0],"usb")
+        ui.launch.reset_mock()
+        ui.erase_flash.get.return_value=True
+        with patch("app.usb_bin_kind",return_value="application"), patch("app.messagebox.askyesno",return_value=False) as confirm:
+            app.Flasher.start(ui,"update")
+            ui.launch.assert_not_called()
+            self.assertIn("ключ ноды",confirm.call_args.args[1])
+            self.assertIn("Загрузчик и таблица разделов сохраняются",confirm.call_args.args[1])
+            self.assertNotIn("Вся флеш-память",confirm.call_args.args[1])
+        with patch("app.usb_bin_kind",return_value="application"), patch("app.messagebox.askyesno",return_value=True):
+            app.Flasher.start(ui,"update")
+            self.assertEqual(ui.launch.call_args.args[0],"usb-reset-data")

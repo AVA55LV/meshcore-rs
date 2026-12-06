@@ -225,6 +225,10 @@ def file_formats(transport, disk=False):
     return formats + (".bin", ".uf2") if transport == USB else formats
 
 
+def can_reset_app_bin(path, kind):
+    return kind == "application" and pathlib.Path(path).name.casefold() != "heltec_v4.3_ui_0.22-update.bin"
+
+
 def usb_bin_kind(path):
     """Classify a local BIN lazily with the same checks as the USB writer."""
     image = pathlib.Path(path)
@@ -1651,8 +1655,10 @@ class Flasher:
                      "" if bin_kind else "BIN выбран, но его формат записи не подтверждён.")
         if bin_kind=="full" and not self.erase_flash.get():
             warning="Переход с MeshCore-RS? Сделайте резервную копию и прошейте полный BIN с очисткой."
-        elif bin_kind=="application":
-            warning="BIN приложения без очистки. Для смены прошивки с очисткой нужен полный BIN."
+        reset_app = show_erase and can_reset_app_bin(self.file.get(), bin_kind)
+        if bin_kind=="application":
+            warning=("Полное стирание недоступно. Сброс настроек и ключа возможен на известной разметке."
+                     if reset_app else "BIN приложения без очистки. Для полной очистки нужен полный BIN.")
         self.file_hint.configure(text=issue or warning, foreground="#B3261E" if issue else MUTED)
         if issue or warning:
             self.file_hint.grid()
@@ -1662,7 +1668,8 @@ class Flasher:
         if key != self.erase_key:
             self.erase_key = key
             self.erase_flash.set(False)
-        can_erase = show_erase and (ext == ".mcfw" or bin_kind == "full")
+        can_erase = show_erase and (ext == ".mcfw" or bin_kind == "full" or reset_app)
+        self.erase_toggle.configure(text="Сбросить настройки и ключ" if reset_app else "Очистить память перед прошивкой")
         if not can_erase:
             self.erase_flash.set(False)
         if show_erase:
@@ -1671,7 +1678,7 @@ class Flasher:
             self.erase_toggle.grid_remove()
         self.erase_toggle.configure(state="normal" if can_erase and not self.busy else "disabled")
         if self.erase_flash.get():
-            caption = "Прошить с очисткой"
+            caption = "Прошить со сбросом данных" if reset_app else "Прошить с очисткой"
         elif bin_kind:
             caption = "Прошить через USB"
         selected = ext in ((".mcfw",) if web else file_formats(transport, self.disk is not None))
@@ -1843,7 +1850,7 @@ class Flasher:
             if op == "update" and transport == USB and not self.disk and self.erase_flash.get():
                 self.erase_flash.set(False)
                 self.controls()
-                op = "new"
+                op = "usb-reset-data" if can_reset_app_bin(path, bin_kind) else "new"
             elif op == "update" and bin_kind:
                 op = "usb"
             if op == "new" and not (transport == USB and not self.disk and
@@ -1900,7 +1907,7 @@ class Flasher:
         if op == "update" and transport == USB and not self.disk and dev and dev.get("text_only"):
             self.open_manual_usb()
             return
-        if op in ("update", "usb", "new"):
+        if op in ("update", "usb", "new", "usb-reset-data"):
             warning = ""
             if op == "update" and transport in (BLE, TCP):
                 if self.selected_device() is None:
@@ -1937,8 +1944,10 @@ class Flasher:
                     message += ("\n\nПри переходе с MeshCore-RS старые настройки могут мешать работе. "
                                 "Сначала сохраните ключ и настройки, затем включите «Очистить память перед прошивкой».")
             elif bin_kind=="application":
-                message += ("\n\nЭто BIN приложения, без полной очистки. Для чистого перехода с MeshCore-RS "
-                            "сохраните ключ и настройки и выберите полный BIN с загрузчиком.")
+                message += "\n\nЭто BIN приложения. Загрузчик и таблица разделов сохраняются."
+                if op == "usb-reset-data":
+                    message += ("\n\nСброс удалит ключ ноды, настройки, каналы, контакты и сопряжения. "
+                                "Сначала сделайте резервную копию. При неизвестной разметке записи не будет.")
             elif op == "new":
                 message += "\n\nПрежний ключ, контакты, каналы, настройки и сопряжения обеих ролей будут удалены."
             message += "\n\nВсе действия выполняются на свой страх и риск. Скорректируйте выбор файла при сомнениях. Не отключайте плату во время записи."
@@ -2115,12 +2124,12 @@ class Flasher:
                                        scope=selection or ("settings" if op == "esp-restore-settings" else "full"),
                                        progress=progress)
                     print(f"{meta['board']} · {meta['chip']} · {meta['size']} байт · SHA-256 {meta['sha256']}")
-                elif op in ("usb", "new", "usb-manual"):
+                elif op in ("usb", "new", "usb-manual", "usb-reset-data"):
                     import usb_flash
                     image = pathlib.Path(path)
                     factory = op == "new" and image.suffix.lower() == ".mcfw"
                     args = Namespace(port=target, image=image, check=False, factory=factory,
-                                     new_node=op == "new" and not factory)
+                                     new_node=op == "new" and not factory, reset_app_data=op == "usb-reset-data")
                     if op == "usb-manual":
                         args.manual_board, args.manual_role = board
                     usb_flash.install(args, progress=progress)

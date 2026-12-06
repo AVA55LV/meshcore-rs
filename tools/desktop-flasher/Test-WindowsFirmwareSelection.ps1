@@ -7,9 +7,9 @@ foreach ($name in @('windows/MeshCore.ps1','windows-fast-release/MeshCore.ps1'))
     $functions = $ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-            $node.Name -in @('Get-DetectedCatalogBoard','Get-ExactExternalModel','Test-DownloadedAsset','Complete-FirmwareDownload','Select-AutoUsbConsolePort','Get-FirmwareFit','Can-EraseEspFlash','Test-FullEspBin','Test-EspAppBin')
+            $node.Name -in @('Get-DetectedCatalogBoard','Get-ExactExternalModel','Test-DownloadedAsset','Complete-FirmwareDownload','Select-AutoUsbConsolePort','Get-FirmwareFit','Can-EraseEspFlash','Test-FullEspBin','Test-EspAppBin','Can-ResetEspAppData')
     },$true)
-    if ($functions.Count -ne 9) { throw 'Required selection logic missing' }
+    if ($functions.Count -ne 10) { throw 'Required selection logic missing' }
     foreach ($fn in $functions) { . ([scriptblock]::Create($fn.Extent.Text)) }
     if ((Select-AutoUsbConsolePort @('COM7','COM9') 'COM9') -ne 'COM9' -or
         (Select-AutoUsbConsolePort @('COM7') '') -ne 'COM7' -or
@@ -65,7 +65,7 @@ foreach ($name in @('windows/MeshCore.ps1','windows-fast-release/MeshCore.ps1'))
         [IO.File]::WriteAllBytes($firmware.Text,$image)
         if (!(Can-EraseEspFlash)) { throw 'Content-confirmed full custom BIN must allow erase' }
         $firmware.Text = Join-Path $root $appOnly.name
-        if (Can-EraseEspFlash) { throw 'App-only BIN must not allow erase' }
+        if ((Can-EraseEspFlash) -or (Can-ResetEspAppData)) { throw 'SmartUI app must not allow reset or full erase' }
         $state.PendingDownload = @{Key='selected';Asset=$appOnly}
         Complete-FirmwareDownload @{path=$firmware.Text} $true
         if ($script:Attached -cne $firmware.Text -or $status.Text -notlike '*через ESP*') { throw 'App-only BIN selection and block not surfaced' }
@@ -84,8 +84,8 @@ foreach ($name in @('windows/MeshCore.ps1','windows-fast-release/MeshCore.ps1'))
         [Array]::Copy([BitConverter]::GetBytes([uint32]0xabcd5432L),0,$appHeader,32,4)
         foreach ($asset in @($esp,$nrf,$installer)) { [IO.File]::WriteAllBytes((Join-Path $root $asset.name),$appHeader) }
         $firmware.Text = Join-Path $root $esp.name
-        if (!(Test-DownloadedAsset $esp $firmware.Text $null $false) -or (Get-FirmwareFit).Blocked -or (Can-EraseEspFlash)) {
-            throw 'USB must select a valid ESP app without MeshCore discovery, without enabling erase'
+        if (!(Test-DownloadedAsset $esp $firmware.Text $null $false) -or (Get-FirmwareFit).Blocked -or (Can-EraseEspFlash) -or !(Can-ResetEspAppData)) {
+            throw 'USB must select a valid ESP app and only allow scoped reset'
         }
         foreach ($asset in @($nrf,$installer)) {
             if (Test-DownloadedAsset $asset (Join-Path $root $asset.name) $null $false) {

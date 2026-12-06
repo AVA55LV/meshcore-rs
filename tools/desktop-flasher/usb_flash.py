@@ -428,6 +428,41 @@ def plan_app_bin(parts, capacity, length, records=None):
     return target[2],switch
 
 
+RESET_APP_DATA_PARTITIONS = ("nvs", "meshcore", "companion")
+RESET_APP_LAYOUT_ERROR = ("Сброс настроек и ключа доступен только на известной разметке MeshCore ESP. "
+                          "Прошивка и данные не изменены.")
+
+
+def plan_app_data_reset(table, chip, capacity):
+    """Only erase the three data partitions on an exact shipped ESP layout."""
+    for board, (compatible, _) in CHIPS.items():
+        if compatible != chip:
+            continue
+        try:
+            parts = layout(table, board)
+        except ValueError:
+            continue
+        end = PARTITION_TABLE + SECTOR_SIZE
+        for _, _, address, size in sorted(parts.values(), key=lambda row: row[2]):
+            require(address >= end and address % SECTOR_SIZE == size % SECTOR_SIZE == 0
+                    and size > 0 and address + size <= capacity, RESET_APP_LAYOUT_ERROR)
+            end = address + size
+        return [(name, *parts[name][2:]) for name in RESET_APP_DATA_PARTITIONS]
+    raise ValueError(RESET_APP_LAYOUT_ERROR)
+
+
+def reset_app_data(stub, plan):
+    for name, address, size in plan:
+        print(f"Сброс данных ноды: {name}…", flush=True)
+        try:
+            stub.erase_region(address, size)
+            require(stub.flash_md5sum(address, size).lower() == hashlib.md5(b"\xff" * size).hexdigest(),
+                    "Не совпала контрольная сумма очищенного раздела.")
+        except Exception as exc:
+            raise ValueError(f"Сброс прерван в разделе {name}; часть данных могла быть удалена. "
+                             "Установка не подтверждена. Проверьте устройство и резервную копию.") from exc
+
+
 def install_app_bin(args, data, *, progress=None):
     require(not args.new_node,"Этот BIN содержит только приложение. Для очистки нужен полный образ.")
     chip,_=inspect_app_bin(data)
@@ -438,7 +473,9 @@ def install_app_bin(args, data, *, progress=None):
         with connect_stub(args.port,chip) as stub:
             capacity=flash_size_bytes(esptool.detect_flash_size(stub))
             require(capacity is not None,"Не удалось определить размер флеш-памяти.")
-            parts=partition_entries(stub.read_flash(PARTITION_TABLE,SECTOR_SIZE))
+            table=stub.read_flash(PARTITION_TABLE,SECTOR_SIZE)
+            clear=plan_app_data_reset(table,chip,capacity) if getattr(args,"reset_app_data",False) else []
+            parts=partition_entries(table)
             meta=find_partition(parts,1,0)
             if meta is not None:
                 require(meta[2]>=PARTITION_TABLE+SECTOR_SIZE and meta[3]>=2*SECTOR_SIZE and meta[2]+meta[3]<=capacity,
@@ -448,6 +485,8 @@ def install_app_bin(args, data, *, progress=None):
                 print(f"Проверено: {chip}, раздел 0x{address:x}. Данные не записаны.")
                 return
             write_verified(stub,chip,address,app,progress=progress)
+            if clear:
+                reset_app_data(stub,clear)
             if switch:
                 select_boot_slot(stub,chip,*switch,directory)
     print("BIN записан и проверен. Запуск проверьте после перезагрузки.")
@@ -494,6 +533,15 @@ def install_smartui_v43(args, *, progress=None):
 
 
 def install(args, *, progress=None):
+    if getattr(args,"reset_app_data",False):
+        require(not (getattr(args,"manual_board",None) or getattr(args,"factory",False) or args.new_node)
+                and args.image.suffix.casefold()==".bin" and not has_full_bin_layout(args.image),
+                "Сброс настроек доступен только для отдельного BIN приложения ESP.")
+        data=args.image.read_bytes()
+        require(args.image.name.casefold()!=SMARTUI_V43_APP.casefold()
+                and hashlib.sha256(data).hexdigest()!=SMARTUI_V43_APP_SHA,
+                "Для этой разметки SmartUI сброс настроек не поддерживается.")
+        return install_app_bin(args,data,progress=progress)
     if getattr(args, "manual_board", None):
         return install_manual(args, progress=progress)
     if getattr(args, "factory", False):
@@ -555,6 +603,8 @@ if __name__ == "__main__":
     parser.add_argument("--port", required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--new-node", action="store_true")
+    mode.add_argument("--reset-app-data", action="store_true",
+                      help="reset node data on a supported layout without erasing the bootloader")
     mode.add_argument("--factory", action="store_true", help="erase the entire ESP flash and install a full .mcfw release")
     mode.add_argument("--manual-board", choices=sorted(CHIPS))
     parser.add_argument("--manual-role", type=int, choices=sorted(FACTORY_ROLES))

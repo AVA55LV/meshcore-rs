@@ -556,7 +556,7 @@ function Get-FirmwareFit {
             return @{Blocked=$false; Text='Переход с MeshCore-RS? Сделайте резервную копию и прошейте полный BIN с очисткой.'}
         }
         if ($bin -like 'Heltec_v3_*.bin' -or (Test-EspAppBin $firmware.Text)) {
-            return @{Blocked=$false; Text='BIN приложения без очистки. Для смены прошивки с очисткой нужен полный BIN.'}
+            return @{Blocked=$false; Text='BIN приложения. Полная очистка недоступна.'}
         }
         return @{Blocked=$true; Text='BIN выбран, но схема записи этого файла не поддерживается.'}
     }
@@ -634,6 +634,12 @@ function Get-Board {
         if ($detected -and $detected.kind -eq 'dfu' -and $detected.board) { return $detected.board }
     } elseif ($state.Drive -and $state.Drive.board) { return $state.Drive.board }
     return $boards[$model.Text]
+}
+
+function Can-ResetEspAppData {
+    if ($method.SelectedIndex -ne 0 -or (Uses-Uf2Drive) -or (Get-FirmwareExtension) -ne '.bin') { return $false }
+    return [IO.Path]::GetFileName($firmware.Text) -ine 'Heltec_V4.3_UI_0.22-update.bin' -and
+        !(Test-FullEspBin $firmware.Text) -and (Test-EspAppBin $firmware.Text)
 }
 
 function Can-EraseEspFlash {
@@ -716,7 +722,9 @@ function Set-Controls {
         $eraseFlash.Tag = $eraseContext
         $eraseFlash.Checked = $false
     }
-    $canErase = Can-EraseEspFlash
+    $canResetData = Can-ResetEspAppData
+    $eraseFlash.Text = if ($canResetData) { 'Сбросить настройки и ключ' } else { 'Очистить память перед прошивкой' }
+    $canErase = (Can-EraseEspFlash) -or $canResetData
     $eraseFlash.Visible = $showUsbTools -and $canErase
     $eraseFlash.Enabled = $showUsbTools -and !$busy -and $canErase
     if (!$canErase) { $eraseFlash.Checked = $false }
@@ -728,7 +736,7 @@ function Set-Controls {
     $exportDfu.Enabled = -not $busy -and (Get-FirmwareExtension) -eq '.uf2'
     $resetDfu.Visible = $dfu
     $resetDfu.Enabled = [bool](Get-SelectedDfuResetTarget)
-    $update.Text = if ($web) { 'Прошить репитер по Wi-Fi' } elseif ($dfu) { 'Установить UF2 по Bluetooth' } elseif ($drive) { 'Прошить UF2 по USB' } elseif ($eraseFlash.Checked) { 'Прошить с очисткой' } else { 'Обновить прошивку' }
+    $update.Text = if ($web) { 'Прошить репитер по Wi-Fi' } elseif ($dfu) { 'Установить UF2 по Bluetooth' } elseif ($drive) { 'Прошить UF2 по USB' } elseif ($eraseFlash.Checked) { if ($canResetData) { 'Прошить со сбросом данных' } else { 'Прошить с очисткой' } } else { 'Обновить прошивку' }
     $fit = Get-FirmwareFit
     $fileFit.Text = $fit.Text
     $fileFit.ForeColor = if ($fit.Blocked) { $palette.Error } else { $palette.Muted }
@@ -2168,10 +2176,12 @@ function Select-WifiCompanion($rows) {
 
 function Start-Ota([string]$mode) {
     if ($state.Process -or $mode -eq 'NewNode') { return }
+    $resetAppData = $false
     if ($mode -eq 'Update' -and $eraseFlash.Checked) {
         $eraseFlash.Checked = $false
-        if (!(Can-EraseEspFlash)) { Show-Notice 'Для очистки нужен полный образ ESP .mcfw или BIN с загрузчиком и таблицей разделов.'; return }
-        $mode = 'NewNode'
+        if (Can-ResetEspAppData) { $resetAppData = $true; $mode = 'USBFlash' }
+        elseif (Can-EraseEspFlash) { $mode = 'NewNode' }
+        else { Show-Notice 'Для этого файла очистка не поддерживается.'; return }
     }
     if ($mode -eq 'WifiDiscover') {
         if ($method.SelectedIndex -eq 2 -and !(Test-WifiWeb)) {
@@ -2356,8 +2366,11 @@ function Start-Ota([string]$mode) {
             $message += $newline + $newline + 'Только для Heltec V4.3 OLED с совместимой разметкой SmartUI. Записывается приложение в app0 без полной очистки. Для чистого перехода с MeshCore-RS сделайте резервную копию и выберите полный BIN.'
         } elseif ($appEsp) {
             $label = if ($catalogEsp.model) { " · $($catalogEsp.model)" } else { '' }
-            $message += $newline + $newline + "Приложение ESP$label. Без полной очистки. Сверьте маркировку платы."
-            $message += $newline + $newline + 'Для чистого перехода с MeshCore-RS сначала сохраните ключ и настройки и выберите полный BIN с загрузчиком.'
+            $message += $newline + $newline + "Приложение ESP$label. Загрузчик и таблица разделов сохраняются. Сверьте маркировку платы."
+            if ($resetAppData) {
+                $message += $newline + $newline + 'Будут удалены ключ ноды, настройки, каналы, контакты и сопряжения. Сначала сделайте резервную копию. При неизвестной разметке записи не будет.'
+                $arguments += '--reset-app-data'
+            }
         }
         if ($mode -eq 'NewNode' -and $extension -eq '.mcfw') {
             $header = New-Object byte[] 7
@@ -3535,7 +3548,10 @@ $usbConsole.Add_Click({ Show-UsbConsole })
 $usbFlash.Add_Click({ Show-UsbRecovery })
 $find.Add_Click({ if ($method.SelectedIndex -eq 2) { Start-Ota 'WifiDiscover' } else { Start-Ota 'List' } })
 $info.Add_Click({ if (Test-WifiWeb) { Start-Ota 'WifiWebFind' } else { Start-Ota 'Info' } })
-$eraseFlash.Add_CheckedChanged({ if ($eraseFlash.Checked) { $update.Text = 'Прошить с очисткой' } elseif ($update.Text -eq 'Прошить с очисткой') { $update.Text = 'Обновить прошивку' } })
+$eraseFlash.Add_CheckedChanged({
+    if ($eraseFlash.Checked) { $update.Text = if (Can-ResetEspAppData) { 'Прошить со сбросом данных' } else { 'Прошить с очисткой' } }
+    elseif ($update.Text -in @('Прошить с очисткой','Прошить со сбросом данных')) { $update.Text = 'Обновить прошивку' }
+})
 $update.Add_Click({ Start-Ota 'Update' })
 $catalog.Add_Click({ Start-Ota 'Catalog' })
 $exportDfu.Add_Click({ Start-Ota 'Export' })
