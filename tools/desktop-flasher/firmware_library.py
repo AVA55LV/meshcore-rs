@@ -15,7 +15,7 @@ import tempfile
 from firmware_catalog import (API, API_ROOT, MESHCORE_RS, OMCASM, SOURCES, omcasm_uf2_name, OMCASM_UF2_BOARDS, omcasm_bin_identity,
                               BOARDS, ROLES, ROLE_LABELS, UF2_BOARDS, MAX_SIZE, EXTERNAL_SOURCES,
                               BUILD_NUMBER, DELTA_BASE, asset_url, build_number, download_data,
-                              fetch, update_issue, validate_firmware)
+                              fetch, releases_api, update_issue, validate_firmware)
 from meshcore_ota import cli_progress
 
 
@@ -270,8 +270,7 @@ def github_catalog_index(source=MESHCORE_RS):
         return external_index(json.loads(fetch(API_ROOT+source+"/releases?per_page=10")),source)
     if source not in SOURCES:
         raise ValueError("Неизвестный источник GitHub.")
-    url = API if source == MESHCORE_RS else API_ROOT+source+"/releases?per_page=20"
-    return dict(versions=build_index(json.loads(fetch(url)),source),boards=BOARD_LABELS,source=source)
+    return dict(versions=build_index(json.loads(fetch(releases_api(source))),source),boards=BOARD_LABELS,source=source)
 
 
 def store_external(asset, source, directory=None, *, progress=None):

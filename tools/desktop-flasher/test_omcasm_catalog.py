@@ -49,9 +49,29 @@ class OmcasmCatalogTest(unittest.TestCase):
     def test_empty_live_source_uses_omcasm_not_meshcore(self):
         with patch.object(catalog, "fetch", return_value=b"[]") as fetch:
             result = catalog.catalog(self.target, catalog.OMCASM)
-        fetch.assert_called_once_with("https://api.github.com/repos/cm4ker/omcasm/releases?per_page=20")
+        fetch.assert_called_once_with("https://api.github.com/repos/cm4ker/ommesh-fw/releases?per_page=20")
         self.assertEqual([], result["assets"])
         self.assertIsNone(result["recommended"])
+
+    def test_renamed_repo_keeps_catalog_and_library_identity(self):
+        tag = "latest-test"
+        name = "heltec-v4-companion.bin"
+        revised = asset(name, repo=catalog.OMCASM_REPO, tag=tag, size=194864)
+        revised["digest"] = "sha256:" + "a" * 64
+        old = asset(name, tag=tag, size=194864)
+        old["digest"] = revised["digest"]
+        different = asset(name, repo="someone/ommesh-fw", tag=tag, size=194864)
+        different["digest"] = revised["digest"]
+        listing = [dict(release(revised, different, tag=tag), prerelease=True)]
+        with patch.object(library, "fetch", return_value=json.dumps(listing).encode()) as fetch:
+            data = library.github_catalog_index(catalog.OMCASM)
+        fetch.assert_called_once_with("https://api.github.com/repos/cm4ker/ommesh-fw/releases?per_page=20")
+        selected, = library.usb_catalog_files(data, 1, 0, True)
+        self.assertEqual(selected["source"], catalog.OMCASM)
+        self.assertEqual(selected["name"], name)
+        previous, = library.build_index([release(old, tag=tag)], catalog.OMCASM)[0]["assets"]
+        self.assertEqual(catalog.asset_url(previous), revised["browser_download_url"])
+        self.assertEqual(library.library_dir("/tmp", catalog.OMCASM).name, "library-omcasm")
 
     def test_standard_ota_catalog_for_running_board(self):
         tag = "v1-r12"

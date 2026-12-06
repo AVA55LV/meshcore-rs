@@ -15,7 +15,8 @@ from meshcore_ota import BOARDS, ROLES
 
 
 MESHCORE_RS = "cm4ker/meshcore-rs"
-OMCASM = "cm4ker/omcasm"
+OMCASM = "cm4ker/omcasm"  # Stable library/source identifier, not a network destination.
+OMCASM_REPO = "cm4ker/ommesh-fw"
 SOURCES = (MESHCORE_RS, OMCASM)
 API_ROOT = "https://api.github.com/repos/"
 API = API_ROOT + MESHCORE_RS + "/releases?per_page=20"
@@ -320,13 +321,16 @@ def parse_omcasm(releases, device):
     return dict(parse(releases, device, OMCASM), source=OMCASM)
 
 
+def releases_api(source):
+    return API if source == MESHCORE_RS else API_ROOT + OMCASM_REPO + "/releases?per_page=20"
+
+
 def catalog(device, source=MESHCORE_RS):
     if device["board"] not in BOARDS or device["role"] not in ROLES:
         raise ValueError("Плата не сообщила поддерживаемую модель или роль прошивки.")
     if source not in SOURCES:
         raise ValueError("Неизвестный источник прошивок.")
-    url = API if source == MESHCORE_RS else API_ROOT + source + "/releases?per_page=20"
-    return dict(parse(json.loads(fetch(url)), device, source), source=source)
+    return dict(parse(json.loads(fetch(releases_api(source))), device, source), source=source)
 
 
 def asset_url(asset):
@@ -346,11 +350,16 @@ def asset_url(asset):
     if raw:
         name_matches = (board,role)==(raw["board"],raw["role"]) and bool(
             re.fullmatch(r"sha256:[0-9a-f]{64}",asset.get("digest","")))
+    canonical_repo = OMCASM_REPO if source == OMCASM else source
+    suffix = f"/releases/download/{tag}/{name}"
+    canonical_url = f"https://github.com/{canonical_repo}{suffix}"
+    exact_urls = (canonical_url, f"https://github.com/{OMCASM}{suffix}") if source == OMCASM else (canonical_url,)
     if (board not in BOARDS or role not in ROLES and not raw or not name_matches or asset["format"] != extension or
             not RELEASE_TAG.fullmatch(tag) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}", name) or
-            asset["url"] != f"https://github.com/{source}/releases/download/{tag}/{name}"):
+            asset["url"] not in exact_urls):
         raise ValueError("Неверный файл или адрес выпуска.")
-    return asset["url"]
+    # Compatibility metadata may still name the old repository; never fetch from it.
+    return canonical_url
 
 
 def validate_firmware(asset, data):
